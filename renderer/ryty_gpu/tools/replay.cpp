@@ -9,7 +9,9 @@
 //   ryty-replay study <folder> --recording <picture>  plays a recorded picture: one recorder four times (--base), then three
 //       --lose n       with three recorders every n-th draw of a helper is left out: the comparison must find it
 //       --delay seed   with three recorders their threads wait now and then, differently with each seed
-//   ryty-replay recordtest <folder> [--die] [--mb n]  the same with the self-test's picture, recorded from a run of its own
+//   ryty-replay recordtest <folder> [--die] [--mb n] [--recording <picture>] [--keep]
+//                                                     a recorded picture is recorded again while it is played: the new one has to
+//                                                     come to the same pictures; without --recording the same with the self-test's picture, recorded from a run of its own
 //
 // The self-test's picture is made here, word by word: the graphics queue and a compute queue wait for each other, a label tells
 // the end, the display's colour changes. It has no draws, so it says nothing about several recorders yet: it proves the program,
@@ -74,6 +76,9 @@ struct Options {
     bool window = false;
     bool once = false;
     bool die = false;
+    bool keep = false; ///< recordtest: the recording it makes stays
+    u32 card_kinds = 0b1110; ///< --card: which kinds of card-memory.bin are laid over the memory (1 << RytyReplay::CardMemoryKind)
+    bool no_card = false; ///< without what the card held when it was recorded
     u32 mb = 0; ///< more memory for the self-test's run, in many small mappings as the game has them
     bool ask = false;     ///< the self-test's run asks to be recorded
     u32 skip = 2;         ///< loops of a recording that are not compared: the first ones find other states than the later
@@ -327,7 +332,7 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
             std::ofstream{options.root / "user" / "custom_configs" / "CUSA24769.json"} << text;
         }
     }
-    SetEnvironmentVariableW(L"SHADGT_OFFLINE_RECORDER", options.ask ? (options.root / "recordings").c_str() : nullptr);
+    SetEnvironmentVariableW(L"SHADGT_OFFLINE_RECORDER", options.ask ? (options.root / "recordings-test").c_str() : nullptr);
     for (const auto* const list : {&common, &extra}) {
         for (const auto& [name, value] : *list) SetEnvironmentVariableW(name.c_str(), value.c_str());
     }
@@ -340,6 +345,8 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (second && options.plant != ~0u) line += L" --plant " + std::to_wstring(options.plant);
     if (options.hold_b) line += L" --hold-b";
     if (options.ask) line += L" --ask";
+    if (options.no_card) line += L" --no-card";
+    if (play) line += L" --card " + std::to_wstring(options.card_kinds);
     if (options.mb && !play) line += L" --mb " + std::to_wstring(options.mb);
     if (play) line += L" --recording \"" + options.recording.wstring() + L"\" --skip " + std::to_wstring(options.skip) + L" --limit " + std::to_wstring(options.limit_ms / 1000);
     if (play && options.dump) line += L" --dump " + [&] { std::array<wchar_t, 24> hex{}; std::swprintf(hex.data(), hex.size(), L"%llx", options.dump); return std::wstring{hex.data()}; }();
@@ -430,6 +437,24 @@ int Study(const Options& options) {
     for (const auto& at : differ(found[0], several)) {
         if (!noise.contains(at)) beyond.insert(at);
     }
+    // Against the game's own pictures of that moment. The last loop: the ones before it have built up what the recording lacks.
+    if (std::ifstream list{options.recording / "game.txt"}; list) {
+        std::map<std::string, std::string> game, mine;
+        for (std::string key, hash; list >> key >> hash;) game[key] = hash;
+        const std::string last = std::to_string(options.loops - 1) + " card";
+        for (const auto& [key, hash] : found[0]) {
+            if (key.starts_with(last)) mine[place(key)] = hash;
+        }
+        u32 same = 0, other = 0, missing = 0, unread = 0;
+        std::ofstream out{options.root / "against-game.txt"};
+        for (const auto& [key, hash] : game) {
+            const auto it = mine.find(key);
+            const char* const what = hash == "0" ? "unread" : it == mine.end() ? "missing" : it->second == hash ? "same" : "OTHER";
+            ++(hash == "0" ? unread : it == mine.end() ? missing : it->second == hash ? same : other);
+            out << what << ' ' << key << '\n';
+        }
+        std::printf("against the game's own %zu pictures: %u the same, %u other, %u not made here, %u not read\n", game.size(), same, other, missing, unread);
+    }
     const auto pictures = [](const std::set<std::string>& places) { return size_t(std::ranges::count_if(places, [](const auto& at) { return at.starts_with("card"); })); };
     if (pictures(all) == 0 && !options.recording.empty()) std::printf("no pictures of the card were read: this says little\n");
     std::printf("compared in each of %u loops: %zu pieces of memory, %zu pictures\n", options.loops - options.skip, all.size() - pictures(all), pictures(all));
@@ -447,7 +472,7 @@ int Study(const Options& options) {
 }
 
 int RecordTest(Options options) {
-    const auto recordings = options.root / "recordings";
+    const auto recordings = options.root / "recordings-test";
     std::filesystem::create_directories(recordings);
     std::set<std::filesystem::path> before;
     for (const auto& entry : std::filesystem::directory_iterator{recordings}) before.insert(entry.path());
@@ -459,7 +484,7 @@ int RecordTest(Options options) {
     SetEnvironmentVariableW(L"RYTY_REPLAY_DIE", options.die ? L"1" : nullptr);
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, options.root.c_str(), &start, &helper)) Fail("cannot start the helper");
     Sleep(500);
-    options.ask = true, options.loops = 12;
+    options.ask = true, options.loops = options.recording.empty() ? 12 : 8;
     Say("--- a run that is recorded");
     const int code = Run(options, {{L"SHADGT_RECORDERS", L"1"}}, false, options.root / "run-1.txt");
     if (WaitForSingleObject(helper.hProcess, 3000) == WAIT_TIMEOUT) TerminateProcess(helper.hProcess, 1);
@@ -483,6 +508,7 @@ int RecordTest(Options options) {
     }
     options.ask = false, options.loops = 6, options.recording = made;
     const int result = Study(options);
+    if (options.keep) return result;
     std::error_code gone;
     std::filesystem::remove_all(made, gone); // (made here, a moment ago)
     return result;
@@ -524,6 +550,12 @@ int wmain(int count, wchar_t** arguments) {
             options.once = true;
         } else if (name == L"--mb" && more) {
             options.mb = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--card" && more) {
+            options.card_kinds = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--keep") {
+            options.keep = true;
+        } else if (name == L"--no-card") {
+            options.no_card = true;
         } else if (name == L"--die") {
             options.die = true;
         } else if (name == L"--ask") {

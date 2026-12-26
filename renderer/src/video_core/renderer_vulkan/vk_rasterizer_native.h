@@ -2320,7 +2320,11 @@ private:
 public:
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
     int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context); ///< ryty_replay_card.cpp
+    int ReplayCardMemory(void (*sink)(void* context, u64 address, const u8* bytes, u64 size, u64 kind), void* context, u32& left_out); ///< ryty_replay_card.cpp
     u64 ReplaySections() const noexcept { return sections_ever; } ///< passes several recorders took part in, or could
+    /// Not `exact`: a shader may write anywhere in the range, and in a large one hardly does.
+    static void ReplayNoteCard(VAddr address, u64 size, bool exact); ///< the card writes there: a page is its own until the game writes it again
+    static void ReplayNoteGame(VAddr begin, VAddr end);
     static bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
 private:
 #endif

@@ -216,7 +216,8 @@ struct Mapped {
 };
 
 /// The recorded memory at its own addresses. Two addresses of the same direct memory become two memories here.
-std::vector<Mapped> LoadMemory(const Guest& guest, const std::filesystem::path& folder) {
+std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const std::set<u64>& game_pages) {
+    const auto& folder = options.recording;
     std::ifstream index{folder / "memory.idx"};
     std::vector<Mapped> wanted;
     struct Bytes {
@@ -289,6 +290,34 @@ std::vector<Mapped> LoadMemory(const Guest& guest, const std::filesystem::path& 
             });
         }
     }
+    // What the card held newer than that, over it.
+    if (std::ifstream card{folder / "card-memory.bin", std::ios::binary}; card && !options.no_card) {
+        std::array<u64, 4> laid{};
+        u64 no_place = 0, the_games = 0;
+        std::vector<char> bytes;
+        for (RytyReplay::CardMemory head; card.read(reinterpret_cast<char*>(&head), sizeof(head));) {
+            if (head.kind > 3 || (options.card_kinds >> head.kind & 1) == 0) {
+                card.seekg(std::streamoff(head.bytes), std::ios::cur);
+                continue;
+            }
+            bytes.resize(head.bytes);
+            card.read(bytes.data(), std::streamsize(head.bytes));
+            for (u64 done = 0; done < head.bytes;) { // by pages
+                const u64 at = head.address + done, size = std::min((at | 4095) + 1 - at, head.bytes - done);
+                if (game_pages.contains(at >> 12)) {
+                    the_games += size;
+                } else if (!there(at, size)) {
+                    no_place += size;
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(at), bytes.data() + done, size);
+                    laid[head.kind] += size;
+                }
+                done += size;
+            }
+        }
+        std::printf("the card's, laid over it: %llu MB of buffers, %llu MB of buffers it may have written, %llu MB of pictures; %llu MB have no place, %llu KB are the game's\n",
+                    laid[1] >> 20, laid[2] >> 20, laid[3] >> 20, no_place >> 20, the_games >> 10);
+    }
     std::printf("memory: %llu MB in %zu pieces; %llu MB could not be mapped, %llu MB of bytes left out\n", total >> 20, mapped.size(), missing >> 20,
                 left_out.load() >> 20);
     return mapped;
@@ -325,7 +354,22 @@ int Play(const Options& options) {
     using RytyReplay::Kind;
     const Recorded recorded = ReadPicture(options.recording);
     const Guest guest = Start(options);
-    const auto mapped = LoadMemory(guest, options.recording);
+    // Pages with the game's commands, rings and labels: nothing of the card's is laid there.
+    std::set<u64> game_pages;
+    const auto keep_pages = [&](u64 begin, u64 bytes) { for (u64 page = begin >> 12; bytes && page <= (begin + bytes - 1) >> 12; ++page) game_pages.insert(page); };
+    for (const auto& [event, body] : recorded.events) {
+        if (Kind(event.kind) == Kind::CommandBuffer) {
+            const auto commands = Recorded::As<RytyReplay::Commands>(body);
+            if ((commands.flags & RytyReplay::NotTheGames) == 0) keep_pages(commands.address, u64{commands.words} * 4);
+        } else if (Kind(event.kind) == Kind::Label) {
+            const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
+            keep_pages(label.address, std::max(label.bytes, 4u));
+        } else if (Kind(event.kind) == Kind::Queue) {
+            const auto queue = Recorded::As<RytyReplay::QueueState>(body);
+            keep_pages(queue.ring, u64{queue.ring_words} * 4), keep_pages(queue.read_pointer, 4);
+        }
+    }
+    const auto mapped = LoadMemory(guest, options, game_pages);
 
     // Memory as it was before the picture: labels from the last write to the first. (Some lie inside command buffers.)
     const auto labels_back = [&] {
@@ -394,6 +438,14 @@ int Play(const Options& options) {
             break;
         case Kind::Flip: flips.push_back(Recorded::As<RytyReplay::FlipCall>(body).index); break;
         default: break;
+        }
+    }
+    // A queue begins where its first work does. (Recorded while a loop of this program ran, it stood where the loop before ended.)
+    for (auto& queue : queues) {
+        for (const auto& [event, body] : recorded.events) {
+            if (Kind(event.kind) != Kind::DingDong || event.queue != queue.number) continue;
+            queue.state.next = queue.state.read_value = Recorded::As<RytyReplay::DingDongHead>(body).from;
+            break;
         }
     }
     for (const auto& [group, slots] : groups) {
@@ -532,6 +584,7 @@ int Play(const Options& options) {
             guest.set_queue(number, state.next);
         }
         used.clear(), read.clear(), came.clear();
+        if (options.ask && loop + 2 == options.loops && guest.ask() == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
         for (const auto& [event, body] : recorded.events) {
             switch (Kind(event.kind)) {
@@ -594,10 +647,7 @@ int Play(const Options& options) {
         const int unread = guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
             auto& reading = *static_cast<Reading*>(context);
             const auto& p = *picture;
-            std::array<char, 160> name;
-            std::snprintf(name.data(), name.size(), "card-%llx-f%u-%ux%u-m%u-a%u-l%u+%u-s%u-%s", p.address, p.format, p.width, p.height, p.mip, p.aspect, p.layer,
-                          p.layers, p.samples, p.target ? "target" : "texture");
-            const std::string key = std::string{name.data()} + "-" + std::to_string(reading.met[name.data()]++);
+            const std::string name = RytyReplay::PictureName(p), key = name + "-" + std::to_string(reading.met[name]++);
             reading.left_out += bytes == nullptr;
             reading.result << reading.loop << ' ' << key << ' ' << std::hex << (bytes ? p.hash : 0) << std::dec << '\n';
             if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {

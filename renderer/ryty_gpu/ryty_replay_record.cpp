@@ -15,6 +15,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -410,6 +411,81 @@ void WriteFile(const std::filesystem::path& path, const std::string& text) {
     WriteFile(path, {{text.data(), text.size()}});
 }
 
+/// The recorder's work, waited for with a limit: the game goes on whatever becomes of it.
+template <typename Work>
+bool OnRecorder(milliseconds limit, Work&& work) {
+    struct Shared {
+        std::mutex mutex;
+        bool begun{}, over{}, done{};
+    };
+    const auto shared = std::make_shared<Shared>();
+    liverpool->SendCommand([shared, &work] {
+        {
+            std::scoped_lock lock{shared->mutex};
+            if (shared->over) return; // nobody waits any more, and `work` is gone
+            shared->begun = true;
+        }
+        work();
+        std::scoped_lock lock{shared->mutex};
+        shared->done = true;
+    });
+    const auto done = [&] { std::scoped_lock lock{shared->mutex}; return shared->done; };
+    if (WaitUntil(limit, done)) return true;
+    {
+        std::scoped_lock lock{shared->mutex};
+        if (!shared->begun) {
+            shared->over = true;
+            return false;
+        }
+    }
+    while (!done()) std::this_thread::sleep_for(milliseconds{1}); // (it has begun, and its waits are the card's own)
+    return true;
+}
+
+/// The pictures as the game's own run made them, for a replay to be held against, and what only the card has.
+std::string SaveCard(const std::filesystem::path& folder) {
+    auto* const native = liverpool->GetRasterizer()->Native();
+    std::filesystem::create_directories(folder / "game");
+    struct Pictures {
+        std::ofstream list;
+        std::filesystem::path folder;
+        std::map<std::string, u32> met;
+        u32 count{};
+    } pictures{.list = std::ofstream{folder / "game.txt", std::ios::binary}, .folder = folder / "game", .met = {}, .count = 0};
+    struct Memory {
+        std::ofstream file;
+        u64 bytes{};
+    } memory{.file = std::ofstream{folder / "card-memory.bin", std::ios::binary}, .bytes = 0};
+    int read = 1, held = 1;
+    u32 left_out = 0;
+    const bool ran = OnRecorder(milliseconds{5000}, [&] {
+        read = native->ReplayPictures(
+            [](void* context, const File::Picture* picture, const u8* bytes) {
+                auto& to = *static_cast<Pictures*>(context);
+                const std::string name = File::PictureName(*picture), key = name + "-" + std::to_string(to.met[name]++);
+                to.list << key << ' ' << fmt::format("{:x}", bytes ? picture->hash : 0) << '\n';
+                ++to.count;
+                if (bytes && picture->mip == 0 && picture->width >= 256) {
+                    std::ofstream{to.folder / (key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(picture->bytes));
+                }
+            },
+            &pictures);
+        held = native->ReplayCardMemory(
+            [](void* context, u64 address, const u8* bytes, u64 size, u64 kind) {
+                auto& to = *static_cast<Memory*>(context);
+                const File::CardMemory head{.address = address, .bytes = size, .kind = kind};
+                to.file.write(reinterpret_cast<const char*>(&head), sizeof(head));
+                to.file.write(reinterpret_cast<const char*>(bytes), std::streamsize(size));
+                to.bytes += size;
+            },
+            &memory, left_out);
+    });
+    memory.file.close();
+    pictures.list.close();
+    if (!ran || read != 0 || held != 0 || !memory.file || !pictures.list) return "the card's pictures and buffers are NOT saved whole\n";
+    return fmt::format("{} pictures of the card noted, {} MB of it kept, {} pictures or buffers left out\n", pictures.count, memory.bytes >> 20, left_out);
+}
+
 void Save() {
     std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -424,7 +500,7 @@ void Save() {
         std::filesystem::remove_all(folder, gone); // (made a moment ago)
         throw std::runtime_error{"its memory could not be saved"};
     }
-    const std::string found = Examine();
+    const std::string found = Examine() + SaveCard(folder);
     LOG_WARNING(Render, "DIAG-SGT-522: {}", found);
     WriteFile(folder / "check.txt", found);
     File::Head head{.name = {}, .version = File::kVersion, .head_bytes = sizeof(File::Head), .events = g_events, .bytes = g_used};

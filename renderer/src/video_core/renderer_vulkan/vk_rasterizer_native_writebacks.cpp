@@ -128,6 +128,9 @@ void NativeRenderer::WritebacksBefore(DrawBindings& b) {
     if (b.failed) return;
     if (b.gpu_writes.empty()) return;
     for (const auto& [address, size] : b.gpu_writes) CardWrites::Note(address, size, frame); // FIX-GT7-458
+#ifdef RYGT_REPLAY
+    for (const auto& [address, size] : b.gpu_writes) ReplayNoteCard(address, size, false); // DIAG-SGT-522
+#endif
     bool needs_region_writeback = false;
     if (NativeRegionWritebackEnabled()) for (const auto [address, size] : b.gpu_writes) {
         if (!size) continue;

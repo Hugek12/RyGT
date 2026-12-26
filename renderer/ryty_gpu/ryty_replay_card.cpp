@@ -5,8 +5,11 @@
 // ReplayDrain. Those with two or more samples are named, not read. Built only with RYGT_REPLAY.
 
 #include <algorithm>
+#include <bitset>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <unordered_map>
 #include <vector>
 
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
@@ -135,6 +138,155 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context) 
                 }
             }
         }
+    }
+    flush();
+    return 0;
+}
+
+namespace {
+struct CardPages { ///< 4 KB each, 512 in a group
+    std::mutex mutex;
+    struct Group {
+        std::bitset<512> written, may;
+    };
+    std::unordered_map<u64, Group> groups;
+
+    template <typename Each>
+    void ForEach(VAddr begin, VAddr end, Each&& each) {
+        std::scoped_lock lock{mutex};
+        for (u64 page = begin >> 12; page < (end + 4095) >> 12; ++page) each(page >> 9, page & 511);
+    }
+} g_card_pages;
+} // namespace
+
+void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
+    if (size == 0) return;
+    const bool sure = exact || size <= 1_MB;
+    g_card_pages.ForEach(address, address + size, [sure](u64 group, u64 page) {
+        auto& of = g_card_pages.groups[group];
+        (sure ? of.written : of.may).set(page);
+    });
+}
+
+void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) {
+    g_card_pages.ForEach(begin, end, [](u64 group, u64 page) {
+        if (const auto it = g_card_pages.groups.find(group); it != g_card_pages.groups.end()) it->second.written.reset(page), it->second.may.reset(page);
+    });
+}
+
+/// What the card holds newer than the game's memory, as that memory would hold it on the console. The game's own is not touched.
+int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context, u32& left_out) {
+    constexpr u64 Room = 128_MB;
+    std::unique_ptr<Native::Rhi::Buffer> buffer;
+    u64 room = Room;
+    for (; !buffer && room >= 32_MB; room /= 2) { // (beside the game there may be little)
+        buffer = device->CreateBuffer({.size = room, .usage = Native::Rhi::BufferUsageStorage | Native::Rhi::BufferUsageTransferSrc | Native::Rhi::BufferUsageTransferDst,
+                                       .memory = Native::Rhi::MemoryKind::Readback, .name = "replay card memory"});
+        if (buffer && !buffer->Mapped()) buffer.reset();
+        if (buffer) break;
+    }
+    if (!buffer) return 1;
+
+    // Buffers. Pages the CPU has written since are left to the game's memory.
+    std::vector<std::pair<VAddr, VAddr>> found;
+    {
+        std::scoped_lock lock{mutex};
+        for (const auto& [begin, region] : regions) {
+            if (region.buffer) found.emplace_back(region.begin, region.end);
+        }
+    }
+    for (const auto& [begin, end] : found) {
+        for (VAddr at = begin; at < end; at += room) {
+            const u64 size = std::min<u64>(room, end - at);
+            std::set<VAddr> stale;
+            std::vector<u8> kinds((size + 4095) / 4096); ///< of each page
+            {
+                std::scoped_lock lock{mutex};
+                const auto region = regions.find(begin);
+                if (region == regions.end() || !region->second.buffer || region->second.end < at + size) {
+                    ++left_out; // a thread of the game unmapped it
+                    break;
+                }
+                auto& s = Begin();
+                GlobalBarrier();
+                s.cmd.copyBuffer(vk::Buffer{Handle<VkBuffer_T>(region->second.buffer->NativeHandle())}, vk::Buffer{Handle<VkBuffer_T>(buffer->NativeHandle())},
+                                 vk::BufferCopy{.srcOffset = at - begin, .dstOffset = 0, .size = size});
+                s.list->Barrier(Native::Rhi::ScopeTransfer, Native::Rhi::ScopeHost);
+                const auto note = [&](VAddr from, VAddr to) {
+                    for (VAddr page = std::max<VAddr>(Common::AlignDown(from, 4096), Common::AlignDown(at, 4096)); page < std::min<VAddr>(to, at + size); page += 4096) {
+                        stale.insert(page);
+                    }
+                };
+                // Only what the card wrote: a region also has the game's own bytes as they once were.
+                g_card_pages.ForEach(at, at + size, [&](u64 group, u64 page) {
+                    const auto it = g_card_pages.groups.find(group);
+                    if (it == g_card_pages.groups.end()) return;
+                    const u64 number = (group << 9 | page) - (at >> 12);
+                    kinds[number] = it->second.written.test(page) ? u8(RytyReplay::Written) : it->second.may.test(page) ? u8(RytyReplay::MayWrite) : u8(0);
+                });
+                for (const VAddr page : region->second.dirty_pages) note(page, page + 4096);
+                std::scoped_lock dirty{region_dirty_mutex};
+                for (const auto& [from, to] : pending_region_writes) note(from, to);
+            }
+            r.scheduler.Finish();
+            buffer->Invalidate();
+            for (const VAddr page : stale) kinds[(page - at) / 4096] = 0;
+            for (size_t first = 0; first < kinds.size();) {
+                size_t behind = first + 1;
+                while (behind < kinds.size() && kinds[behind] == kinds[first]) ++behind;
+                if (kinds[first] != 0) {
+                    const u64 offset = first * 4096;
+                    sink(context, at + offset, buffer->Mapped() + offset, std::min<u64>(behind * 4096, size) - offset, kinds[first]);
+                }
+                first = behind;
+            }
+        }
+    }
+
+    // Pictures drawn or computed into.
+    std::vector<Native::ImageEntry*> pictures;
+    {
+        std::scoped_lock lock{mutex};
+        registry->ForEachImage([&](Native::ImageEntry& entry) {
+            if (entry.image && !entry.reused.load() && !entry.from_cpu && entry.write_version.load() != 0) pictures.push_back(&entry);
+        });
+    }
+    std::ranges::sort(pictures, {}, [](const Native::ImageEntry* entry) { return entry->write_version.load(); });
+    struct Cut {
+        VAddr address;
+        u64 size, at;
+    };
+    std::vector<Cut> cuts;
+    u64 used = 0;
+    const auto flush = [&] {
+        if (cuts.empty()) return;
+        {
+            std::scoped_lock lock{mutex};
+            Begin().list->Barrier(Native::Rhi::ScopeTransfer | Native::Rhi::ScopeCompute, Native::Rhi::ScopeHost);
+        }
+        r.scheduler.Finish();
+        buffer->Invalidate();
+        for (const Cut& cut : cuts) sink(context, cut.address, buffer->Mapped() + cut.at, cut.size, RytyReplay::Drawn);
+        cuts.clear();
+        used = 0;
+    };
+    for (Native::ImageEntry* const entry : pictures) {
+        const u64 size = entry->info.guest_size;
+        if (entry->info.num_samples > 1 || size == 0 || size > room) {
+            ++left_out;
+            continue;
+        }
+        u64 at = Common::AlignUp(used, 64_KB);
+        if (at + size > room) flush(), at = 0;
+        std::scoped_lock lock{mutex};
+        auto& s = Begin();
+        GlobalBarrier();
+        if (!registry->PrepareDownload(*entry, false) || !registry->RecordDownload(*s.list, *entry, *buffer, at)) {
+            ++left_out; // a layout the renderer cannot make
+            continue;
+        }
+        used = at + size;
+        cuts.push_back({entry->info.guest_address, size, at});
     }
     flush();
     return 0;

@@ -174,6 +174,9 @@ static std::optional<u64> SameTexelKey(const Shader::Info& cs,
 
 void NativeRenderer::GpuWrote(VAddr address, u64 size, const std::array<u32, 2>* pattern,
                               bool exact) {
+#ifdef RYGT_REPLAY
+    ReplayNoteCard(address, size, exact); // DIAG-SGT-522
+#endif
     const u64 clock = ++write_clock; // NAT-148: when the memory was rewritten
     // PERF-GT7-909: a job beside the drawing doesn't end its pass, nor does a fill or copy the processor makes. If it writes where a target of
     // that pass lies, the next draw notes its writes anew. (While a lane is recorded the graphics list is the other stream.)

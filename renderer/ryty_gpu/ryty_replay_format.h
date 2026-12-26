@@ -8,7 +8,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace RytyReplay {
 
@@ -133,6 +135,26 @@ struct Picture {
     std::uint32_t target; ///< drawn or computed into; else a texture that got a drawn picture's content
     std::uint32_t reserved;
 };
+/// The same in the game and in a replay: where it lies, its shape and level. Several alike are told apart by the caller.
+inline std::string PictureName(const Picture& p) {
+    char name[160];
+    std::snprintf(name, sizeof(name), "card-%llx-f%u-%ux%u-m%u-a%u-l%u+%u-s%u-%s", static_cast<unsigned long long>(p.address), p.format, p.width, p.height,
+                  p.mip, p.aspect, p.layer, p.layers, p.samples, p.target ? "target" : "texture");
+    return name;
+}
+/// card-memory.bin: what the card holds newer than the game's memory, in the game's own layout. Laid over that memory one after the
+/// other: first buffers, then pictures, the one written last at the end.
+struct CardMemory {
+    std::uint64_t address, bytes;
+    std::uint64_t kind;
+};
+enum CardMemoryKind : std::uint64_t {
+    Written = 1,  ///< a buffer's pages the card wrote
+    MayWrite = 2, ///< pages of a large range a shader could write: the game's memory may be the newer one
+    Drawn = 3,    ///< a picture
+};
+using MemorySink = void (*)(void* context, std::uint64_t address, const std::uint8_t* bytes, std::uint64_t size, std::uint64_t kind);
+
 /// `bytes` null: it is not read (several samples, or too large).
 using PictureSink = void (*)(void* context, const Picture* picture, const std::uint8_t* bytes);
 
