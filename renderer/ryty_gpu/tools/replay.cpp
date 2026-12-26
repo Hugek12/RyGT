@@ -38,12 +38,15 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <windows.h>
 #include <tlhelp32.h> // (after it)
 
+#define XXH_INLINE_ALL
+#include <xxhash.h>
 #include "ryty_gpu/ryty_replay_format.h"
 #include "ryty_gpu/ryty_replay_share.h"
 
@@ -93,6 +96,9 @@ struct Options {
     std::wstring recorders = L"1"; ///< long
     std::wstring disturb;          ///< <hex address>,<hex size>,<kind>,<first loop>,<last loop>: once in each of them, at another moment
     u32 gap = 0, gap_after = 0;    ///< so many pictures with nothing in them after that loop, as in a menu
+    u32 pictures = 1;      ///< --pictures: of a series so many are played, each once after the loops of the first
+    bool memory_too = false; ///< of a series the memory is compared, too: 0.2 s more a picture
+    u32 series = 0;        ///< recordtest: so many pictures are recorded
     std::filesystem::path result; ///< of a child
 };
 
@@ -174,7 +180,7 @@ struct Guest {
     u64 (*hash)(u64, u64){};
     int (*set_registers)(const std::uint8_t*, u64){};
     void (*set_queue)(u32, u32){};
-    int (*ask)(){};
+    int (*ask)(u32){};
     int (*queue_idle)(u32){};
     void (*disturb)(u64, u64, u32){};
     int(GUEST* labels)(s32, u64*){};
@@ -286,7 +292,7 @@ int Child(const Options& options) {
         u32 bytes = u32(words - first) * 4;
 
         guest.set_state(0, 0, 0, 0);
-        if (options.ask && loop == 3 && guest.ask() == 0) Fail("nothing will be recorded");
+        if (options.ask && loop == 3 && guest.ask(1) == 0) Fail("nothing will be recorded");
         if (guest.submit(1, &list, &bytes, nullptr, nullptr) != 0) Fail("sceGnmSubmitCommandBuffers");
         if (!options.hold_b) guest.ding_dong(u32(queue), (ring_at + kWordsALoop) % kRingWords);
         guest.submit_done();
@@ -357,6 +363,8 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (play) line += L" --recording \"" + options.recording.wstring() + L"\" --skip " + std::to_wstring(options.skip) + L" --limit " + std::to_wstring(options.limit_ms / 1000);
     if (play && options.dump) line += L" --dump " + [&] { std::array<wchar_t, 24> hex{}; std::swprintf(hex.data(), hex.size(), L"%llx", options.dump); return std::wstring{hex.data()}; }();
     if (play && !options.disturb.empty()) line += L" --disturb " + options.disturb;
+    if (play && options.pictures > 1) line += L" --pictures " + std::to_wstring(options.pictures) + (options.memory_too ? L" --memory-too" : L"");
+    if (options.series) line += L" --series " + std::to_wstring(options.series);
     if (play && options.gap) line += L" --gap " + std::to_wstring(options.gap) + L" --gap-after " + std::to_wstring(options.gap_after);
     if (play && !options.look.empty()) line += L" --look \"" + (options.look / result.stem()).wstring() + L"\"";
     STARTUPINFOW start{.cb = sizeof(start)};
@@ -486,7 +494,7 @@ int RecordTest(Options options) {
     for (const auto& entry : std::filesystem::directory_iterator{recordings}) before.insert(entry.path());
     std::array<wchar_t, 32768> self{};
     GetModuleFileNameW(nullptr, self.data(), DWORD(self.size()));
-    std::wstring line = L"\"" + std::wstring{self.data()} + L"\" record \"" + options.root.wstring() + L"\" --once";
+    std::wstring line = L"\"" + std::wstring{self.data()} + L"\" record \"" + options.root.wstring() + L"\" --once" + (options.series ? L" --series 1" : L"");
     STARTUPINFOW start{.cb = sizeof(start)};
     PROCESS_INFORMATION helper{};
     SetEnvironmentVariableW(L"RYTY_REPLAY_DIE", options.die ? L"1" : nullptr);
@@ -580,6 +588,12 @@ int wmain(int count, wchar_t** arguments) {
             options.gap = u32(_wtoi(arguments[++i]));
         } else if (name == L"--gap-after" && more) {
             options.gap_after = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--pictures" && more) {
+            options.pictures = std::max(u32(_wtoi(arguments[++i])), 1u);
+        } else if (name == L"--memory-too") {
+            options.memory_too = true;
+        } else if (name == L"--series" && more) {
+            options.series = u32(_wtoi(arguments[++i]));
         } else if (name == L"--recorders" && more) {
             options.recorders = arguments[++i];
         } else if (name == L"--base" && more) {
@@ -609,7 +623,7 @@ int wmain(int count, wchar_t** arguments) {
     }
     if (what == L"child") return Child(options);
     if (what == L"selftest") return SelfTest(options);
-    if (what == L"record") return Record(options.once);
+    if (what == L"record") return Record(options.once, options.series != 0);
     if (what == L"play") return Play(options);
     if (what == L"study") return Study(options);
     if (what == L"long") return Run(options, {{L"SHADGT_RECORDERS", options.recorders}}, false, options.root / "long.txt"); // many loops, one run

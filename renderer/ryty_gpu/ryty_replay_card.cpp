@@ -18,7 +18,7 @@
 
 namespace Vulkan {
 
-int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context) {
+int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, bool small) {
     constexpr u64 Room = 128_MB;
     static std::unique_ptr<Native::Rhi::Buffer> buffer; // kept from loop to loop
     if (!buffer) {
@@ -122,6 +122,7 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context) 
                 picture.width = std::max(desc.width >> mip, 1u), picture.height = std::max(desc.height >> mip, 1u);
                 const u32 count = volume ? std::max(desc.depth >> mip, 1u) : desc.layers;
                 const u64 one = u64((picture.width + aspect.wide - 1) / aspect.wide) * ((picture.height + aspect.high - 1) / aspect.high) * aspect.bytes;
+                if (small && one * count > 64_KB && !RytyReplay::IsDisplay(picture)) continue;
                 if (one > Room) {
                     picture.bytes = 0;
                     sink(context, &picture, nullptr);

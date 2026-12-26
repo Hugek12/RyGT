@@ -18,7 +18,9 @@ struct PM4CmdWaitRegMem;
 
 namespace Vulkan::ReplayRecord {
 
-bool Ask() noexcept; ///< the key: the window's thread, or ryty-replay's test. False: nothing will be recorded
+/// The key: the window's thread, or ryty-replay's test. False: nothing will be recorded. More than one picture is a series: at most so
+/// many, of the later ones what differs from the one before; it ends 100 pictures after a pause has ended, or when asked again.
+bool Ask(u32 most = 1) noexcept;
 
 /// The game's calls, under gnmdriver's lock (a flip: any thread).
 [[gnu::noinline]] void Submit(u32 count, const u32* const* draws, const u32* draw_bytes, const u32* const* constants,
@@ -37,7 +39,8 @@ bool Ask() noexcept; ///< the key: the window's thread, or ryty-replay's test. F
 [[gnu::noinline]] void Decoded(u32 queue) noexcept;
 
 /// Saves the game's memory (and the card's pictures) into the folder while everything stands still.
-inline bool (*save_memory)(const std::filesystem::path& folder) = nullptr;
+/// `number`: see RytyReplay::Share.
+inline bool (*save_memory)(const std::filesystem::path& folder, u32 number) = nullptr;
 
 } // namespace Vulkan::ReplayRecord
 

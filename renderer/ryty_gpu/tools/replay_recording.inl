@@ -49,44 +49,48 @@ bool AllZero(const std::uint8_t* at, u64 size) {
 constexpr u64 kDrivers = 0x8000000000, kDriversEnd = 0x9000000000;
 constexpr u32 kFiles = 4; ///< memory-0.bin and so on, each written by a thread of its own
 
-bool SaveMemory(RytyReplay::Share& share) {
-    const std::filesystem::path folder = share.folder;
-    ULARGE_INTEGER room{};
-    if (!GetDiskFreeSpaceExW(folder.c_str(), &room, nullptr, nullptr) || room.QuadPart < u64{20} << 30) {
-        std::printf("less than 20 GB free there: not saved\n");
-        return false;
+/// Of a series: what changed in the memory between the picture before and this one, as memory.idx.
+std::string ChangesName(u32 number) {
+    std::array<char, 32> name;
+    std::snprintf(name.data(), name.size(), "changes-%03u.idx", number);
+    return name.data();
+}
+
+/// Saves the memory of one game: all of it, and for a series what differs from the save before, page by page.
+class Saver {
+public:
+    Saver(const std::filesystem::path& folder_, DWORD game) : folder{folder_}, process{OpenProcess(PROCESS_ALL_ACCESS, FALSE, game)} {
+        ready = process != nullptr;
+        for (u32 i = 0; i < kFiles; ++i) {
+            auto& writer = writers[i];
+            // Past Windows' cache: beside the game there is no room for it.
+            writer.file = CreateFileW((folder / ("memory-" + std::to_string(i) + ".bin")).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING, nullptr);
+            writer.piece = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kPiece, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            writer.index.reserve(4 << 20);
+            ready &= writer.file != INVALID_HANDLE_VALUE && writer.piece != nullptr;
+        }
     }
-    constexpr u64 kPiece = 4 << 20;
+    ~Saver() {
+        for (auto& writer : writers) {
+            if (writer.file != INVALID_HANDLE_VALUE) CloseHandle(writer.file);
+            if (writer.piece) VirtualFree(writer.piece, 0, MEM_RELEASE);
+        }
+        if (process) CloseHandle(process);
+    }
+    Saver(const Saver&) = delete;
+    Saver& operator=(const Saver&) = delete;
+
+    bool Save(RytyReplay::Share& share);
+
+private:
+    static constexpr u64 kPiece = 4 << 20;
+    static constexpr u64 kPage = 4096;
     struct Writer {
         HANDLE file = INVALID_HANDLE_VALUE;
         std::uint8_t* piece{};
         std::string index;
         u64 written{}, lost{};
     };
-    std::array<Writer, kFiles> writers;
-    const HANDLE process = OpenProcess(PROCESS_ALL_ACCESS, FALSE, share.process);
-    bool ready = process != nullptr;
-    for (u32 i = 0; i < kFiles; ++i) {
-        auto& writer = writers[i];
-        // Past Windows' cache: beside the game there is no room for it.
-        writer.file = CreateFileW((folder / ("memory-" + std::to_string(i) + ".bin")).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_NO_BUFFERING, nullptr);
-        writer.piece = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kPiece, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-        writer.index.reserve(4 << 20);
-        ready &= writer.file != INVALID_HANDLE_VALUE && writer.piece != nullptr;
-    }
-    const auto close = [&] {
-        for (auto& writer : writers) {
-            if (writer.file != INVALID_HANDLE_VALUE) CloseHandle(writer.file);
-            if (writer.piece) VirtualFree(writer.piece, 0, MEM_RELEASE);
-        }
-        if (process) CloseHandle(process);
-    };
-    std::uint32_t asked = RytyReplay::Asked;
-    if (!ready || !share.state.compare_exchange_strong(asked, RytyReplay::Copying)) {
-        std::printf(ready ? "the game did not wait\n" : "the files or the process cannot be opened\n");
-        close();
-        return false;
-    }
     struct Piece {
         u64 begin, size;
     };
@@ -94,12 +98,35 @@ bool SaveMemory(RytyReplay::Share& share) {
         u64 begin, size;
         DWORD old;
     };
-    std::vector<Piece> pieces;
+    using Hashes = std::array<u64, 512>; ///< of 2 MB, 0: not saved yet
+
+    std::filesystem::path folder;
+    HANDLE process{};
+    std::array<Writer, kFiles> writers;
+    std::unordered_map<u64, std::unique_ptr<Hashes>> hashes;
+    std::vector<Piece> committed_before;
+    bool ready{};
+};
+
+bool Saver::Save(RytyReplay::Share& share) {
+    const u32 number = share.number;
+    ULARGE_INTEGER room{};
+    if (!GetDiskFreeSpaceExW(folder.c_str(), &room, nullptr, nullptr) || room.QuadPart < u64{20} << 30) {
+        std::printf("less than 20 GB free there: not saved\n");
+        return false;
+    }
+    std::uint32_t asked = RytyReplay::Asked;
+    if (!ready || !share.state.compare_exchange_strong(asked, RytyReplay::Copying)) {
+        std::printf(ready ? "the game did not wait\n" : "the files or the process cannot be opened\n");
+        return false;
+    }
+    std::vector<Piece> pieces, committed_now;
     std::vector<Closed> closed;
-    pieces.reserve(1 << 17), closed.reserve(1 << 16);
+    pieces.reserve(1 << 17), closed.reserve(1 << 16), committed_now.reserve(1 << 12);
     std::string index;
-    index.reserve(8 << 20);
-    u64 committed = 0, slow = 0;
+    index.reserve(number == 0 ? 8 << 20 : 1 << 20);
+    u64 committed = 0, slow = 0, written_before = 0;
+    for (auto& writer : writers) written_before += writer.written, writer.index.clear();
     std::atomic<bool> good = true;
     const u64 from = GetTickCount64();
     {
@@ -126,21 +153,31 @@ bool SaveMemory(RytyReplay::Share& share) {
                     continue;
                 }
                 committed += last - first;
-                index.append(line.data(), size_t(std::snprintf(line.data(), line.size(), "m %llx %llx %lx %lx\n", first, last - first, info.Protect, info.Type)));
+                if (number == 0) {
+                    index.append(line.data(), size_t(std::snprintf(line.data(), line.size(), "m %llx %llx %lx %lx\n", first, last - first, info.Protect, info.Type)));
+                }
+                if (!committed_now.empty() && committed_now.back().begin + committed_now.back().size == first) {
+                    committed_now.back().size += last - first;
+                } else {
+                    committed_now.push_back({first, last - first});
+                }
                 // Pages the renderer watches are closed. The game stands still: nobody sees them open.
                 if ((info.Protect & 0xff) == PAGE_NOACCESS || (info.Protect & 0xff) == PAGE_EXECUTE) {
                     DWORD old = 0;
                     if (VirtualProtectEx(process, reinterpret_cast<void*>(first), last - first, PAGE_READONLY, &old)) closed.push_back({first, last - first, old});
                 }
                 for (u64 part = first; part < last; part += kPiece) pieces.push_back({part, std::min(kPiece, last - part)});
+                for (u64 group = first >> 21; group <= (last - 1) >> 21; ++group) {
+                    if (auto& of = hashes[group]; !of) of = std::make_unique<Hashes>();
+                }
             }
         };
         range(kImage, kImage + kImageSize);
         range(kArena, kDrivers);
         range(kDriversEnd, kArenaEnd);
         std::atomic<size_t> next{0};
-        const auto work = [&](u32 number) {
-            auto& writer = writers[number];
+        const auto work = [&](u32 of) {
+            auto& writer = writers[of];
             std::array<char, 96> text;
             for (size_t i = 0; good && (i = next.fetch_add(1)) < pieces.size();) {
                 const auto [begin, size] = pieces[i];
@@ -149,18 +186,30 @@ bool SaveMemory(RytyReplay::Share& share) {
                     writer.lost += size;
                     continue;
                 }
-                const auto zero = [&](u64 block) { return AllZero(writer.piece + block, std::min(kBlock, size - block)); };
+                std::array<bool, kPiece / kPage> wanted{};
+                for (u64 page = 0; page < size; page += kPage) {
+                    u64& known = (*hashes.find((begin + page) >> 21)->second)[(begin + page) >> 12 & 511]; // (each thread has pages of its own)
+                    const u64 now = XXH3_64bits(writer.piece + page, kPage);
+                    // The first time zeros are left out: that is what a replay's memory holds.
+                    wanted[page / kPage] = known == 0 ? !AllZero(writer.piece + page, kPage) : known != now;
+                    known = now;
+                }
+                const u64 step = number == 0 ? kBlock : kPage;
+                const auto want = [&](u64 block) {
+                    const auto first = wanted.begin() + block / kPage;
+                    return std::any_of(first, first + (std::min(step, size - block) + kPage - 1) / kPage, [](bool one) { return one; });
+                };
                 for (u64 block = 0; block < size;) {
-                    if (zero(block)) {
-                        block += kBlock;
+                    if (!want(block)) {
+                        block += step;
                         continue;
                     }
-                    u64 behind = block + kBlock;
-                    while (behind < size && !zero(behind)) behind += kBlock;
+                    u64 behind = block + step;
+                    while (behind < size && want(behind)) behind += step;
                     const u64 bytes = std::min(behind, size) - block;
                     DWORD done = 0;
                     if (!WriteFile(writer.file, writer.piece + block, DWORD(bytes), &done, nullptr) || done != bytes) good = false;
-                    writer.index.append(text.data(), size_t(std::snprintf(text.data(), text.size(), "d %llx %llx %llx %x\n", begin + block, bytes, writer.written, number)));
+                    writer.index.append(text.data(), size_t(std::snprintf(text.data(), text.size(), "d %llx %llx %llx %x\n", begin + block, bytes, writer.written, of)));
                     writer.written += bytes;
                     block = behind;
                 }
@@ -175,19 +224,29 @@ bool SaveMemory(RytyReplay::Share& share) {
         for (auto& [begin, size, old] : closed) VirtualProtectEx(process, reinterpret_cast<void*>(begin), size, old, &old);
     }
     const u64 stood = GetTickCount64() - from;
+    if (number != 0 && !std::ranges::equal(committed_now, committed_before, [](const Piece& a, const Piece& b) { return a.begin == b.begin && a.size == b.size; })) {
+        std::array<char, 96> line;
+        for (const auto& [begin, size] : committed_now) index.append(line.data(), size_t(std::snprintf(line.data(), line.size(), "m %llx %llx 0 0\n", begin, size)));
+    }
+    committed_before = std::move(committed_now);
     u64 written = 0, lost = 0;
     for (const auto& writer : writers) index += writer.index, written += writer.written, lost += writer.lost;
-    close();
-    std::ofstream{folder / "memory.idx", std::ios::binary} << index;
-    share.bytes = written;
-    std::printf("%s: %llu MB committed, %llu MB written, %llu KB could not be read, %llu MB of a driver's left out; the game stood for %.1f s\n",
-                good ? "saved" : "NOT saved", committed >> 20, written >> 20, lost >> 10, slow >> 20, double(stood) / 1000);
+    std::ofstream{folder / (number == 0 ? std::string{"memory.idx"} : ChangesName(number)), std::ios::binary} << index;
+    share.bytes = written - written_before;
+    if (number == 0) {
+        std::printf("%s: %llu MB committed, %llu MB written, %llu KB could not be read, %llu MB of a driver's left out; the game stood for %.1f s\n",
+                    good ? "saved" : "NOT saved", committed >> 20, written >> 20, lost >> 10, slow >> 20, double(stood) / 1000);
+    } else {
+        std::printf("%s %u: %.1f MB changed, the game stood for %.2f s\n", good ? "picture" : "NOT saved: picture", number, double(share.bytes) / (1 << 20), double(stood) / 1000);
+    }
     std::fflush(stdout);
     return good;
 }
 
 /// Waits for the renderer in the game to ask, until it is ended itself or, with --once, has saved one.
-int Record(bool once) {
+int Record(bool once, bool series) {
+    const u32 last = series ? RytyReplay::kNoMore : 0; // --once: ends after that one
+    std::unique_ptr<Saver> saver;
     const HANDLE file = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RytyReplay::Share), RytyReplay::kShareName);
     if (!file || GetLastError() == ERROR_ALREADY_EXISTS) Fail("another ryty-replay is waiting already");
     auto* const share = static_cast<RytyReplay::Share*>(MapViewOfFile(file, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RytyReplay::Share)));
@@ -197,10 +256,18 @@ int Record(bool once) {
     Say("waiting for the game to ask");
     while (true) {
         if (share->state == RytyReplay::Asked) {
-            const bool saved = SaveMemory(*share);
+            bool saved = false;
+            if (share->number == RytyReplay::kNoMore) {
+                saver.reset();
+                std::uint32_t asked = RytyReplay::Asked;
+                saved = share->state.compare_exchange_strong(asked, RytyReplay::Copying);
+            } else {
+                if (share->number == 0) saver = std::make_unique<Saver>(share->folder, share->process);
+                if (saver) saved = saver->Save(*share);
+            }
             std::uint32_t copying = RytyReplay::Copying;
             share->state.compare_exchange_strong(copying, saved ? RytyReplay::Done : RytyReplay::Failed);
-            if (once) {
+            if (once && share->number == last) {
                 Sleep(500);
                 return saved ? Equal : Failed;
             }
@@ -225,24 +292,35 @@ std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const
         u32 file;
     };
     std::vector<Bytes> bytes;
-    std::string kind;
     constexpr u64 kPage = 16 << 10;
-    while (index >> kind >> std::hex) {
-        u64 a = 0, b = 0, c = 0;
-        if (kind == "m") {
-            u64 protect = 0, type = 0;
-            index >> a >> b >> protect >> type;
-            if (a < kArena) continue; // the game's program: below
-            const u64 begin = a & ~(kPage - 1), end = (a + b + kPage - 1) & ~(kPage - 1);
-            if (!wanted.empty() && begin <= wanted.back().end) {
-                wanted.back().end = std::max(wanted.back().end, end);
+    std::vector<Mapped> ranges;
+    const auto read = [&](std::ifstream& from, bool first) {
+        std::string kind;
+        while (from >> kind >> std::hex) {
+            u64 a = 0, b = 0, c = 0;
+            if (kind == "m") {
+                u64 protect = 0, type = 0;
+                from >> a >> b >> protect >> type;
+                if (a >= kArena) ranges.push_back({a & ~(kPage - 1), (a + b + kPage - 1) & ~(kPage - 1)}); // (the game's program: below)
             } else {
-                wanted.push_back({begin, end});
+                u32 number = 0;
+                from >> a >> b >> c >> number;
+                if (first) bytes.push_back({a, b, c, number});
             }
+        }
+    };
+    read(index, true);
+    for (u32 number = 1;; ++number) { // what a series maps later is there from the start
+        std::ifstream changes{folder / ChangesName(number)};
+        if (!changes) break;
+        read(changes, false);
+    }
+    std::ranges::sort(ranges, {}, &Mapped::begin);
+    for (const auto& [begin, end] : ranges) {
+        if (!wanted.empty() && begin <= wanted.back().end) {
+            wanted.back().end = std::max(wanted.back().end, end);
         } else {
-            u32 number = 0;
-            index >> a >> b >> c >> number;
-            bytes.push_back({a, b, c, number});
+            wanted.push_back({begin, end});
         }
     }
     if (wanted.empty()) Fail("no memory.idx in " + folder.string());
@@ -335,9 +413,15 @@ struct Recorded {
     }
 };
 
-Recorded ReadPicture(const std::filesystem::path& folder) {
+std::filesystem::path PictureFile(const std::filesystem::path& folder, u32 number) {
+    std::array<char, 32> name;
+    std::snprintf(name.data(), name.size(), number == 0 ? "picture.bin" : "picture-%03u.bin", number);
+    return folder / name.data();
+}
+
+Recorded ReadPicture(const std::filesystem::path& folder, u32 number = 0) {
     Recorded recorded;
-    std::ifstream file{folder / "picture.bin", std::ios::binary};
+    std::ifstream file{PictureFile(folder, number), std::ios::binary};
     recorded.data.assign(std::istreambuf_iterator<char>{file}, {});
     RytyReplay::Head head{};
     if (recorded.data.size() < sizeof(head)) Fail("no picture.bin in " + folder.string());
@@ -372,14 +456,142 @@ std::map<std::string, double> ThreadWork() {
     return work;
 }
 
+struct Queue {
+    RytyReplay::QueueState state;
+    u32 number;
+};
+/// A compute queue's command buffer as it was decoded.
+struct HeldWords {
+    u64 address;
+    u32 queue, words;
+    const std::uint8_t* data;
+};
+struct LabelCame {
+    u64 number, address;
+    u32 bytes;
+    const std::uint8_t* value;
+    bool tells; ///< its value differs from the one before, so that it can be seen to have come
+};
+
+/// One recorded picture, read.
+struct Scene {
+    explicit Scene(Recorded&& from);
+
+    Recorded recorded;
+    std::vector<Queue> queues;
+    std::map<s32, std::vector<RytyReplay::DisplaySlot>> groups;
+    RytyReplay::SignalState signals{};
+    std::vector<s32> flips;
+    s32 shown = 0;
+    u64 flip_labels = 0; ///< where they lay in the game
+    std::map<std::pair<u32, u64>, std::vector<HeldWords>> held; ///< by queue and address, in the order they were decoded
+    std::vector<LabelCame> labels;
+};
+
+Scene::Scene(Recorded&& from) : recorded{std::move(from)} {
+    using RytyReplay::Kind;
+    bool signals_known = false;
+    for (const auto& [event, body] : recorded.events) {
+        switch (Kind(event.kind)) {
+        case Kind::Queue: queues.push_back({Recorded::As<RytyReplay::QueueState>(body), event.queue}); break;
+        case Kind::Display: {
+            const auto display = Recorded::As<RytyReplay::DisplayState>(body);
+            shown = std::max(display.shown, 0), flip_labels = display.labels;
+            break;
+        }
+        case Kind::Slot: {
+            const auto slot = Recorded::As<RytyReplay::DisplaySlot>(body);
+            groups[slot.group].push_back(slot);
+            break;
+        }
+        case Kind::Signals:
+            if (!signals_known) signals = Recorded::As<RytyReplay::SignalState>(body), signals_known = true;
+            break;
+        case Kind::Flip: flips.push_back(Recorded::As<RytyReplay::FlipCall>(body).index); break;
+        // GT7 writes the memory of a compute queue's command buffers again within a picture. Each gets its words back just before it
+        // is handed in, and only once the queue that read the ones before is through with them.
+        case Kind::CommandBuffer: {
+            const auto commands = Recorded::As<RytyReplay::Commands>(body);
+            if ((commands.flags & RytyReplay::Held) != 0) {
+                held[{event.queue, commands.address}].push_back({commands.address, event.queue, commands.words, body + sizeof(commands)});
+            }
+            break;
+        }
+        // The same pages hold labels first: the game waits until the card has written those before it puts commands there. A label
+        // that came later would lie in the middle of them.
+        case Kind::Label: {
+            const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
+            const auto* const value = body + sizeof(label);
+            if (label.bytes != 0 && label.address >= kArena) {
+                labels.push_back({event.number, label.address, label.bytes, value, label.before_bytes < label.bytes || std::memcmp(value, value + label.bytes, label.bytes) != 0});
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    // A queue begins where its first work does. (Recorded while a loop of this program ran, it stood where the loop before ended.)
+    for (auto& queue : queues) {
+        for (const auto& [event, body] : recorded.events) {
+            if (Kind(event.kind) != Kind::DingDong || event.queue != queue.number) continue;
+            queue.state.next = queue.state.read_value = Recorded::As<RytyReplay::DingDongHead>(body).from;
+            break;
+        }
+    }
+}
+
+/// What the game's memory had other at the end of picture `number` than at the end of the one before.
+void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 number, const std::vector<Mapped>& mapped) {
+    static std::array<std::ifstream, kFiles> files;
+    std::ifstream index{folder / ChangesName(number)};
+    if (!index) Fail("no " + ChangesName(number));
+    constexpr u64 kPage = 4096;
+    u64 laid = 0, same = 0, no_place = 0;
+    std::vector<char> bytes;
+    std::string kind;
+    while (index >> kind >> std::hex) {
+        u64 to = 0, size = 0, from = 0, of = 0;
+        index >> to >> size >> from >> of;
+        if (kind != "d") continue;
+        auto& file = files[of % kFiles];
+        if (!file.is_open()) file.open(folder / ("memory-" + std::to_string(of) + ".bin"), std::ios::binary);
+        bytes.resize(size);
+        if (!file.seekg(std::streamoff(from)) || !file.read(bytes.data(), std::streamsize(size))) Fail("the memory's files end early");
+        const auto it = std::ranges::upper_bound(mapped, to, {}, &Mapped::begin);
+        const bool image = to >= kImage && to + size <= kImage + kImageSize;
+        if (!image && (it == mapped.begin() || to + size > std::prev(it)->end)) {
+            no_place += size;
+            continue;
+        }
+        for (u64 page = 0; page < size; page += kPage) {
+            const u64 part = std::min(kPage, size - page);
+            // A page that is right already is not touched: to the renderer each touch is a write of the game's.
+            if (!image && guest.hash(to + page, part) == XXH3_64bits(bytes.data() + page, part)) {
+                same += part;
+                continue;
+            }
+            std::memcpy(reinterpret_cast<void*>(to + page), bytes.data() + page, part);
+            laid += part;
+        }
+    }
+    std::printf("picture %u: %.1f MB of the memory laid, %.1f MB were right already, %.1f MB have no place\n", number, double(laid) / (1 << 20),
+                double(same) / (1 << 20), double(no_place) / (1 << 20));
+}
+
 int Play(const Options& options) {
     using RytyReplay::Kind;
-    const Recorded recorded = ReadPicture(options.recording);
+    std::vector<std::unique_ptr<Scene>> scenes; // the first is played `loops` times, the others of a series once each
+    scenes.push_back(std::make_unique<Scene>(ReadPicture(options.recording)));
+    while (scenes.size() < options.pictures && std::filesystem::exists(PictureFile(options.recording, u32(scenes.size())))) {
+        scenes.push_back(std::make_unique<Scene>(ReadPicture(options.recording, u32(scenes.size()))));
+    }
+    Scene* scene = scenes[0].get();
+    const u32 loops = options.loops + u32(scenes.size()) - 1;
     const Guest guest = Start(options);
     // Pages with the game's commands, rings and labels: nothing of the card's is laid there.
     std::set<u64> game_pages;
     const auto keep_pages = [&](u64 begin, u64 bytes) { for (u64 page = begin >> 12; bytes && page <= (begin + bytes - 1) >> 12; ++page) game_pages.insert(page); };
-    for (const auto& [event, body] : recorded.events) {
+    for (const auto& [event, body] : scene->recorded.events) {
         if (Kind(event.kind) == Kind::CommandBuffer) {
             const auto commands = Recorded::As<RytyReplay::Commands>(body);
             if ((commands.flags & RytyReplay::NotTheGames) == 0) keep_pages(commands.address, u64{commands.words} * 4);
@@ -395,82 +607,51 @@ int Play(const Options& options) {
 
     // Memory as it was before the picture: labels from the last write to the first. (Some lie inside command buffers.)
     const auto labels_back = [&] {
-        for (const auto& [event, body] : std::views::reverse(recorded.events)) {
+        for (const auto& [event, body] : std::views::reverse(scene->recorded.events)) {
             if (Kind(event.kind) != Kind::Label) continue;
             const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
             if (label.before_bytes) std::memcpy(reinterpret_cast<void*>(label.address), body + sizeof(label) + label.bytes, label.before_bytes);
         }
     };
-    labels_back();
 
     // What was decoded has to be there.
-    u32 compared = 0, changed = 0, foreign = 0;
-    std::vector<u64> rewinds;
-    for (const auto& [event, body] : recorded.events) {
-        if (Kind(event.kind) == Kind::Rewind) rewinds.push_back(Recorded::As<RytyReplay::Commands>(body).address);
-        if (Kind(event.kind) == Kind::Wait) foreign += Recorded::As<RytyReplay::WaitPacket>(body).memory == 2;
-    }
-    for (const auto& [event, body] : recorded.events) {
-        if (Kind(event.kind) != Kind::CommandBuffer) continue;
-        const auto commands = Recorded::As<RytyReplay::Commands>(body);
-        const u64 end = commands.address + u64{commands.words} * 4;
-        if ((commands.flags & (RytyReplay::NotTheGames | RytyReplay::Held)) != 0 || commands.words == 0) continue;
-        if (std::ranges::any_of(rewinds, [&](u64 at) { return at >= commands.address && at < end; })) continue;
-        ++compared;
-        if (guest.hash(commands.address, end - commands.address) != commands.hash && ++changed <= 5) {
-            std::printf("changed after it was decoded: commands at %#llx, %u words\n", commands.address, commands.words);
+    const auto look_at_commands = [&] {
+        u32 compared = 0, changed = 0, foreign = 0;
+        std::vector<u64> rewinds;
+        for (const auto& [event, body] : scene->recorded.events) {
+            if (Kind(event.kind) == Kind::Rewind) rewinds.push_back(Recorded::As<RytyReplay::Commands>(body).address);
+            if (Kind(event.kind) == Kind::Wait) foreign += Recorded::As<RytyReplay::WaitPacket>(body).memory == 2;
         }
-    }
-    std::printf("%u of %u command buffers are not as they were decoded; %u waits for flips' labels\n", changed, compared, foreign);
-    // A flip's label lies in the renderer's own memory, elsewhere in each run: the packet is told where it is in this one.
-    u64 labels_then = 0, labels_now = 0;
-    guest.labels(guest.handle, &labels_now);
-    for (const auto& [event, body] : recorded.events) {
-        if (Kind(event.kind) == Kind::Display) labels_then = Recorded::As<RytyReplay::DisplayState>(body).labels;
-        if (Kind(event.kind) != Kind::Wait) continue;
-        const auto wait = Recorded::As<RytyReplay::WaitPacket>(body);
-        if (wait.memory != 2) continue;
-        if (wait.address < labels_then || wait.address >= labels_then + 16 * 8 || !guest.set_state) Fail("a queue waits for a word that is neither the game's nor a flip's");
-        const u64 address = labels_now + (wait.address - labels_then);
-        Word(wait.packet + 8) = u32(address) | (Word(wait.packet + 8) & 3), Word(wait.packet + 12) = u32(address >> 32);
-    }
+        for (const auto& [event, body] : scene->recorded.events) {
+            if (Kind(event.kind) != Kind::CommandBuffer) continue;
+            const auto commands = Recorded::As<RytyReplay::Commands>(body);
+            const u64 end = commands.address + u64{commands.words} * 4;
+            if ((commands.flags & (RytyReplay::NotTheGames | RytyReplay::Held)) != 0 || commands.words == 0) continue;
+            if (std::ranges::any_of(rewinds, [&](u64 at) { return at >= commands.address && at < end; })) continue;
+            ++compared;
+            if (guest.hash(commands.address, end - commands.address) != commands.hash && ++changed <= 5) {
+                std::printf("changed after it was decoded: commands at %#llx, %u words\n", commands.address, commands.words);
+            }
+        }
+        std::printf("%u of %u command buffers are not as they were decoded; %u waits for flips' labels\n", changed, compared, foreign);
+        // A flip's label lies in the renderer's own memory, elsewhere in each run: the packet is told where it is in this one.
+        const u64 labels_then = scene->flip_labels;
+        u64 labels_now = 0;
+        guest.labels(guest.handle, &labels_now);
+        for (const auto& [event, body] : scene->recorded.events) {
+            if (Kind(event.kind) != Kind::Wait) continue;
+            const auto wait = Recorded::As<RytyReplay::WaitPacket>(body);
+            if (wait.memory != 2) continue;
+            if (wait.address < labels_then || wait.address >= labels_then + 16 * 8 || !guest.set_state) Fail("a queue waits for a word that is neither the game's nor a flip's");
+            const u64 address = labels_now + (wait.address - labels_then);
+            Word(wait.packet + 8) = u32(address) | (Word(wait.packet + 8) & 3), Word(wait.packet + 12) = u32(address >> 32);
+        }
+    };
+    labels_back();
+    look_at_commands();
 
     // The state the picture begins with.
-    struct Queue {
-        RytyReplay::QueueState state;
-        u32 number;
-    };
-    std::vector<Queue> queues;
-    std::map<s32, std::vector<RytyReplay::DisplaySlot>> groups;
-    RytyReplay::SignalState signals{};
-    bool signals_known = false;
-    std::vector<s32> flips;
-    s32 shown = 0;
-    for (const auto& [event, body] : recorded.events) {
-        switch (Kind(event.kind)) {
-        case Kind::Queue: queues.push_back({Recorded::As<RytyReplay::QueueState>(body), event.queue}); break;
-        case Kind::Display: shown = std::max(Recorded::As<RytyReplay::DisplayState>(body).shown, 0); break;
-        case Kind::Slot: {
-            const auto slot = Recorded::As<RytyReplay::DisplaySlot>(body);
-            groups[slot.group].push_back(slot);
-            break;
-        }
-        case Kind::Signals:
-            if (!signals_known) signals = Recorded::As<RytyReplay::SignalState>(body), signals_known = true;
-            break;
-        case Kind::Flip: flips.push_back(Recorded::As<RytyReplay::FlipCall>(body).index); break;
-        default: break;
-        }
-    }
-    // A queue begins where its first work does. (Recorded while a loop of this program ran, it stood where the loop before ended.)
-    for (auto& queue : queues) {
-        for (const auto& [event, body] : recorded.events) {
-            if (Kind(event.kind) != Kind::DingDong || event.queue != queue.number) continue;
-            queue.state.next = queue.state.read_value = Recorded::As<RytyReplay::DingDongHead>(body).from;
-            break;
-        }
-    }
-    for (const auto& [group, slots] : groups) {
+    for (const auto& [group, slots] : scene->groups) {
         for (size_t first = 0; first < slots.size();) {
             size_t count = 1;
             while (first + count < slots.size() && slots[first + count].slot == slots[first].slot + s32(count)) ++count;
@@ -484,7 +665,7 @@ int Play(const Options& options) {
     }
     // The queues have to get their own numbers, so the free ones between them are taken and given back.
     std::vector<int> fillers;
-    for (const auto& [state, number] : queues) {
+    for (const auto& [state, number] : scene->queues) {
         const u32 value = Word(state.read_pointer);
         int got = 0;
         while ((got = guest.map_queue(state.pipe, 0, state.ring, state.ring_words, reinterpret_cast<u32*>(state.read_pointer))) != int(number)) {
@@ -498,49 +679,17 @@ int Play(const Options& options) {
         const auto has = [&](u32 bit) { return int((now.bits & bit) != 0); };
         guest.set_state(has(RytyReplay::InRace), has(RytyReplay::RaceRunning), has(RytyReplay::OnTrack), has(RytyReplay::Ahead));
     };
-    set(signals);
-    for (const auto& [event, body] : recorded.events) {
+    set(scene->signals);
+    for (const auto& [event, body] : scene->recorded.events) {
         if (Kind(event.kind) == Kind::Registers && guest.set_registers(body, event.bytes) != 0) Fail("the recording is of another build of the renderer");
     }
-    std::printf("%zu compute queues, %zu display groups, signals %#x, %u pictures a second at most\n", queues.size(), groups.size(), signals.bits, signals.refreshes);
+    std::printf("%zu compute queues, %zu display groups, signals %#x, %u pictures a second at most\n", scene->queues.size(), scene->groups.size(), scene->signals.bits, scene->signals.refreshes);
 
-    // GT7 writes the memory of a compute queue's command buffers again within a picture. Each gets its words back just before it
-    // is handed in, and only once the queue that read the ones before is through with them.
-    struct Held {
-        u64 address;
-        u32 queue, words;
-        const std::uint8_t* data;
-    };
-    std::map<std::pair<u32, u64>, std::vector<Held>> held; ///< by queue and address, in the order they were decoded
-    for (const auto& [event, body] : recorded.events) {
-        if (Kind(event.kind) != Kind::CommandBuffer) continue;
-        const auto commands = Recorded::As<RytyReplay::Commands>(body);
-        if ((commands.flags & RytyReplay::Held) != 0) {
-            held[{event.queue, commands.address}].push_back({commands.address, event.queue, commands.words, body + sizeof(commands)});
-        }
-    }
-    // The same pages hold labels first: the game waits until the card has written those before it puts commands there. A label that
-    // came later would lie in the middle of them.
-    struct Label {
-        u64 number, address;
-        u32 bytes;
-        const std::uint8_t* value;
-        bool tells; ///< its value differs from the one before, so that it can be seen to have come
-    };
-    std::vector<Label> labels;
-    for (const auto& [event, body] : recorded.events) {
-        if (Kind(event.kind) != Kind::Label) continue;
-        const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
-        const auto* const value = body + sizeof(label);
-        if (label.bytes != 0 && label.address >= kArena) {
-            labels.push_back({event.number, label.address, label.bytes, value, label.before_bytes < label.bytes || std::memcmp(value, value + label.bytes, label.bytes) != 0});
-        }
-    }
     u64 not_seen = 0;
     std::set<u64> came; ///< in this loop: what is written over them later is not a sign that they are missing
     const auto labels_came = [&](u64 before, u64 begin, u64 end) {
-        std::map<u64, const Label*> last; ///< of several at one place the last one stays
-        for (const Label& label : labels) {
+        std::map<u64, const LabelCame*> last; ///< of several at one place the last one stays
+        for (const LabelCame& label : scene->labels) {
             if (label.number < before && label.address < end && begin < label.address + label.bytes) last[label.address] = &label;
         }
         for (const auto& [address, label] : last) {
@@ -560,7 +709,7 @@ int Play(const Options& options) {
         }
     };
     std::map<std::pair<u32, u64>, size_t> used;
-    std::vector<Held> read; ///< in this loop
+    std::vector<HeldWords> read; ///< in this loop
     u64 waited_for = 0;
     // In the order they are decoded: a buffer, then what it calls, which has its own.
     const auto give_words = [&](auto&& self, u64 number_now, u32 queue, const u32* words, u32 count) -> void {
@@ -569,13 +718,13 @@ int Play(const Options& options) {
             const u32 size = kind == 3 ? ((header >> 16 & 0x3fff) + 2) : kind == 0 ? ((header >> 16 & 0x3fff) + 2) : 1;
             if (kind == 3 && (header >> 8 & 0xff) == 0x3f && at + 3 < count) {
                 const u64 address = words[at + 1] | u64{words[at + 2] & 0xffff} << 32;
-                const auto it = held.find({queue, address});
+                const auto it = scene->held.find({queue, address});
                 size_t& number = used[{queue, address}];
-                if (it != held.end() && number < it->second.size()) {
-                    const Held& now = it->second[number++];
+                if (it != scene->held.end() && number < it->second.size()) {
+                    const HeldWords& now = it->second[number++];
                     auto* const to = reinterpret_cast<void*>(address);
                     if (std::memcmp(to, now.data, u64{now.words} * 4) != 0) {
-                        for (const Held& before : read) {
+                        for (const HeldWords& before : read) {
                             if (before.address >= address + u64{now.words} * 4 || address >= before.address + u64{before.words} * 4) continue;
                             const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
                             while (!guest.queue_idle(before.queue)) {
@@ -604,14 +753,23 @@ int Play(const Options& options) {
     } disturb;
     if (!options.disturb.empty()) std::swscanf(options.disturb.c_str(), L"%llx,%llx,%u,%u,%u", &disturb.address, &disturb.size, &disturb.kind, &disturb.first, &disturb.last);
     std::vector<double> times;
-    for (u32 loop = 0; loop < options.loops; ++loop) {
-        labels_back();
-        for (const auto& [state, number] : queues) {
+    for (u32 loop = 0; loop < loops; ++loop) {
+        if (loop >= options.loops) {
+            const u32 number = loop - options.loops + 1;
+            LayChanges(guest, options.recording, number, mapped);
+            scene = scenes[number].get();
+            labels_back();
+            look_at_commands();
+            set(scene->signals);
+        } else {
+            labels_back();
+        }
+        for (const auto& [state, number] : scene->queues) {
             Word(state.read_pointer) = state.read_value;
             guest.set_queue(number, state.next);
         }
         used.clear(), read.clear(), came.clear();
-        if (options.ask && loop + 2 == options.loops && guest.ask() == 0) Fail("nothing will be recorded");
+        if (options.ask && loop + 1 + std::max(options.series, 1u) == options.loops && guest.ask(std::max(options.series, 1u)) == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
         std::thread disturbing;
         if (disturb.kind >= 3 && loop == disturb.first) {
@@ -622,7 +780,7 @@ int Play(const Options& options) {
                 guest.disturb(disturb.address, disturb.size, disturb.kind);
             }};
         }
-        for (const auto& [event, body] : recorded.events) {
+        for (const auto& [event, body] : scene->recorded.events) {
             switch (Kind(event.kind)) {
             case Kind::Signals: set(Recorded::As<RytyReplay::SignalState>(body)); break;
             case Kind::Submit: {
@@ -639,8 +797,8 @@ int Play(const Options& options) {
             }
             case Kind::DingDong: {
                 const auto head = Recorded::As<RytyReplay::DingDongHead>(body);
-                const auto queue = std::ranges::find(queues, event.queue, &Queue::number);
-                if (queue == queues.end()) Fail("a compute queue that is not known");
+                const auto queue = std::ranges::find(scene->queues, event.queue, &Queue::number);
+                if (queue == scene->queues.end()) Fail("a compute queue that is not known");
                 const auto* const words = reinterpret_cast<const u32*>(body + sizeof(head));
                 for (u32 i = 0; i < head.words; ++i) {
                     reinterpret_cast<u32*>(queue->state.ring)[(head.from + i) % queue->state.ring_words] = words[i];
@@ -654,7 +812,8 @@ int Play(const Options& options) {
             }
         }
         // One picture is shown a loop, or the renderer's picture number would stand still.
-        guest.flip(guest.handle, flips.empty() ? shown : flips.front(), 5, loop);
+        guest.flip(guest.handle, scene->flips.empty() ? scene->shown : scene->flips.front(), 5, loop);
+        for (size_t i = 1; loop >= options.loops && i < scene->flips.size(); ++i) guest.flip(guest.handle, scene->flips[i], 5, loop); // two recorded as one
         const int left = guest.drain(options.limit_ms);
         if (disturbing.joinable()) disturbing.join();
         if (left != 0) {
@@ -664,7 +823,7 @@ int Play(const Options& options) {
         std::printf("loop %u done\n", loop), std::fflush(stdout);
         for (u32 i = 0; loop == options.gap_after && i < options.gap; ++i) {
             guest.submit_done();
-            guest.flip(guest.handle, flips.empty() ? shown : flips.front(), 5, loop);
+            guest.flip(guest.handle, scene->flips.empty() ? scene->shown : scene->flips.front(), 5, loop);
             if (guest.drain(options.limit_ms) != 0) Fail("a picture with nothing in it");
         }
         times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
@@ -687,7 +846,7 @@ int Play(const Options& options) {
             std::printf("\n");
         }
         if (loop < options.skip) continue;
-        for (const auto& [begin, end] : mapped) {
+        for (const auto& [begin, end] : options.pictures > 1 && !options.memory_too ? std::vector<Mapped>{} : mapped) {
             for (u64 part = begin; part < end; part += kBlock) {
                 const u64 size = std::min(kBlock, end - part);
                 result << loop << ' ' << std::hex << part << ' ' << guest.hash(part, size) << std::dec << '\n';
@@ -699,7 +858,11 @@ int Play(const Options& options) {
             std::map<std::string, u32> met;
             std::filesystem::path look;
             u32 loop, left_out;
-        } reading{.result = result, .met = {}, .look = loop + 1 == options.loops ? options.look : std::filesystem::path{}, .loop = loop, .left_out = 0};
+            bool light;  ///< of a series, what the game kept
+            u32 number; ///< of the picture
+        } reading{.result = result, .met = {}, .look = {}, .loop = loop, .left_out = 0, .light = scenes.size() > 1,
+                  .number = loop < options.loops ? 0 : loop - options.loops + 1};
+        if (loop + 1 == loops || reading.number != 0) reading.look = options.look;
         if (!reading.look.empty()) std::filesystem::create_directories(reading.look);
         const int unread = guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
             auto& reading = *static_cast<Reading*>(context);
@@ -707,18 +870,27 @@ int Play(const Options& options) {
             const std::string name = RytyReplay::PictureName(p), key = name + "-" + std::to_string(reading.met[name]++);
             reading.left_out += bytes == nullptr;
             reading.result << reading.loop << ' ' << key << ' ' << std::hex << (bytes ? p.hash : 0) << std::dec << '\n';
-            if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {
+            if (bytes && !reading.look.empty() && reading.light) {
+                char number[8];
+                std::snprintf(number, sizeof(number), "%03u-", reading.number);
+                const auto keep = [&](const char* end, const char* data, u64 size) { std::ofstream{reading.look / (number + key + end), std::ios::binary}.write(data, std::streamsize(size)); };
+                if (RytyReplay::IsLight(p)) keep(".raw", reinterpret_cast<const char*>(bytes), p.bytes);
+                if (RytyReplay::IsDisplay(p)) {
+                    const std::string small = RytyReplay::Shrunk(p, bytes);
+                    keep("-small.raw", small.data(), small.size());
+                }
+            } else if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {
                 std::ofstream{reading.look / (key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
             }
         }, &reading);
         if (unread != 0) Fail("the card's pictures cannot be read");
-        if (loop + 1 == options.loops && not_seen) std::printf("%llu labels could not be waited for: they repeat their value\n", not_seen);
-        if (loop + 1 == options.loops) {
+        if (loop + 1 == loops && not_seen) std::printf("%llu labels could not be waited for: they repeat their value\n", not_seen);
+        if (loop + 1 == loops) {
             std::printf("%zu kinds of pictures, %u levels not read; %llu passes were shared in all\n", reading.met.size(), reading.left_out, guest.sections());
         }
     }
     result.close();
     std::ranges::sort(times);
-    std::printf("%u loops, a picture takes %.2f ms (the middle one; the first and slowest %.1f)\n", options.loops, times[times.size() / 2], times.back());
+    std::printf("%u loops, a picture takes %.2f ms (the middle one; the first and slowest %.1f)\n", loops, times[times.size() / 2], times.back());
     End(Equal);
 }

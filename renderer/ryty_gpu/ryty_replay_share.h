@@ -12,7 +12,8 @@
 namespace RytyReplay {
 
 constexpr wchar_t kShareName[] = L"Local\\ryty-offline-recorder";
-constexpr std::uint32_t kShareVersion = 1;
+constexpr std::uint32_t kShareVersion = 2;
+constexpr std::uint32_t kNoMore = ~0u; ///< Share::number: the series is over, the files are closed
 
 enum ShareState : std::uint32_t {
     Waiting,
@@ -29,6 +30,7 @@ struct Share {
     std::uint32_t process; ///< the game
     std::uint32_t helper;  ///< who copies: the game looks whether it still lives
     std::uint64_t bytes; ///< written
+    std::uint32_t number; ///< 0: all of the memory; else of a series: the pages that differ from the save before
     wchar_t folder[1024];
 };
 

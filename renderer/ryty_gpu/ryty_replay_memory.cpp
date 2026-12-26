@@ -21,7 +21,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-bool SaveMemory(const std::filesystem::path& folder) {
+bool SaveMemory(const std::filesystem::path& folder, std::uint32_t number) {
     const HANDLE file = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, RytyReplay::kShareName);
     auto* const share = file ? static_cast<RytyReplay::Share*>(MapViewOfFile(file, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RytyReplay::Share))) : nullptr;
     const auto close = [&] {
@@ -39,6 +39,7 @@ bool SaveMemory(const std::filesystem::path& folder) {
     std::wmemcpy(share->folder, name.c_str(), name.size() + 1);
     share->process = GetCurrentProcessId();
     share->bytes = 0;
+    share->number = number;
     const HANDLE helper = OpenProcess(SYNCHRONIZE, FALSE, share->helper);
     share->state = RytyReplay::Asked;
     // Real time goes on while the process stands: the state is looked at before the clock.
@@ -57,7 +58,7 @@ bool SaveMemory(const std::filesystem::path& folder) {
         std::this_thread::sleep_for(std::chrono::milliseconds{1});
     }
     const double seconds = std::chrono::duration<double>(Clock::now() - from).count();
-    LOG_WARNING(Render, "DIAG-SGT-522: memory {}: {} MB in {:.1f} s", saved ? "saved" : "NOT saved", share->bytes >> 20, seconds);
+    if (number == 0 || !saved) LOG_WARNING(Render, "DIAG-SGT-522: memory {}: {} MB in {:.1f} s", saved ? "saved" : "NOT saved", share->bytes >> 20, seconds);
     share->state = RytyReplay::Waiting;
     if (helper) CloseHandle(helper);
     close();

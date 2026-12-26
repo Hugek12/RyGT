@@ -155,6 +155,23 @@ enum CardMemoryKind : std::uint64_t {
 };
 using MemorySink = void (*)(void* context, std::uint64_t address, const std::uint8_t* bytes, std::uint64_t size, std::uint64_t kind);
 
+/// Of each picture of a series only small ones are kept, and the display's: the light GT7 measures and what comes of it.
+inline bool IsDisplay(const Picture& p) {
+    return p.format == 64 && p.width >= 1280 && p.address < 0x300000000 && p.mip == 0; // (A2B10G10R10)
+}
+inline bool IsLight(const Picture& p) {
+    return p.address >= 0xe000000000 && p.width <= 64 && p.height <= 64 && p.mip == 0 && p.bytes <= 32768;
+}
+/// Every fourth texel of every fourth row.
+inline std::string Shrunk(const Picture& p, const std::uint8_t* bytes) {
+    std::string small;
+    small.reserve(p.bytes / 16);
+    for (std::uint32_t y = 0; y + 4 <= p.height; y += 4) {
+        for (std::uint32_t x = 0; x + 4 <= p.width; x += 4) small.append(reinterpret_cast<const char*>(bytes) + (std::uint64_t{y} * p.width + x) * 4, 4);
+    }
+    return small;
+}
+
 /// `bytes` null: it is not read (several samples, or too large).
 using PictureSink = void (*)(void* context, const Picture* picture, const std::uint8_t* bytes);
 

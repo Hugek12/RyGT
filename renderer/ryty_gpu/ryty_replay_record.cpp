@@ -40,6 +40,7 @@
 #include "ryty_gpu/gt7_race_rate.h"
 #include "ryty_gpu/ryty_replay_format.h"
 #include "ryty_gpu/ryty_replay_record.h"
+#include "ryty_gpu/ryty_replay_share.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -93,6 +94,15 @@ File::SignalState g_signals{};
 // Only the submit thread's from the key on.
 Clock::time_point g_asked_at{};
 u32 g_tries{};
+
+// A series: pictures one after the other, each with what of the memory differs from the one before.
+constexpr u32 kAfterPause = 100;
+constexpr u32 kTogether = 10; ///< pictures at whose end the game did not come to rest are recorded as one with the next
+u32 g_most{1};
+std::atomic<bool> g_enough{}; ///< asked again
+std::filesystem::path g_folder;
+u32 g_number{}, g_last{}, g_together{};
+bool g_paused{};
 
 std::filesystem::path Root() {
     static const std::filesystem::path root = [] {
@@ -486,6 +496,41 @@ std::string SaveCard(const std::filesystem::path& folder) {
     return fmt::format("{} pictures of the card noted, {} MB of it kept, {} pictures or buffers left out\n", pictures.count, memory.bytes >> 20, left_out);
 }
 
+void WriteJournal(const std::filesystem::path& path) {
+    File::Head head{.name = {}, .version = File::kVersion, .head_bytes = sizeof(File::Head), .events = g_events, .bytes = g_used};
+    std::memcpy(head.name, File::kName, sizeof(head.name));
+    WriteFile(path, {{&head, sizeof(head)}, {g_data.get(), g_used}});
+}
+
+/// A later picture of a series.
+void SaveNext() {
+    if (!save_memory(g_folder, g_number)) throw std::runtime_error{"what changed in the memory could not be saved"};
+    const std::string number = fmt::format("-{:03}", g_number);
+    struct Pictures {
+        std::ofstream list;
+        std::filesystem::path folder;
+        std::string number;
+        std::map<std::string, u32> met;
+    } pictures{.list = std::ofstream{g_folder / ("game" + number + ".txt"), std::ios::binary}, .folder = g_folder / "game", .number = number.substr(1) + "-", .met = {}};
+    auto* const native = liverpool->GetRasterizer()->Native();
+    int read = 1;
+    const bool ran = OnRecorder(milliseconds{5000}, [&] {
+        read = native->ReplayPictures(
+            [](void* context, const File::Picture* picture, const u8* bytes) {
+                auto& to = *static_cast<Pictures*>(context);
+                const std::string name = File::PictureName(*picture), key = name + "-" + std::to_string(to.met[name]++);
+                to.list << key << ' ' << fmt::format("{:x}", bytes ? picture->hash : 0) << '\n';
+                if (!bytes) return;
+                if (File::IsLight(*picture)) WriteFile(to.folder / (to.number + key + ".raw"), {{bytes, picture->bytes}});
+                if (File::IsDisplay(*picture)) WriteFile(to.folder / (to.number + key + "-small.raw"), File::Shrunk(*picture, bytes));
+            },
+            &pictures, true);
+    });
+    if (!ran || read != 0) throw std::runtime_error{"the card's small pictures could not be read"};
+    std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary} << "picture " << g_number << ": " << Examine();
+    WriteJournal(g_folder / ("picture" + number + ".bin")); // last: a picture without it is not there
+}
+
 void Save() {
     std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -495,7 +540,7 @@ void Save() {
     const auto folder = Root() / name.data();
     std::filesystem::create_directories(folder);
 
-    if (!save_memory || !save_memory(folder)) { // first: the game's other threads go on writing
+    if (!save_memory || !save_memory(folder, 0)) { // first: the game's other threads go on writing
         std::error_code gone;
         std::filesystem::remove_all(folder, gone); // (made a moment ago)
         throw std::runtime_error{"its memory could not be saved"};
@@ -503,9 +548,8 @@ void Save() {
     const std::string found = Examine() + SaveCard(folder);
     LOG_WARNING(Render, "DIAG-SGT-522: {}", found);
     WriteFile(folder / "check.txt", found);
-    File::Head head{.name = {}, .version = File::kVersion, .head_bytes = sizeof(File::Head), .events = g_events, .bytes = g_used};
-    std::memcpy(head.name, File::kName, sizeof(head.name));
-    WriteFile(folder / "picture.bin", {{&head, sizeof(head)}, {g_data.get(), g_used}});
+    WriteJournal(folder / "picture.bin");
+    g_folder = folder;
     WriteFile(folder / "environment.txt", Environment());
     WriteFile(folder / "settings.json", Common::RytyReadGameConfig());
     WriteFile(folder / "info.txt", fmt::format("format {}\ncommit {}\nserial {}\nneo {}\n", File::kVersion, Common::g_scm_rev,
@@ -513,16 +557,29 @@ void Save() {
     LOG_WARNING(Render, "DIAG-SGT-522: the picture is recorded in {}", Narrow(folder.wstring()));
 }
 
+void Finish(bool saved) {
+    if (g_most > 1 && g_number > 1) {
+        saved = true; // what there is can be played
+        LOG_WARNING(Render, "DIAG-SGT-522: a series of {} pictures is recorded", g_number);
+    }
+    if (g_most > 1 && save_memory) save_memory(g_folder, File::kNoMore);
+    Close(State::Off);
+    std::thread{[saved] {
+        for (int i = 0; i < (saved ? 2 : 1); ++i) Beep(saved ? 1500 : 300, saved ? 100 : 400);
+    }}.detach();
+}
+
 /// sceGnmSubmitDone of the recorded picture. True: whatever became of it, everything handed in is done.
 bool End() {
     std::string why;
     const bool drained = Drain(why);
+    if (!drained && g_number != 0 && !g_refused && ++g_together < kTogether) return false; // it goes on into the next one
     {
         std::scoped_lock lock{g_mutex};
         g_on.store(false, std::memory_order_relaxed);
         if (g_refused) why = g_refused; // (says more than what may have come of it)
     }
-    if (!why.empty()) {
+    if (!why.empty() && g_number == 0) {
         Again(why);
         return drained;
     }
@@ -533,28 +590,40 @@ bool End() {
     SCOPE_EXIT { Common::GuestClock::ReleaseHold(); };
     std::thread{[&] { // not on the game's stack
         try {
-            Save();
+            if (!why.empty()) throw std::runtime_error{why};
+            g_number == 0 ? Save() : SaveNext();
             saved = true;
         } catch (const std::exception& error) {
             LOG_ERROR(Render, "DIAG-SGT-522: the picture is not saved: {}", error.what());
         }
     }}.join();
-    Close(State::Off);
-    std::thread{[saved] {
-        for (int i = 0; i < (saved ? 2 : 1); ++i) Beep(saved ? 1500 : 300, saved ? 100 : 400);
-    }}.detach();
+    if (saved && g_most > 1) {
+        if (g_number == 0) std::thread{[] { Beep(1500, 100); }}.detach();
+        const bool paused = RytyGt7RacePaused();
+        if (g_paused && !paused) g_last = std::min(g_last, g_number + kAfterPause);
+        g_paused = paused;
+        g_together = 0;
+        if (++g_number <= g_last && !g_enough.load() && Clock::now() - g_asked_at < std::chrono::minutes{6}) {
+            g_state.store(State::Asked, std::memory_order_release); // (g_on is off)
+            return true;
+        }
+    }
+    Finish(saved);
     return true;
 }
 
 } // namespace
 
-bool Ask() noexcept {
+bool Ask(u32 most) noexcept {
     try {
         if (Root().empty()) {
             LOG_WARNING(Render, "DIAG-SGT-522: Ctrl+F9 records nothing: SHADGT_OFFLINE_RECORDER is not set");
             return false;
         }
-        if (g_state.load(std::memory_order_acquire) != State::Off || !liverpool) return false;
+        if (g_state.load(std::memory_order_acquire) != State::Off || !liverpool) {
+            g_enough = true;
+            return false;
+        }
         for (const char* const name : {"SHADGT_EARLY_FENCES", "SHADGT_EARLY_FENCES_FLAG", "SHADGT_OCCLUSION_AT_DECODE"}) {
             const char* const env = std::getenv(name);
             if (env && *env && *env != '0') { // labels written at decoding do not pass by the journal
@@ -575,6 +644,10 @@ bool Ask() noexcept {
         g_data = std::make_unique_for_overwrite<u8[]>(kRoom);
         g_asked_at = Clock::now();
         g_tries = 0;
+        g_enough = false;
+        g_most = most, g_last = most - 1;
+        g_number = g_together = 0;
+        g_paused = RytyGt7RacePaused();
         g_state.store(State::Asked, std::memory_order_release);
         LOG_WARNING(Render, "DIAG-SGT-522: a picture will be recorded");
         Beep(1100, 60);
@@ -628,7 +701,10 @@ void SubmitDone(const u32* next_offsets) noexcept {
             if (!End() || g_state.load(std::memory_order_relaxed) != State::Asked) return;
         }
         std::string why;
-        if (!Drain(why) || !Begin(next_offsets, why)) Again(why);
+        if (Drain(why) && Begin(next_offsets, why)) return;
+        if (g_number == 0) return Again(why);
+        LOG_ERROR(Render, "DIAG-SGT-522: the series ends here: {}", why); // one missing in the middle is of no use
+        Finish(false);
     } catch (const std::exception& error) {
         LOG_ERROR(Render, "DIAG-SGT-522: nothing is recorded: {}", error.what());
         Close(State::Off);

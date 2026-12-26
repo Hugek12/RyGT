@@ -264,10 +264,10 @@ void WindowSDL::WaitEvent() {
         }
         return;
     }
-#ifdef RYGT_REPLAY // DIAG-SGT-522: Ctrl+F9 records one picture for ryty-replay
+#ifdef RYGT_REPLAY // DIAG-SGT-522: Ctrl+F9 records one picture for ryty-replay, Ctrl+Shift+F9 a series
     if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) && event.key.scancode == SDL_SCANCODE_F9 &&
         (event.key.mod & SDL_KMOD_CTRL) && SDL_GetKeyboardFocus() == window) {
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) Vulkan::ReplayRecord::Ask();
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) Vulkan::ReplayRecord::Ask(event.key.mod & SDL_KMOD_SHIFT ? 300 : 1);
         return;
     }
 #endif

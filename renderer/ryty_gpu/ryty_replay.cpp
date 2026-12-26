@@ -231,8 +231,8 @@ __declspec(dllexport) int RytyReplayQueueIdle(u32 queue) {
 }
 
 /// As Ctrl+F9 in the game. 1: a picture will be recorded.
-__declspec(dllexport) int RytyReplayAsk() {
-    return Vulkan::ReplayRecord::Ask() ? 1 : 0;
+__declspec(dllexport) int RytyReplayAsk(u32 most) {
+    return Vulkan::ReplayRecord::Ask(most) ? 1 : 0;
 }
 
 } // extern "C"
