@@ -293,6 +293,100 @@ bool IsMapped(const std::vector<Mapped>& mapped, u64 at, u64 size) {
     return true;
 }
 
+/// The picture whose end a series is played from: the card's pictures and memory are of that moment.
+u32 StartOf(const std::filesystem::path& folder) {
+    u32 start = 0;
+    std::ifstream{folder / "start.txt"} >> start;
+    return start;
+}
+
+/// Where the files have each page as it was at the end of the last picture that was laid; one that is not here was empty.
+struct Versions {
+    std::unordered_map<u64, std::pair<u64, u32>> pages; ///< place, file
+    std::set<u64> touched; ///< by the series
+    void Read(const std::filesystem::path& name) {
+        std::ifstream index{name};
+        std::string kind;
+        for (u64 to = 0, size = 0, from = 0, of = 0; index >> kind >> std::hex >> to >> size >> from >> of;) {
+            if (kind != "d") continue;
+            for (u64 at = 0; at < size; at += 4096) {
+                if (!pages.insert_or_assign(to + at, std::pair{from + at, u32(of)}).second || name.filename() != "memory.idx") touched.insert(to + at);
+            }
+        }
+    }
+};
+
+/// The memory as it was at the end of the picture a series starts from. `again`: it has been played on since.
+void LayMemory(const Options& options, const std::vector<Mapped>& mapped, const std::set<u64>& game_pages, bool again) {
+    const auto& folder = options.recording;
+    const auto there = [&](u64 at, u64 size) {
+        if (at >= kImage && at + size <= kImage + kImageSize) return true;
+        return IsMapped(mapped, at, size);
+    };
+    Versions versions;
+    versions.Read(folder / "memory.idx");
+    for (u32 number = 1; number <= StartOf(folder); ++number) versions.Read(folder / ChangesName(number)); // each page as it was last
+    if (again) { // what was empty is empty again
+        for (const auto& [begin, end] : mapped) {
+            for (u64 at = begin; at < end; at += 4096) {
+                const auto* const page = reinterpret_cast<const u64*>(at);
+                if (!versions.pages.contains(at) && std::any_of(page, page + 512, [](u64 word) { return word != 0; })) std::memset(reinterpret_cast<void*>(at), 0, 4096);
+            }
+        }
+    }
+    {
+        std::array<std::vector<std::pair<u64, u64>>, kFiles> parts; ///< of each file: place, page
+        for (const auto& [at, place] : versions.pages) {
+            if (there(at, 4096)) parts[place.second % kFiles].emplace_back(place.first, at);
+        }
+        std::vector<std::jthread> threads;
+        for (u32 number = 0; number < kFiles; ++number) {
+            threads.emplace_back([&, number] {
+                std::ifstream file{folder / ("memory-" + std::to_string(number) + ".bin"), std::ios::binary};
+                auto& pages = parts[number];
+                std::ranges::sort(pages);
+                std::vector<char> bytes;
+                for (size_t first = 0; first < pages.size();) {
+                    size_t behind = first + 1;
+                    while (behind < pages.size() && behind - first < 1024 && pages[behind].first == pages[behind - 1].first + 4096) ++behind;
+                    bytes.resize((behind - first) * 4096);
+                    if (!file.seekg(std::streamoff(pages[first].first)) || !file.read(bytes.data(), std::streamsize(bytes.size()))) Fail("the memory's files end early");
+                    for (size_t i = first; i < behind; ++i) std::memcpy(reinterpret_cast<void*>(pages[i].second), bytes.data() + (i - first) * 4096, 4096);
+                    first = behind;
+                }
+            });
+        }
+    }
+    // What the card held newer than that, over it.
+    if (std::ifstream card{folder / "card-memory.bin", std::ios::binary}; card && !options.no_card) {
+        std::array<u64, 4> laid{};
+        u64 no_place = 0, the_games = 0;
+        std::vector<char> bytes;
+        for (RytyReplay::CardMemory head; card.read(reinterpret_cast<char*>(&head), sizeof(head));) {
+            if (head.kind > 3 || (options.card_kinds >> head.kind & 1) == 0) {
+                card.seekg(std::streamoff(head.bytes), std::ios::cur);
+                continue;
+            }
+            bytes.resize(head.bytes);
+            card.read(bytes.data(), std::streamsize(head.bytes));
+            for (u64 done = 0; done < head.bytes;) { // by pages
+                const u64 at = head.address + done, size = std::min((at | 4095) + 1 - at, head.bytes - done);
+                if (game_pages.contains(at >> 12)) {
+                    the_games += size;
+                } else if (!there(at, size)) {
+                    no_place += size;
+                } else {
+                    std::memcpy(reinterpret_cast<void*>(at), bytes.data() + done, size);
+                    laid[head.kind] += size;
+                }
+                done += size;
+            }
+        }
+        std::printf("the card's, laid over it: %llu MB of buffers, %llu MB of buffers it may have written, %llu MB of pictures; %llu MB have no place, %llu KB are the game's\n",
+                    laid[1] >> 20, laid[2] >> 20, laid[3] >> 20, no_place >> 20, the_games >> 10);
+    }
+}
+
 /// The recorded memory at its own addresses. Two addresses of the same direct memory become two memories here.
 std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const std::set<u64>& game_pages) {
     const auto& folder = options.recording;
@@ -364,64 +458,8 @@ std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const
     for (const auto& [begin, end] : wanted) map(map, begin, end);
     std::ranges::sort(mapped, {}, &Mapped::begin);
     if (!VirtualAlloc(reinterpret_cast<void*>(kImage), kImageSize, MEM_COMMIT, PAGE_READWRITE)) Fail("no memory for the game's program");
-    const auto there = [&](u64 at, u64 size) {
-        if (at >= kImage && at + size <= kImage + kImageSize) return true;
-        return IsMapped(mapped, at, size);
-    };
-    std::atomic<u64> left_out = 0;
-    {
-        std::vector<std::jthread> threads;
-        for (u32 number = 0; number < kFiles; ++number) {
-            threads.emplace_back([&, number] {
-                const HANDLE file = CreateFileW((folder / ("memory-" + std::to_string(number) + ".bin")).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-                if (file == INVALID_HANDLE_VALUE) Fail("a file of the memory is missing");
-                for (const auto& [to, size, from, of] : bytes) {
-                    if (of != number) continue;
-                    if (!there(to, size)) {
-                        left_out += size;
-                        continue;
-                    }
-                    const LARGE_INTEGER place{.QuadPart = LONGLONG(from)};
-                    DWORD done = 0;
-                    if (!SetFilePointerEx(file, place, nullptr, FILE_BEGIN) || !ReadFile(file, reinterpret_cast<void*>(to), DWORD(size), &done, nullptr) || done != size) {
-                        Fail("the memory's files end early");
-                    }
-                }
-                CloseHandle(file);
-            });
-        }
-    }
-    // What the card held newer than that, over it.
-    if (std::ifstream card{folder / "card-memory.bin", std::ios::binary}; card && !options.no_card) {
-        std::array<u64, 4> laid{};
-        u64 no_place = 0, the_games = 0;
-        std::vector<char> bytes;
-        for (RytyReplay::CardMemory head; card.read(reinterpret_cast<char*>(&head), sizeof(head));) {
-            if (head.kind > 3 || (options.card_kinds >> head.kind & 1) == 0) {
-                card.seekg(std::streamoff(head.bytes), std::ios::cur);
-                continue;
-            }
-            bytes.resize(head.bytes);
-            card.read(bytes.data(), std::streamsize(head.bytes));
-            for (u64 done = 0; done < head.bytes;) { // by pages
-                const u64 at = head.address + done, size = std::min((at | 4095) + 1 - at, head.bytes - done);
-                if (game_pages.contains(at >> 12)) {
-                    the_games += size;
-                } else if (!there(at, size)) {
-                    no_place += size;
-                } else {
-                    std::memcpy(reinterpret_cast<void*>(at), bytes.data() + done, size);
-                    laid[head.kind] += size;
-                }
-                done += size;
-            }
-        }
-        std::printf("the card's, laid over it: %llu MB of buffers, %llu MB of buffers it may have written, %llu MB of pictures; %llu MB have no place, %llu KB are the game's\n",
-                    laid[1] >> 20, laid[2] >> 20, laid[3] >> 20, no_place >> 20, the_games >> 10);
-    }
-    std::printf("memory: %llu MB in %zu pieces; %llu MB could not be mapped, %llu MB of bytes left out\n", total >> 20, mapped.size(), missing >> 20,
-                left_out.load() >> 20);
+    LayMemory(options, mapped, game_pages, false);
+    std::printf("memory: %llu MB in %zu pieces; %llu MB could not be mapped\n", total >> 20, mapped.size(), missing >> 20);
     return mapped;
 }
 
@@ -599,21 +637,22 @@ bool LayPage(const Guest& guest, u64 page, const void* bytes, u64 size) {
     return true;
 }
 
-/// Where the files have each page as it was at the end of the last picture that was laid; one that is not here was empty.
-struct Versions {
-    std::unordered_map<u64, std::pair<u64, u32>> pages; ///< place, file
-    std::set<u64> touched; ///< by the series
-    void Read(const std::filesystem::path& name) {
-        std::ifstream index{name};
-        std::string kind;
-        for (u64 to = 0, size = 0, from = 0, of = 0; index >> kind >> std::hex >> to >> size >> from >> of;) {
-            if (kind != "d") continue;
-            for (u64 at = 0; at < size; at += 4096) {
-                if (!pages.insert_or_assign(to + at, std::pair{from + at, u32(of)}).second || name.filename() != "memory.idx") touched.insert(to + at);
-            }
+Versions g_versions; ///< of LayChanges
+
+/// Pages that lie wholly in pictures the card had drawn when the series began. What changes there is the renderer writing them back to the
+/// game's memory: laid as if it were the game's, it would be read into the picture again, over what this run has drawn.
+const std::set<u64>& DrawnPages(const std::filesystem::path& folder) {
+    static const std::set<u64> pages = [&] {
+        std::set<u64> drawn;
+        std::ifstream card{folder / "card-memory.bin", std::ios::binary};
+        for (RytyReplay::CardMemory head; card.read(reinterpret_cast<char*>(&head), sizeof(head)); card.seekg(std::streamoff(head.bytes), std::ios::cur)) {
+            if (head.kind != RytyReplay::Drawn) continue;
+            for (u64 at = (head.address + 4095) & ~u64{4095}; at + 4096 <= head.address + head.bytes; at += 4096) drawn.insert(at);
         }
-    }
-};
+        return drawn;
+    }();
+    return pages;
+}
 
 /// What the game had last been seen to have in the pages noted in this picture, and which of those the card writes, too.
 struct Noted {
@@ -632,8 +671,11 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
     if (!index) Fail("no " + ChangesName(number));
     constexpr u64 kPage = 4096;
     const std::vector<Mapped> looked = end ? std::vector<Mapped>{} : ReadLooked(folder, number);
-    static Versions versions;
-    if (versions.pages.empty()) versions.Read(folder / "memory.idx");
+    auto& versions = g_versions;
+    if (versions.pages.empty()) {
+        versions.Read(folder / "memory.idx");
+        for (u32 before_it = 1; before_it <= StartOf(folder); ++before_it) versions.Read(folder / ChangesName(before_it));
+    }
     const auto open = [&](u64 of) -> std::ifstream& {
         auto& file = files[of % kFiles];
         if (!file.is_open()) file.open(folder / ("memory-" + std::to_string(of) + ".bin"), std::ios::binary);
@@ -660,6 +702,7 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
             const u64 at = to + page;
             if (!end && !written.contains(at) && IsMapped(looked, at, 4096)) later.insert(at);
             if ((later.contains(at) || written.contains(at)) != end) continue;
+            if (!written.contains(at) && DrawnPages(folder).contains(at)) continue;
             if (part == kPage) {
                 // Only the words that are other than they were: the rest of the page may be the card's, newer than what the files have.
                 before.fill(0);
@@ -728,9 +771,11 @@ int Play(const Options& options) {
     using RytyReplay::Kind;
     const Guest guest = Start(options); // first: a journal is large, and would lie where the game's program has to
     u32 pictures = 1; ///< the first is played `loops` times, the others of a series once each
-    while (pictures < options.pictures && std::filesystem::exists(PictureFile(options.recording, pictures))) ++pictures;
+    const u32 start = options.pictures > 1 ? StartOf(options.recording) : 0;
+    if (start != 0 && options.loops != 0) Fail("this series starts after its picture " + std::to_string(start) + ": --loops 0");
+    while (pictures < options.pictures && std::filesystem::exists(PictureFile(options.recording, start + pictures))) ++pictures;
     const u32 loops = options.loops + pictures - 1;
-    auto scene = std::make_unique<Scene>(ReadPicture(options.recording));
+    auto scene = std::make_unique<Scene>(ReadPicture(options.recording, start));
     // Pages with the game's commands, rings and labels: nothing of the card's is laid there.
     std::set<u64> game_pages;
     const auto keep_pages = [&](u64 begin, u64 bytes) { for (u64 page = begin >> 12; bytes && page <= (begin + bytes - 1) >> 12; ++page) game_pages.insert(page); };
@@ -839,10 +884,25 @@ int Play(const Options& options) {
         guest.set_state(has(RytyReplay::InRace), has(RytyReplay::RaceRunning), has(RytyReplay::OnTrack), has(RytyReplay::Ahead));
     };
     set(scene->signals);
-    const auto next = goes_on ? std::make_unique<Scene>(ReadPicture(options.recording, 1)) : nullptr;
+    const auto next = goes_on ? std::make_unique<Scene>(ReadPicture(options.recording, start + 1)) : nullptr;
     for (const auto& [event, body] : (next ? next : scene)->recorded.events) {
         if (Kind(event.kind) == Kind::Registers && guest.set_registers(body, event.bytes) != 0) Fail("the recording is of another build of the renderer");
     }
+    const auto pictures_back = [&] {
+        if (std::ifstream file{options.recording / "card-pictures.bin", std::ios::binary}; goes_on && file) {
+            u32 levels = 0, left_out = 0;
+            std::vector<std::uint8_t> info, bytes;
+            for (RytyReplay::CardPicture head; file.read(reinterpret_cast<char*>(&head), sizeof(head)); ++levels) {
+                info.resize(head.info_bytes), bytes.resize(head.picture.bytes);
+                if (!file.read(reinterpret_cast<char*>(info.data()), std::streamsize(info.size())) || !file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) Fail("card-pictures.bin ends early");
+                const int made = guest.restore(&head, info.data(), bytes.data());
+                if (made == 2) Fail("the card's pictures are of another build of the renderer");
+                if (made != 0 && ++left_out <= 10) std::printf("not put back: %s\n", RytyReplay::PictureName(head.picture).c_str());
+            }
+            std::printf("the card's pictures: %u levels put back, %u not\n", levels - left_out, left_out);
+        }
+    };
+    pictures_back();
     std::printf("%zu compute queues, %zu display groups, signals %#x, %u pictures a second at most\n", scene->queues.size(), scene->groups.size(), scene->signals.bits, scene->signals.refreshes);
 
     u64 not_seen = 0;
@@ -953,7 +1013,10 @@ int Play(const Options& options) {
     const auto write_memory = [&](u64 number_now, u32 queue) {
         if (!writes.empty()) catch_up(number_now);
         bool waited = !busy.contains(queue);
-        bool card_done = false;
+        // The game writes over memory once the card is through with it. When that was is not in the recording, and much of it is read where
+        // it lies: so all that was handed in by then is done first.
+        bool card_done = !writes.empty() && !options.loose;
+        if (card_done) guest.card_done(), ++times_card;
         for (const auto& [body, cards] : writes) {
             const auto write = Recorded::As<RytyReplay::MemoryWrite>(body);
             for (u64 page = 0; page < write.bytes; page += 4096) {
@@ -1056,10 +1119,23 @@ int Play(const Options& options) {
     } disturb;
     if (!options.disturb.empty()) std::swscanf(options.disturb.c_str(), L"%llx,%llx,%u,%u,%u", &disturb.address, &disturb.size, &disturb.kind, &disturb.first, &disturb.last);
     std::vector<double> times;
-    for (u32 loop = 0; loop < loops; ++loop) {
+    const u32 warm = goes_on ? std::min(options.warm, loops) : 0;
+    for (u32 turn = 0; turn < loops + warm; ++turn) {
+        const bool warming = turn < warm;
+        const u32 loop = warming ? turn : turn - warm;
+        if (turn == warm && warm != 0) {
+            for (const auto& [begin, end] : mapped) guest.forget(begin, end - begin);
+            LayMemory(options, mapped, game_pages, true);
+            g_versions = {};
+            for (const auto& [event, body] : next->recorded.events) {
+                if (Kind(event.kind) == Kind::Registers) guest.set_registers(body, event.bytes);
+            }
+            pictures_back();
+            Say("all begins anew");
+        }
         if (loop >= options.loops) {
-            const u32 number = loop - options.loops + 1;
-            if (number > 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, scene->later, true, noted);
+            const u32 number = start + loop - options.loops + 1;
+            if (number > start + 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, scene->later, true, noted);
             scene.reset(); // (not two of them)
             scene = std::make_unique<Scene>(ReadPicture(options.recording, number));
             LayChanges(guest, options.recording, number, mapped, scene->written, scene->later, false, noted);
@@ -1081,7 +1157,7 @@ int Play(const Options& options) {
         used.clear(), read.clear(), came.clear(), writes.clear(), busy.clear(), settled.clear();
         decoded.fill(0);
         guest.reset_progress();
-        if (options.ask && loop + 1 + std::max(options.series, 1u) == options.loops && guest.ask(std::max(options.series, 1u)) == 0) Fail("nothing will be recorded");
+        if (options.ask && !warming && loop + 1 + std::max(options.series, 1u) == loops && guest.ask(std::max(options.series, 1u)) == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
         std::thread disturbing;
         if (disturb.kind >= 3 && loop == disturb.first) {
@@ -1140,7 +1216,8 @@ int Play(const Options& options) {
             tell_waits(~u64{0});
             End(Hangs);
         }
-        std::printf("loop %u done\n", loop), std::fflush(stdout);
+        std::printf("loop %u done%s\n", loop, warming ? " (warming up)" : ""), std::fflush(stdout);
+        if (warming) continue;
         LookAtHeap(options, loop, "the picture was played");
         for (u32 i = 0; loop == options.gap_after && i < options.gap; ++i) {
             guest.submit_done();
@@ -1182,7 +1259,7 @@ int Play(const Options& options) {
             bool light;  ///< of a series, what the game kept
             u32 number; ///< of the picture
         } reading{.result = result, .met = {}, .look = {}, .loop = loop, .left_out = 0, .light = pictures > 1 && options.small,
-                  .number = loop < options.loops ? 0 : loop - options.loops + 1};
+                  .number = loop < options.loops ? 0 : start + loop - options.loops + 1};
         if (loop + 1 == loops || reading.number != 0) reading.look = options.look;
         if (!reading.look.empty()) std::filesystem::create_directories(reading.look);
         const int unread = guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
@@ -1191,6 +1268,12 @@ int Play(const Options& options) {
             const std::string name = RytyReplay::PictureName(p), key = name + "-" + std::to_string(reading.met[name]++);
             reading.left_out += bytes == nullptr;
             reading.result << reading.loop << ' ' << key << ' ' << std::hex << (bytes ? p.hash : 0) << std::dec << '\n';
+            // RYTY_REPLAY_KEEP=<hex address>: every picture that begins there, of each loop, beside the results.
+            static const u64 wanted = [] { const char* const env = std::getenv("RYTY_REPLAY_KEEP"); return env ? std::strtoull(env, nullptr, 16) : 0ull; }();
+            if (bytes && wanted != 0 && p.address == wanted) {
+                std::filesystem::create_directories("kept");
+                std::ofstream{"kept/" + std::to_string(reading.number) + "-" + key + ".raw", std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
+            }
             if (bytes && !reading.look.empty() && reading.light) {
                 char number[8];
                 std::snprintf(number, sizeof(number), "%03u-", reading.number);

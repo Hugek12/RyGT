@@ -277,6 +277,23 @@ __declspec(dllexport) int RytyReplayPictures(RytyReplay::PictureSink sink, void*
     return result;
 }
 
+/// All the renderer holds of this memory goes, as if the game had unmapped it and mapped it anew. After RytyReplayDrain.
+__declspec(dllexport) void RytyReplayForget(u64 address, u64 size) {
+    if (auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr) {
+        rasterizer->UnmapMemory(address, size);
+        rasterizer->MapMemory(address, size);
+    }
+}
+
+/// One level of a picture the card had when a series began (File: card-pictures.bin). After RytyReplayDrain, before the first submission.
+__declspec(dllexport) int RytyReplayRestore(const RytyReplay::CardPicture* head, const void* info, const u8* bytes) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (!rasterizer || !rasterizer->Native()) return 1;
+    int result = 1;
+    liverpool->SendCommand<true>([&] { result = rasterizer->Native()->ReplayRestore(*head, info, bytes); });
+    return result;
+}
+
 /// How many passes were recorded as shared ones so far.
 __declspec(dllexport) u64 RytyReplaySections() {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;

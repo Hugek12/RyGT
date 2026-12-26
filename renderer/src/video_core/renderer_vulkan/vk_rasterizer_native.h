@@ -85,6 +85,7 @@
 #ifdef RYGT_REPLAY
 namespace RytyReplay {
 struct Picture;
+struct CardPicture;
 }
 #endif
 
@@ -2324,7 +2325,9 @@ public:
     static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
     static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
     /// `small`: only what is kept of each picture of a series. ryty_replay_card.cpp
-    int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context, bool small = false);
+    int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context, bool small = false,
+                       void (*whole)(void* context, const RytyReplay::CardPicture* head, const void* info, const u8* bytes) = nullptr);
+    int ReplayRestore(const RytyReplay::CardPicture& head, const void* info, const u8* bytes);
     int ReplayCardMemory(void (*sink)(void* context, u64 address, const u8* bytes, u64 size, u64 kind), void* context, u32& left_out); ///< ryty_replay_card.cpp
     u64 ReplaySections() const noexcept { return sections_ever; } ///< passes several recorders took part in, or could
     /// Not `exact`: a shader may write anywhere in the range, and in a large one hardly does.

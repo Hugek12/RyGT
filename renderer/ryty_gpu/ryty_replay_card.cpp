@@ -20,7 +20,7 @@
 
 namespace Vulkan {
 
-int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, bool small) {
+int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, bool small, RytyReplay::WholeSink whole) {
     constexpr u64 Room = 128_MB;
     static std::unique_ptr<Native::Rhi::Buffer> buffer; // kept from loop to loop
     if (!buffer) {
@@ -41,13 +41,17 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         registry->ForEachImage([&](Native::ImageEntry& entry) {
             if (!entry.image || entry.reused.load()) return;
             u64 newest = entry.write_version.load();
+            if (whole) { // only what was written itself: a copy is made again of its sources
+                if (newest != 0 && entry.image->Desc().samples == 1) found.push_back({&entry, newest});
+                return;
+            }
             if (const auto held = held_versions.find(&entry); held != held_versions.end()) {
                 for (const auto& [part, version] : held->second) newest = std::max<u64>(newest, version); // copied from its sources
             }
             if (newest != 0 || all) found.push_back({&entry, newest});
         });
     }
-    std::ranges::sort(found, {}, [](const Found& f) { return std::pair{f.entry->info.guest_address, f.newest}; });
+    std::ranges::sort(found, {}, [whole](const Found& f) { return std::pair{whole ? u64{0} : f.entry->info.guest_address, f.newest}; });
 
     struct Cut {
         RytyReplay::Picture picture;
@@ -87,6 +91,11 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         for (Cut& cut : cuts) {
             const u8* const bytes = buffer->Mapped() + cut.at;
             cut.picture.hash = XXH3_64bits(bytes, cut.picture.bytes);
+            if (whole) {
+                const RytyReplay::CardPicture head{.picture = cut.picture, .version = cut.entry->write_version.load(), .from_cpu = cut.entry->from_cpu, .info_bytes = sizeof(cut.entry->info)};
+                whole(context, &head, &cut.entry->info, bytes);
+                continue;
+            }
             sink(context, &cut.picture, bytes);
         }
         cuts.clear();
@@ -127,7 +136,8 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
             for (u32 mip = 0; mip < desc.mips; ++mip) {
                 picture.aspect = u32(aspect.bit), picture.mip = mip;
                 picture.width = std::max(desc.width >> mip, 1u), picture.height = std::max(desc.height >> mip, 1u);
-                const u32 count = volume ? std::max(desc.depth >> mip, 1u) : desc.layers;
+                u32 count = volume ? std::max(desc.depth >> mip, 1u) : desc.layers;
+                if (!whole && !volume && count == 8 && desc.width == desc.height) count = 6; // a cube, its layers made up to a power of two: nothing is ever in the last two
                 const u64 one = u64((picture.width + aspect.wide - 1) / aspect.wide) * ((picture.height + aspect.high - 1) / aspect.high) * aspect.bytes;
                 if (small && one * count > 64_KB && !RytyReplay::IsDisplay(picture)) continue;
                 if (one > Room) {
@@ -148,6 +158,54 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         }
     }
     flush();
+    return 0;
+}
+
+/// One level of a picture of card-pictures.bin, put back. In the order of the file: a picture's version is given anew.
+/// 1: no such picture can be made; 2: the description is another build's.
+int NativeRenderer::ReplayRestore(const RytyReplay::CardPicture& head, const void* info_bytes, const u8* bytes) {
+    static_assert(std::is_trivially_copyable_v<VideoCore::ImageInfo>);
+    static std::unique_ptr<Native::Rhi::Buffer> buffer;
+    static Native::ImageEntry* entry = nullptr;
+    static u64 of = 0; ///< the version `entry` is for
+    VideoCore::ImageInfo info;
+    if (head.info_bytes != sizeof(info)) return 2;
+    std::memcpy(static_cast<void*>(&info), info_bytes, sizeof(info));
+    const auto& p = head.picture;
+    if (!buffer || buffer->Size() < p.bytes) {
+        buffer = device->CreateBuffer({.size = std::max<u64>(p.bytes, 32_MB), .usage = Native::Rhi::BufferUsageTransferSrc, .memory = Native::Rhi::MemoryKind::Upload, .name = "replay restore"});
+        if (!buffer || !buffer->Mapped()) return buffer.reset(), 1;
+    }
+    std::memcpy(buffer->Mapped(), bytes, p.bytes);
+    {
+        std::scoped_lock lock{mutex};
+        auto& s = Begin();
+        EndRendering();
+        if (std::exchange(of, head.version) != head.version) {
+            entry = registry->Find(info, !head.from_cpu, frame, true, true);
+            if (entry && (entry->info.size != info.size || entry->info.resources != info.resources || entry->info.pixel_format != info.pixel_format)) entry = nullptr;
+            if (entry && head.from_cpu) registry->RecordUploads(*s.list, std::span{&entry, 1}); // so that the game's writes there are watched
+            if (entry) {
+                // A new target would begin with what the memory holds there: that is still queued, and would come over this.
+                if (!head.from_cpu) entry->needs_upload.store(false), entry->force_upload.store(false), entry->rewrite = Native::ImageEntry::Rewrite::None;
+                WrittenSubresources(entry, 0, nullptr);
+            }
+        }
+        if (!entry || !entry->image) return 1;
+        if (device->PendingImageInit()) device->RecordPendingImageInit(*s.list);
+        GlobalBarrier();
+        const bool volume = entry->image->Desc().dim == Native::Rhi::ImageDim::D3;
+        s.cmd.copyBufferToImage(vk::Buffer{Handle<VkBuffer_T>(buffer->NativeHandle())}, vk::Image{Handle<VkImage_T>(entry->image->NativeHandle())}, vk::ImageLayout::eGeneral,
+                                vk::BufferImageCopy{.bufferOffset = 0,
+                                                    .imageSubresource{.aspectMask = vk::ImageAspectFlagBits(p.aspect),
+                                                                      .mipLevel = p.mip,
+                                                                      .baseArrayLayer = volume ? 0 : p.layer,
+                                                                      .layerCount = volume ? 1 : p.layers},
+                                                    .imageOffset = {0, 0, volume ? s32(p.layer) : 0},
+                                                    .imageExtent = {p.width, p.height, volume ? p.layers : 1u}});
+        GlobalBarrier();
+    }
+    r.scheduler.Finish(); // (one buffer for all)
     return 0;
 }
 

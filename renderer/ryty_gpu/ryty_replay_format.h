@@ -149,6 +149,16 @@ inline std::string PictureName(const Picture& p) {
                   p.mip, p.aspect, p.layer, p.layers, p.samples, p.target ? "target" : "texture");
     return name;
 }
+/// card-pictures.bin: every picture the card has written, as it is, the one written last at the end: CardPicture, the renderer's own
+/// description of it (`info_bytes`: only for a build where it is the same), then a level's `picture.bytes`. The game's memory cannot
+/// tell all of it: several pictures lie at one place, and textures the card has written are not in card-memory.bin.
+struct CardPicture {
+    Picture picture;
+    std::uint64_t version; ///< the same for all levels of a picture
+    std::uint32_t from_cpu, info_bytes;
+};
+using WholeSink = void (*)(void* context, const CardPicture* head, const void* info, const std::uint8_t* bytes);
+
 /// card-memory.bin: what the card holds newer than the game's memory, in the game's own layout. Laid over that memory one after the
 /// other: first buffers, then pictures, the one written last at the end.
 struct CardMemory {

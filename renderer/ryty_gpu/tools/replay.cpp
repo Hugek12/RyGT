@@ -94,6 +94,8 @@ struct Options {
     std::wstring lose, delay; ///< only for the run with several recorders: see ryty_replay_record.h
     u64 dump = 0; ///< 64 KB of the game's memory from here on are kept after each loop, for each run
     std::wstring without; ///< compute programs left out in every run, in hex
+    u32 warm = 2;         ///< --warm: of a series so many pictures are played first, for the renderer to have learned what it does only later; then all begins anew
+    bool loose = false;   ///< --loose: memory is written over while the card may still read it
     u32 turns = 65536;    ///< --turns: a shader's loops end after so many; 0: as the game has them (some hang the card on a recording's data)
     std::wstring recorders = L"1"; ///< long
     std::wstring disturb;          ///< <hex address>,<hex size>,<kind>,<first loop>,<last loop>: once in each of them, at another moment
@@ -193,6 +195,8 @@ struct Guest {
     void (*disturb)(u64, u64, u32){};
     int(GUEST* labels)(s32, u64*){};
     int (*pictures)(RytyReplay::PictureSink, void*, int){};
+    int (*restore)(const RytyReplay::CardPicture*, const void*, const std::uint8_t*){};
+    void (*forget)(u64, u64){};
     u64 (*sections)(){};
     int(GUEST* allocate)(s64, s64, size_t, size_t, int, s64*){};
     int(GUEST* map)(void**, size_t, int, int, s64, size_t){};
@@ -227,6 +231,8 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayDisturb", guest.disturb);
     find(gpu, "OcQybQejHEY", guest.labels);
     find(gpu, "RytyReplayPictures", guest.pictures);
+    find(gpu, "RytyReplayRestore", guest.restore);
+    find(gpu, "RytyReplayForget", guest.forget);
     find(gpu, "RytyReplaySections", guest.sections);
     find(kernel, "rTXw65xmLIA", guest.allocate);
     find(kernel, "L-Q3LEjIbgA", guest.map);
@@ -378,6 +384,8 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (play && !options.disturb.empty()) line += L" --disturb " + options.disturb;
     if (play && options.pictures > 1) line += L" --pictures " + std::to_wstring(options.pictures) + (options.memory_too ? L" --memory-too" : L"");
     if (play && options.small) line += L" --small";
+    if (play && options.loose) line += L" --loose";
+    if (play) line += L" --warm " + std::to_wstring(options.warm);
     if (play && options.heap) line += L" --heap";
     if (options.series) line += L" --series " + std::to_wstring(options.series);
     if (play && options.gap) line += L" --gap " + std::to_wstring(options.gap) + L" --gap-after " + std::to_wstring(options.gap_after);
@@ -516,7 +524,9 @@ int RecordTest(Options options) {
     SetEnvironmentVariableW(L"RYTY_REPLAY_DIE", options.die ? L"1" : nullptr);
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, options.root.c_str(), &start, &helper)) Fail("cannot start the helper");
     Sleep(500);
-    options.ask = true, options.loops = (options.recording.empty() ? 12 : 8) + options.series;
+    const bool of_series = options.pictures > 1; // recorded while a series is played: what it writes comes at the moments the game wrote it
+    options.ask = true;
+    if (!of_series) options.loops = (options.recording.empty() ? 12 : 8) + options.series;
     Say("--- a run that is recorded");
     const int code = Run(options, {{L"SHADGT_RECORDERS", L"1"}}, false, options.root / "run-1.txt");
     if (WaitForSingleObject(helper.hProcess, 3000) == WAIT_TIMEOUT) TerminateProcess(helper.hProcess, 1);
@@ -539,6 +549,7 @@ int RecordTest(Options options) {
         std::printf("%s", std::string{std::istreambuf_iterator<char>{check}, {}}.c_str());
     }
     options.ask = false, options.loops = 6, options.recording = made;
+    if (std::filesystem::exists(made / "start.txt")) options.loops = options.skip = 0, options.pictures = 1000; // (as many as there are)
     const int result = Study(options);
     if (options.keep) return result;
     std::error_code gone;
@@ -632,6 +643,10 @@ int wmain(int count, wchar_t** arguments) {
             options.skip = u32(_wtoi(arguments[++i]));
         } else if (name == L"--hold-b") {
             options.hold_b = true;
+        } else if (name == L"--warm" && more) {
+            options.warm = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--loose") {
+            options.loose = true;
         } else if (name == L"--loops" && more) {
             options.loops = u32(_wtoi(arguments[++i]));
         } else if (name == L"--plant" && more) {

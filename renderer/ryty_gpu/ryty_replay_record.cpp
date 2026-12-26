@@ -101,6 +101,9 @@ u32 g_tries{};
 
 // A series: pictures one after the other, each with what of the memory differs from the one before.
 constexpr u32 kAfterPause = 100;
+/// A series is played from the end of this picture on. By then the pages GT7 uses in turns are known: of the first pictures what it wrote
+/// there for one job and wrote over for the next is not in the recording, and what they leave behind is carried on for good.
+constexpr u32 kLearned = 8;
 constexpr u32 kTogether = 10; ///< pictures at whose end the game did not come to rest are recorded as one with the next
 u32 g_most{1};
 std::atomic<bool> g_enough{}; ///< asked again
@@ -575,7 +578,8 @@ std::string SaveCard(const std::filesystem::path& folder) {
         std::ofstream file;
         u64 bytes{};
     } memory{.file = std::ofstream{folder / "card-memory.bin", std::ios::binary}, .bytes = 0};
-    int read = 1, held = 1;
+    std::ofstream whole{folder / "card-pictures.bin", std::ios::binary};
+    int read = 1, held = 1, kept = 1;
     u32 left_out = 0;
     const bool ran = OnRecorder(milliseconds{5000}, [&] {
         read = native->ReplayPictures(
@@ -589,6 +593,12 @@ std::string SaveCard(const std::filesystem::path& folder) {
                 }
             },
             &pictures);
+        kept = native->ReplayPictures(nullptr, &whole, false, [](void* context, const File::CardPicture* head, const void* info, const u8* bytes) {
+            auto& to = *static_cast<std::ofstream*>(context);
+            to.write(reinterpret_cast<const char*>(head), sizeof(*head));
+            to.write(static_cast<const char*>(info), head->info_bytes);
+            to.write(reinterpret_cast<const char*>(bytes), std::streamsize(head->picture.bytes));
+        });
         held = native->ReplayCardMemory(
             [](void* context, u64 address, const u8* bytes, u64 size, u64 kind) {
                 auto& to = *static_cast<Memory*>(context);
@@ -601,7 +611,8 @@ std::string SaveCard(const std::filesystem::path& folder) {
     });
     memory.file.close();
     pictures.list.close();
-    if (!ran || read != 0 || held != 0 || !memory.file || !pictures.list) return "the card's pictures and buffers are NOT saved whole\n";
+    whole.close();
+    if (!ran || read != 0 || held != 0 || kept != 0 || !whole || !memory.file || !pictures.list) return "the card's pictures and buffers are NOT saved whole\n";
     return fmt::format("{} pictures of the card noted, {} MB of it kept, {} pictures or buffers left out\n", pictures.count, memory.bytes >> 20, left_out);
 }
 
@@ -633,12 +644,16 @@ void SaveNext() {
                 if (File::IsLight(*picture)) WriteFile(to.folder / (to.number + key + ".raw"), {{bytes, picture->bytes}});
                 if (File::IsDisplay(*picture)) WriteFile(to.folder / (to.number + key + "-small.raw"), File::Shrunk(*picture, bytes));
             },
-            &pictures, true);
+            &pictures, false);
     });
     if (!ran || read != 0) throw std::runtime_error{"the card's small pictures could not be read"};
     std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary}
         << "picture " << g_number << ": " << Examine()
         << fmt::format("{} pages looked at before each submission, {} noted, {:.1f} ms\n", g_hot.size(), g_look_pages, double(g_look_ns) / 1e6);
+    if (g_number == kLearned) {
+        std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary} << SaveCard(g_folder);
+        WriteFile(g_folder / "start.txt", fmt::format("{}\n", kLearned));
+    }
     WriteLooked(g_folder / ("looked" + number + ".idx"));
     WriteJournal(g_folder / ("picture" + number + ".bin")); // last: a picture without it is not there
     LearnHot(g_folder / ("changes" + number + ".idx"));
