@@ -14,6 +14,7 @@
 #include <unistd.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <chrono>
@@ -24,6 +25,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <thread>
 #include <memory>
@@ -33,6 +35,7 @@
 #include <vector>
 #include <set>
 #include <string>
+#include <type_traits>
 #include "SceTypes.hpp"
 #include "OnlineConfig.hpp"
 #include "SettingsIni.hpp"
@@ -1037,7 +1040,9 @@ unsigned char* allocate_near_gt7(std::size_t size) {
     return result;
 }
 
-void* hook_gt7(std::uintptr_t elf_address, const void* replacement) {
+using Sysv6 = void*(__attribute__((sysv_abi))*)(void*, void*, void*, void*, void*, void*);
+
+void* hook_gt7(std::uintptr_t elf_address, const void* replacement, Sysv6* original = nullptr) {
     auto* target = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000 + elf_address;
     std::size_t moved = 0;
     while (moved < 5) {
@@ -1058,6 +1063,7 @@ void* hook_gt7(std::uintptr_t elf_address, const void* replacement) {
     write_absolute_jump(trampoline + moved, target + moved);
     FlushInstructionCache(GetCurrentProcess(), relay, 14);
     FlushInstructionCache(GetCurrentProcess(), trampoline, moved + 14);
+    if (original) *original = reinterpret_cast<Sysv6>(trampoline);
     unsigned char jump[5] = {0xe9, 0, 0, 0, 0};
     const auto offset = static_cast<std::int32_t>(relay - (target + 5));
     std::memcpy(jump + 1, &offset, sizeof(offset));
@@ -1087,8 +1093,6 @@ std::uint64_t guest_read(const void* base, std::size_t offset, std::size_t size 
         std::memcpy(&value, address, size);
     return value;
 }
-
-using Sysv6 = void*(__attribute__((sysv_abi))*)(void*, void*, void*, void*, void*, void*);
 
 // Vegas client: reports a failed API call (it builds the "vegas_api_failed" analytics event). The
 // second argument is the call: error code at +0x38, domain and operation names at +0x40/+0x48.
@@ -1311,6 +1315,443 @@ void install_game_log() {
     });
 }
 
+namespace {
+// FEAT-GT7-359: GT7 1.73's profile photo and cover photo without an online service. The profile page sends the
+// cropped picture to the service (Vegas) and gets a record with the photo's number back; the profile then
+// carries that number, and the menus ask for the picture by it. Offline the first step fails (CE-210717).
+// Here the pictures are kept in APP_DATA/rygt_profile, the upload is answered with a number of our own,
+// the local profile (made by the offline patch) carries it, and a request for it gets the kept file.
+// The profile's texts (about me, the two greetings, the nickname) are kept by the offline patch, but the
+// game has them checked for bad words by PSN first and drops them when that fails: offline the check
+// answers that the text is fine.
+// Every other upload and download runs as before. RYGT_GT7_OFFLINE_PROFILE=0 turns it off.
+struct Gt7Profile {
+    std::uintptr_t upload_task, profile_reply, photo_request, photo_request_progress, download, download_list, word_check;  // hooked
+    std::uintptr_t allocate, ugc_construct, finish_request, data_construct, assign_string, release;
+    std::uintptr_t ugc_holder_vtable, download_holder_vtable;
+};
+constexpr Gt7Profile kGt7Profile = {0x2e8e6f0, 0x39342f0, 0x3e489a0, 0x3e48b70, 0x15ba2b0, 0x15baa00, 0x31f20b0,
+                                0x3fc4a60, 0x2576c0, 0x236d360, 0x253b10, 0x48370, 0x35d80, 0x58c6f88, 0x58c7f48};
+
+// The two photos: the game's type number, our file name, and where the profile holds the number.
+struct PhotoKind {
+    std::uint32_t type;
+    const char* name;
+    std::size_t profile_field;
+};
+constexpr PhotoKind kPhotoKinds[] = {{0x16, "avatar", 0}, {0x18, "cover", 0x108}};
+constexpr std::size_t kAvatar = 0;
+
+void photo_log(const char* format, ...) {
+    char text[600];
+    va_list arguments;
+    va_start(arguments, format);
+    std::vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    std::fprintf(stderr, "[photo] %s\n", text);
+    std::fflush(stderr);
+}
+
+// The game's folders as libkernel knows them.
+struct GuestFiles {
+    int(APS5_VABI* open)(const char*, int, std::uint16_t) = nullptr;
+    std::int64_t(APS5_VABI* read)(int, void*, std::size_t) = nullptr;
+    std::int64_t(APS5_VABI* write)(int, const void*, std::size_t) = nullptr;
+    int(APS5_VABI* close)(int) = nullptr;
+    int(APS5_VABI* mkdir)(const char*, std::uint16_t) = nullptr;
+    int(APS5_VABI* unlink)(const char*) = nullptr;
+    bool ready = false;
+};
+const GuestFiles& guest_files() {
+    static const GuestFiles files = [] {
+        GuestFiles f;
+        const HMODULE kernel = GetModuleHandleA("libkernel.prx");
+        if (!kernel) return f;
+        const auto find = [kernel](auto& slot, const char* nid) {
+            slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(reinterpret_cast<void*>(GetProcAddress(kernel, nid)));
+            return slot != nullptr;
+        };
+        const bool found[] = {find(f.open, "1G3lF1Gg1k8"), find(f.read, "Cg4srZ6TKbU"), find(f.write, "4wSze92BhLI"),
+                              find(f.close, "UK2Tl2DWUns"), find(f.mkdir, "1-LFLmRFxxM"), find(f.unlink, "AUXVxWeJU-A")};
+        f.ready = std::all_of(std::begin(found), std::end(found), [](bool ok) { return ok; });
+        return f;
+    }();
+    return files;
+}
+
+bool guest_read_file(const std::string& path, std::vector<unsigned char>& data) {
+    const GuestFiles& files = guest_files();
+    if (!files.ready) return false;
+    const int file = files.open(path.c_str(), 0, 0);
+    if (file < 0) return false;
+    data.clear();
+    std::vector<unsigned char> block(0x10000);
+    std::int64_t got = 0;
+    while (data.size() < 0x2000000 && (got = files.read(file, block.data(), block.size())) > 0)
+        data.insert(data.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(got));
+    files.close(file);
+    return got == 0 && !data.empty();
+}
+
+bool guest_write_file(const std::string& path, const void* data, std::size_t size) {
+    const GuestFiles& files = guest_files();
+    if (!files.ready) return false;
+    const int file = files.open(path.c_str(), 0x601, 0777);  // write, create, truncate
+    if (file < 0) return false;
+    std::size_t done = 0;
+    while (done < size) {
+        const std::int64_t wrote = files.write(file, static_cast<const unsigned char*>(data) + done, size - done);
+        if (wrote <= 0) break;
+        done += static_cast<std::size_t>(wrote);
+    }
+    return files.close(file) >= 0 && done == size;
+}
+
+// GT7's own names for its folders, as libkernel wants them.
+std::string kernel_path(const std::string& path) {
+    if (path.rfind("/APP_DATA/", 0) == 0) return "/download0" + path;
+    if (path.rfind("/APP_CACHE/", 0) == 0) return "/temp0/" + path.substr(11);
+    return path;
+}
+
+constexpr char kPhotoFolder[] = "/APP_DATA/rygt_profile";
+std::mutex g_photo_mutex;
+struct KeptPhoto {
+    std::uint64_t id = 0;  // 0: no photo
+    bool loaded = false;
+} g_photos[std::size(kPhotoKinds)];
+
+std::string photo_path(std::size_t kind, std::uint64_t id, bool large) {
+    return std::string(kPhotoFolder) + "/" + kPhotoKinds[kind].name + "_" + std::to_string(id) + (large ? "_x2.jpg" : ".jpg");
+}
+std::string photo_number_path(std::size_t kind) { return std::string(kPhotoFolder) + "/" + kPhotoKinds[kind].name + ".txt"; }
+
+// With g_photo_mutex held.
+std::uint64_t current_photo(std::size_t kind) {
+    KeptPhoto& photo = g_photos[kind];
+    if (!photo.loaded && guest_files().ready) {
+        photo.loaded = true;
+        std::vector<unsigned char> text;
+        if (guest_read_file(kernel_path(photo_number_path(kind)), text) && text.size() < 24) {
+            const std::uint64_t id = std::strtoull(std::string(text.begin(), text.end()).c_str(), nullptr, 10);
+            std::vector<unsigned char> picture;
+            if (id != 0 && guest_read_file(kernel_path(photo_path(kind, id, false)), picture)) photo.id = id;
+        }
+    }
+    return photo.id;
+}
+
+// One picture of an upload: a file (string at +8) or memory (+0x28, size at +0x30); its name at +0x50.
+bool upload_picture(const unsigned char* target, std::string& name, std::vector<unsigned char>& data) {
+    name = guest_text(reinterpret_cast<const char*>(guest_read(target, 0x50)));
+    const std::string file = guest_string(target + 8);
+    if (guest_read(target, 0x18) != 0) {
+        return guest_read_file(kernel_path(file), data);
+    }
+    const auto* memory = reinterpret_cast<const unsigned char*>(guest_read(target, 0x28));
+    const std::uint64_t size = guest_read(target, 0x30);
+    if (!memory || size == 0 || size > 0x2000000) return false;
+    data.assign(memory, memory + size);
+    return true;
+}
+
+// True when the upload was answered here; false leaves it to the game. (The hooks themselves only pass
+// on: the work is in functions with the host's calling convention.)
+[[gnu::noinline]] bool answer_upload(void* task, void* state_reference) {
+    const int type = static_cast<int>(guest_read(task, 0x2b0, 4));
+    std::size_t kind = 0;
+    while (kind < std::size(kPhotoKinds) && kPhotoKinds[kind].type != static_cast<std::uint32_t>(type)) ++kind;
+    if (kind == std::size(kPhotoKinds)) return false;
+
+    // The profile page sends one picture without a name; the service makes both sizes from it.
+    std::vector<unsigned char> small, large;
+    const auto* target = reinterpret_cast<const unsigned char*>(guest_read(task, 0x3b8));
+    const auto* const end = reinterpret_cast<const unsigned char*>(guest_read(task, 0x3c0));
+    for (int count = 0; target && target < end && count < 8; target += 0x58, ++count) {
+        std::string name;
+        std::vector<unsigned char> data;
+        if (!upload_picture(target, name, data)) continue;
+        if (name.find("_x2") != std::string::npos) large = std::move(data);
+        else if (small.empty()) small = std::move(data);
+    }
+    if (small.empty()) small = large;
+    if (large.empty()) large = small;
+    void* const state = reinterpret_cast<void*>(guest_read(state_reference, 0));
+    if (small.empty() || !state) {
+        photo_log("%s photo: no picture found, left to the game", kPhotoKinds[kind].name);
+        return false;
+    }
+
+    std::uint64_t id = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_photo_mutex);
+        const std::uint64_t before = current_photo(kind);
+        id = static_cast<std::uint64_t>(std::time(nullptr));
+        for (std::size_t other = 0; other < std::size(kPhotoKinds); ++other) id = std::max(id, current_photo(other) + 1);
+        guest_files().mkdir(kernel_path(kPhotoFolder).c_str(), 0777);
+        const std::string number = std::to_string(id);
+        const bool saved = guest_write_file(kernel_path(photo_path(kind, id, false)), small.data(), small.size()) &&
+                           guest_write_file(kernel_path(photo_path(kind, id, true)), large.data(), large.size()) &&
+                           guest_write_file(kernel_path(photo_number_path(kind)), number.data(), number.size());
+        photo_log("%s photo %llu: %s", kPhotoKinds[kind].name, static_cast<unsigned long long>(id), saved ? "saved" : "NOT saved");
+        if (!saved) id = 0;
+        else {
+            g_photos[kind].id = id;
+            if (before != 0)
+                for (const bool size : {false, true}) guest_files().unlink(kernel_path(photo_path(kind, before, size)).c_str());
+        }
+    }
+    if (id == 0) return false;
+
+    // What the task does after a successful upload: a shared vegas::ugc::Ugc (its count block first) goes
+    // into the request's state, and the request is finished.
+    auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+    const auto guest = [image](std::uintptr_t offset) { return reinterpret_cast<Sysv6>(image + offset); };
+    auto* const holder = static_cast<unsigned char*>(
+        guest(kGt7Profile.allocate)(reinterpret_cast<void*>(std::uintptr_t{0x2e0}), nullptr, nullptr, nullptr, nullptr, nullptr));
+    std::memset(holder, 0, 0x2e0);
+    const std::uint64_t vtable = reinterpret_cast<std::uint64_t>(image + kGt7Profile.ugc_holder_vtable), counts = 0x100000001;
+    std::memcpy(holder, &vtable, sizeof(vtable));
+    std::memcpy(holder + 8, &counts, sizeof(counts));
+    unsigned char* const ugc = holder + 0x10;
+    guest(kGt7Profile.ugc_construct)(ugc, nullptr, nullptr, nullptr, nullptr, nullptr);
+    const std::uint32_t scope = static_cast<std::uint32_t>(guest_read(task, 0x234, 4)), status = 2 /* open */;
+    std::memcpy(ugc + 0x100, &id, sizeof(id));
+    std::memcpy(ugc + 0x23c, &scope, sizeof(scope));
+    std::memcpy(ugc + 0x240, &status, sizeof(status));
+    std::memcpy(ugc + 0x298, &type, sizeof(type));
+    auto* const result = static_cast<unsigned char*>(state) + 0x190;
+    std::memcpy(result, &ugc, sizeof(ugc));
+    std::memcpy(result + 8, &holder, sizeof(holder));
+    guest(kGt7Profile.finish_request)(state, nullptr, nullptr, nullptr, nullptr, nullptr);
+    return true;
+}
+
+Sysv6 g_upload_task = nullptr;
+__attribute__((sysv_abi)) void* probe_upload_task(void* task, void* state_reference, void* c, void* d, void* e, void* f) {
+    if (answer_upload(task, state_reference)) return nullptr;
+    return g_upload_task(task, state_reference, c, d, e, f);
+}
+
+// The offline patch's answer to "get user profile": fourth argument, the profile at +8, with an optional
+// number (value, then "is set") for each photo.
+[[gnu::noinline]] void add_photo_to_profile(void* success, void* reply) {
+    if (!reply || guest_read(success, 0, 1) == 0) return;
+    std::lock_guard<std::mutex> lk(g_photo_mutex);
+    for (std::size_t kind = 0; kind < std::size(kPhotoKinds); ++kind)
+        if (const std::uint64_t id = current_photo(kind)) {
+            auto* const field = static_cast<unsigned char*>(reply) + 8 + kPhotoKinds[kind].profile_field;
+            std::memcpy(field, &id, sizeof(id));
+            field[8] = 1;
+        }
+}
+Sysv6 g_profile_reply = nullptr;
+__attribute__((sysv_abi)) void* probe_profile_reply(void* promise, void* success, void* request, void* reply, void* error, void* f) {
+    add_photo_to_profile(success, reply);
+    return g_profile_reply(promise, success, request, reply, error, f);
+}
+
+// The menus' request for a photo: number, wanted sizes (a vector of ints at +8/+0x10; 0 avatar.jpg,
+// 1 avatar_x2.jpg) and the function to call with the files found.
+[[gnu::noinline]] bool answer_photo_request(std::uint64_t id, void* sizes, void* callback) {
+    std::string paths[4];
+    unsigned char files[4][0x40] = {};
+    std::size_t count = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_photo_mutex);
+        if (id == 0 || id != current_photo(kAvatar)) return false;
+        const std::uint64_t first = guest_read(sizes, 8), last = guest_read(sizes, 0x10);
+        const std::uint64_t function = guest_read(callback, 0x20);
+        count = static_cast<std::size_t>((last - first) / 4);
+        if (last <= first || count > 4 || function == 0) return false;
+        for (std::size_t i = 0; i < count; ++i)
+            paths[i] = photo_path(kAvatar, id, guest_read(reinterpret_cast<const void*>(first), i * 4, 4) == 1);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        // Resource: path (a string), memory, type (1: a file) and error, changed.
+        const char* const text = paths[i].c_str();
+        const std::uint64_t length = paths[i].size(), type = 1;
+        std::memcpy(files[i] + 8, &text, sizeof(text));
+        std::memcpy(files[i] + 0x18, &length, sizeof(length));
+        std::memcpy(files[i] + 0x20, &length, sizeof(length));
+        std::memcpy(files[i] + 0x30, &type, sizeof(type));
+        files[i][0x38] = 1;
+    }
+    void* list[4] = {nullptr, files, files + count, files + count};
+    void* const function = reinterpret_cast<void*>(guest_read(callback, 0x20));
+    const auto call = reinterpret_cast<Sysv6>(guest_read(reinterpret_cast<const void*>(guest_read(function, 0)), 0x10));
+    call(function, list, nullptr, nullptr, nullptr, nullptr);
+    return true;
+}
+
+Sysv6 g_photo_request = nullptr;
+__attribute__((sysv_abi)) void* probe_photo_request(void* id, void* sizes, void* callback, void* d, void* e, void* f) {
+    if (answer_photo_request(reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
+    return g_photo_request(id, sizes, callback, d, e, f);
+}
+Sysv6 g_photo_request_progress = nullptr;
+__attribute__((sysv_abi)) void* probe_photo_request_progress(void* id, void* sizes, void* callback, void* d, void* e, void* f) {
+    if (answer_photo_request(reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
+    return g_photo_request_progress(id, sizes, callback, d, e, f);
+}
+
+// The scripts' general download: a record's type, number (+8) and file name (string at +0x10). The path
+// of the kept file, or nothing when it is not one of ours.
+std::string kept_file(const unsigned char* request) {
+    const auto type = static_cast<std::uint32_t>(guest_read(request, 0, 4));
+    const std::uint64_t id = guest_read(request, 8);
+    std::size_t kind = 0;
+    while (kind < std::size(kPhotoKinds) && kPhotoKinds[kind].type != type) ++kind;
+    if (kind == std::size(kPhotoKinds) || id == 0) return {};
+    const std::string name = guest_string(request + 0x18);
+    std::lock_guard<std::mutex> lk(g_photo_mutex);
+    return id == current_photo(kind) ? photo_path(kind, id, name.find("_x2") != std::string::npos) : std::string{};
+}
+
+// A download's reply, as the game makes it: a counted block with the file's path (string at +0x18), the
+// record's number (+0xf0), its type (+0xf8) and the file's name (string at +0x100).
+unsigned char* make_download_reply(const unsigned char* request, const std::string& path) {
+    auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+    const auto guest = [image](std::uintptr_t offset) { return reinterpret_cast<Sysv6>(image + offset); };
+    const auto assign = [&guest](void* string, const std::string& text) {
+        guest(kGt7Profile.assign_string)(string, const_cast<char*>(text.c_str()), reinterpret_cast<void*>(text.size()), nullptr, nullptr, nullptr);
+    };
+    auto* const holder = static_cast<unsigned char*>(
+        guest(kGt7Profile.allocate)(reinterpret_cast<void*>(std::uintptr_t{0x138}), nullptr, nullptr, nullptr, nullptr, nullptr));
+    std::memset(holder, 0, 0x138);
+    const std::uint64_t vtable = reinterpret_cast<std::uint64_t>(image + kGt7Profile.download_holder_vtable), counts = 0x100000001, room = 15;
+    std::memcpy(holder, &vtable, sizeof(vtable));
+    std::memcpy(holder + 8, &counts, sizeof(counts));
+    unsigned char* const reply = holder + 0x10;
+    guest(kGt7Profile.data_construct)(reply, nullptr, nullptr, nullptr, nullptr, nullptr);
+    assign(reply + 0x18, path);
+    std::memcpy(reply + 0xf0, request + 8, 8);
+    std::memcpy(reply + 0xf8, request, 4);
+    std::memcpy(reply + 0x120, &room, sizeof(room));
+    assign(reply + 0x100, guest_string(request + 0x18));
+    return holder;
+}
+
+void release_download_reply(unsigned char* holder) {
+    auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+    reinterpret_cast<Sysv6>(image + kGt7Profile.release)(holder, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
+// Calls a download's function: success, the request's number, the reply and the error.
+bool call_download_function(void* callback, void* reply) {
+    void* const function = reinterpret_cast<void*>(guest_read(callback, 0x20));
+    if (!function) return false;
+    unsigned char success = 1;
+    std::uint64_t number = 0;
+    std::uint32_t error = 0;
+    const auto call = reinterpret_cast<Sysv6>(guest_read(reinterpret_cast<const void*>(guest_read(function, 0)), 0x10));
+    call(function, &success, &number, reply, &error, nullptr);
+    return true;
+}
+
+[[gnu::noinline]] bool answer_download(const void* request, void* callback) {
+    const auto* const wanted = static_cast<const unsigned char*>(request);
+    const std::string path = kept_file(wanted);
+    if (path.empty() || guest_read(callback, 0x20) == 0) return false;
+    unsigned char* const holder = make_download_reply(wanted, path);
+    const bool answered = call_download_function(callback, holder + 0x10);
+    release_download_reply(holder);
+    return answered;
+}
+Sysv6 g_download = nullptr;
+__attribute__((sysv_abi)) void* probe_download(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_download(request, callback)) return nullptr;
+    return g_download(request, callback, c, d, e, f);
+}
+
+// The same for a list (a vector of requests, 0x38 bytes each). Answered here when every file is ours.
+[[gnu::noinline]] bool answer_download_list(const void* request, void* callback) {
+    const auto* const first = reinterpret_cast<const unsigned char*>(guest_read(request, 8));
+    const auto* const last = reinterpret_cast<const unsigned char*>(guest_read(request, 0x10));
+    if (!first || last <= first || last - first > 8 * 0x38 || guest_read(callback, 0x20) == 0) return false;
+    std::vector<std::string> paths;
+    for (const unsigned char* one = first; one < last; one += 0x38) {
+        paths.push_back(kept_file(one));
+        if (paths.back().empty()) return false;
+    }
+    // The reply: a vector of {reply, its counted block, -, error}.
+    std::vector<std::array<std::uint64_t, 4>> entries;
+    std::vector<unsigned char*> holders;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        holders.push_back(make_download_reply(first + i * 0x38, paths[i]));
+        entries.push_back({reinterpret_cast<std::uint64_t>(holders.back() + 0x10), reinterpret_cast<std::uint64_t>(holders.back()), 0, 0});
+    }
+    void* reply[4] = {nullptr, entries.data(), entries.data() + entries.size(), entries.data() + entries.size()};
+    const bool answered = call_download_function(callback, reply);
+    for (unsigned char* holder : holders) release_download_reply(holder);
+    return answered;
+}
+Sysv6 g_download_list = nullptr;
+__attribute__((sysv_abi)) void* probe_download_list(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_download_list(request, callback)) return nullptr;
+    return g_download_list(request, callback, c, d, e, f);
+}
+
+// The word check's work (first argument: the text's string at +0x10; second: the request). Its result:
+// "was changed" at +0x188, the text at +0x190 and the text without bad words at +0x1b8.
+Sysv6 g_word_check = nullptr;
+[[gnu::noinline]] bool answer_word_check(const void* work, void* request_reference) {
+    auto* const request = reinterpret_cast<unsigned char*>(guest_read(request_reference, 0));
+    if (!request) return false;
+    auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+    const auto guest = [image](std::uintptr_t offset) { return reinterpret_cast<Sysv6>(image + offset); };
+    std::string text = guest_string(static_cast<const unsigned char*>(work) + 0x18);
+    for (const std::size_t field : {std::size_t{0x190}, std::size_t{0x1b8}})
+        guest(kGt7Profile.assign_string)(request + field, text.data(), reinterpret_cast<void*>(text.size()), nullptr, nullptr, nullptr);
+    request[0x188] = 0;
+    guest(kGt7Profile.finish_request)(request, nullptr, nullptr, nullptr, nullptr, nullptr);
+    return true;
+}
+__attribute__((sysv_abi)) void* probe_word_check(void* work, void* request, void* c, void* d, void* e, void* f) {
+    if (answer_word_check(work, request)) return nullptr;
+    return g_word_check(work, request, c, d, e, f);
+}
+
+void install_offline_profile() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (RyGTOnline::Enabled()) return;
+        const char* off = std::getenv("RYGT_GT7_OFFLINE_PROFILE");
+        if (off && off[0] == '0') return;
+        // The first bytes of each function used, as 1.73 has them.
+        static const unsigned char upload[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x01, 0x00, 0x00};
+        static const unsigned char profile[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x02, 0x00, 0x00};
+        static const unsigned char request[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x05};
+        static const unsigned char progress[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8b, 0x05};
+        static const unsigned char construct[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05};
+        static const unsigned char finish[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x4c, 0x8b, 0x3d};
+        static const unsigned char download[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x25};
+        static const unsigned char list[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x2d};
+        static const unsigned char words[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x02, 0x00, 0x00};
+        static const unsigned char data[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x89, 0xfb, 0xb8, 0x0f, 0x00, 0x00, 0x00};
+        static const unsigned char assign[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28};
+        auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+        const auto is = [image](std::uintptr_t offset, const auto& bytes) {
+            return readable_code(image + offset, sizeof(bytes)) && std::memcmp(image + offset, bytes, sizeof(bytes)) == 0;
+        };
+        if (!is(kGt7Profile.upload_task, upload) || !is(kGt7Profile.profile_reply, profile) || !is(kGt7Profile.photo_request, request) ||
+            !is(kGt7Profile.photo_request_progress, progress) || !is(kGt7Profile.ugc_construct, construct) || !is(kGt7Profile.finish_request, finish) ||
+            !is(kGt7Profile.download, download) || !is(kGt7Profile.download_list, list) || !is(kGt7Profile.data_construct, data) ||
+            !is(kGt7Profile.assign_string, assign) || !is(kGt7Profile.word_check, words))
+            return;
+        // Each original is known before its hook can be reached.
+        const bool hooked = hook_gt7(kGt7Profile.upload_task, reinterpret_cast<const void*>(&probe_upload_task), &g_upload_task) &&
+                            hook_gt7(kGt7Profile.profile_reply, reinterpret_cast<const void*>(&probe_profile_reply), &g_profile_reply) &&
+                            hook_gt7(kGt7Profile.photo_request, reinterpret_cast<const void*>(&probe_photo_request), &g_photo_request) &&
+                            hook_gt7(kGt7Profile.photo_request_progress, reinterpret_cast<const void*>(&probe_photo_request_progress), &g_photo_request_progress) &&
+                            hook_gt7(kGt7Profile.download, reinterpret_cast<const void*>(&probe_download), &g_download) &&
+                            hook_gt7(kGt7Profile.download_list, reinterpret_cast<const void*>(&probe_download_list), &g_download_list) &&
+                            hook_gt7(kGt7Profile.word_check, reinterpret_cast<const void*>(&probe_word_check), &g_word_check);
+        photo_log("GT7 1.73: profile photos and texts without online %s", hooked ? "on" : "could not be set up");
+    });
+}
+}  // namespace
+
 // PERF-GT7-261: GT7 1.71's online client (Vegas) makes a failed request again, up to five times,
 // and sleeps 0.1 to 0.85 s before each new attempt (pdistd/retry/detail.h, compiled into five
 // functions: Client::Impl::signIn at ELF 0x2d4be00, 0x2d51930, 0x2d53610, 0x2d55ef0 and
@@ -1366,17 +1807,20 @@ struct EarlyGameLog {
             for (int waited = 0; waited < 20000 && !GetModuleHandleA("libc.prx"); ++waited)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             install_game_log();
+            install_offline_profile();
         }).detach();
     }
 } g_early_game_log;
 #else
 void install_game_log() {}
+void install_offline_profile() {}
 void skip_offline_retry_waits() {}
 #endif
 
 int APS5_VABI sceNetInit_nid_postfix(void) {
     std::lock_guard<std::mutex> lk(g_mutex);
     install_game_log();
+    install_offline_profile();
     skip_offline_retry_waits();
     g_net_inited = true;
     return 0;

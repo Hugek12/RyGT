@@ -9918,6 +9918,47 @@ void Install(Native::NearCode& code, u8* base) {
 }
 } // namespace Rewards
 
+// FIX-GT7-364: the page that crops a photo (profile photo and cover photo): on Done the game copies the frame's
+// part of the screen (MCaptureBox) into a JPEG. In the wide menus the interface, so the photo itself,
+// is in the HUD's pictures and the screen holds only the scene behind it: the JPEG showed the world
+// map. While the frame is drawn the menus take their 16:9 layout, as Rewards does, where the screen
+// holds the whole page. SHADGT_GT7_CROP_PAGE_16_9=0: off.
+namespace CropPage {
+constexpr u32 kDraw = 0x17dd5c0; // MCaptureBox's draw, 1.73
+constexpr u64 kHoldMs = 1000;    // the copy is written after the frame's last draw
+using Draw = void(PS4_SYSV_ABI*)(void*, void*);
+Draw draw_original;
+std::atomic<u64> last_draw{};
+
+void PS4_SYSV_ABI DrawFrame(void* widget, void* context) {
+    last_draw.store(GetTickCount64(), std::memory_order_release);
+    draw_original(widget, context);
+}
+
+bool Open() {
+    const u64 at = last_draw.load(std::memory_order_acquire);
+    return at != 0 && GetTickCount64() - at < kHoldMs;
+}
+
+void Install(Native::NearCode& code, u8* base) {
+    const char* opt = std::getenv("SHADGT_GT7_CROP_PAGE_16_9");
+    if ((opt && opt[0] == '0') || at != &kSites[1]) {
+        return;
+    }
+    constexpr u8 entry[]{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
+    // sub rsp, 0xd8 after two more pushes: the draw, not another function that starts the same.
+    constexpr u8 frame[]{0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00};
+    if (!ReadableRange(base + kDraw, sizeof(entry) + sizeof(frame)) ||
+        std::memcmp(base + kDraw + sizeof(entry), frame, sizeof(frame)) != 0) {
+        std::fputs("[native] GT7 crop page: original bytes differ, not applied\n", stderr);
+        return;
+    }
+    draw_original = reinterpret_cast<Draw>(
+        Native::HookEntry(code, base, kDraw - Native::kEbootToExe, entry,
+                          reinterpret_cast<void*>(&DrawFrame), "GT7 crop page"));
+}
+} // namespace CropPage
+
 u32 PackedExtent(u32 w, u32 h) { return (h << 16) | w; }
 
 // FIX-SGT-238: a race project's whole-screen interfaces take the menus' layout, as Rewards does:
@@ -9971,7 +10012,7 @@ bool TrackRequested() {
         return false;
     }
     if (!Vulkan::RytyGtsInRace()) {
-        return WideMenusOn();
+        return WideMenusOn() && !CropPage::Open();
     }
     // FIX-GT7-274: org_race's gate opens while the Race Difficulty Selection menu is still
     // fading out (~3 s before GT7 opens a track session). Switching to the reduced track
@@ -10271,6 +10312,7 @@ void Install(u8* base) {
         if (configure_original) {
             dlss_layout = dlss;
             Rewards::Install(near_code, base);
+            CropPage::Install(near_code, base);
             std::fprintf(stderr, "[native] GT7 frame layout: installed, menu %ux%u, track %ux%u\n",
                          menu_width, menu_height, wide_width, height);
             return;
