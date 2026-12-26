@@ -1321,6 +1321,9 @@ namespace {
 //   offline_profile_<user>.bin                      the photos' numbers and the three texts (ProfileFile)
 //   avatar/<number>/avatar.jpg, avatar_x2.jpg       the profile photo
 //   playerPhoto/<number>/player.png                 the cover photo
+//   driverPhoto/<number>/helmet.png, body.png, helmet_x2.png, body_x2.png
+//                                                   the driver, sent by the game after a change of helmet or suit;
+//                                                   the helmet becomes the profile photo too
 // Settings > Profile > Profile Photo sends the cropped picture to the service (Vegas) and gets a record with
 // the photo's number back; the profile then carries that number, and the menus ask for the picture by it.
 // Offline the first step fails (CE-210717). Here the upload is answered with a number made here, the local
@@ -1329,22 +1332,27 @@ namespace {
 // check answers that the text is fine.
 // Every other upload and download runs as before. RYGT_GT7_OFFLINE_PROFILE=0 turns it off.
 struct Gt7Profile {
-    std::uintptr_t upload_task, profile_reply, photo_request, photo_request_progress, download, download_list, word_check, update_profile;  // hooked
+    std::uintptr_t upload_task, profile_reply, photo_request, photo_request_progress, driver_request, driver_request_progress, download, download_list, word_check, update_profile;  // hooked
     std::uintptr_t allocate, ugc_construct, finish_request, data_construct, assign_string, release;
     std::uintptr_t ugc_holder_vtable, download_holder_vtable;
 };
-constexpr Gt7Profile kGt7Profile = {0x2e8e6f0, 0x39342f0, 0x3e489a0, 0x3e48b70, 0x15ba2b0, 0x15baa00, 0x31f20b0, 0x52367d9,
+constexpr Gt7Profile kGt7Profile = {0x2e8e6f0, 0x39342f0, 0x3e489a0, 0x3e48b70, 0x3e4c5c0, 0x3e4c6d0, 0x15ba2b0, 0x15baa00, 0x31f20b0, 0x52367d9,
                                 0x3fc4a60, 0x2576c0, 0x236d360, 0x253b10, 0x48370, 0x35d80, 0x58c6f88, 0x58c7f48};
 
-// The two photos: the game's type number, where they are kept, and where the profile file and the game's
-// profile hold the number.
+// The photos: the game's type number, where they are kept, and where the profile file and the game's profile
+// hold the number. An upload brings one picture, for the driver two (helmet, body); file i holds picture i
+// modulo that count. The files are in the order of the game's own numbers for them.
 struct PhotoKind {
     std::uint32_t type;
-    const char *name, *folder, *file, *large_file;
+    const char *name, *folder;
+    std::size_t pictures, file_count;
+    const char* files[4];
     std::size_t slot, profile_field;
 };
-constexpr PhotoKind kPhotoKinds[] = {{0x16, "profile", "avatar", "avatar.jpg", "avatar_x2.jpg", 0, 0},
-                                     {0x18, "cover", "playerPhoto", "player.png", nullptr, 2, 0x108}};
+constexpr PhotoKind kPhotoKinds[] = {
+    {0x16, "profile", "avatar", 1, 2, {"avatar.jpg", "avatar_x2.jpg"}, 0, 0},
+    {0x18, "cover", "playerPhoto", 1, 1, {"player.png"}, 2, 0x108},
+    {0x17, "driver", "driverPhoto", 2, 4, {"helmet.png", "body.png", "helmet_x2.png", "body_x2.png"}, 1, 0x118}};
 // About Me, the greeting and the greeting after a race in the game's profile.
 constexpr std::size_t kTextFields[] = {0xe0, 0x128, 0x150};
 
@@ -1358,7 +1366,7 @@ struct ProfileFile {
 };
 static_assert(sizeof(ProfileFile) == 0xc30 && offsetof(ProfileFile, checksum) == 0xc2c);
 constexpr std::uint32_t kProfileMagic = 0x31465047;  // "GPF1"
-constexpr std::size_t kAvatar = 0;
+constexpr std::size_t kAvatar = 0, kDriver = 2;
 
 void photo_log(const char* format, ...) {
     char text[600];
@@ -1443,9 +1451,8 @@ bool g_profile_loaded = false;
 std::string photo_folder(std::size_t kind, std::uint64_t id) {
     return std::string(kProfileFolder) + "/" + kPhotoKinds[kind].folder + "/" + std::to_string(id);
 }
-std::string photo_path(std::size_t kind, std::uint64_t id, bool large) {
-    const char* const large_file = kPhotoKinds[kind].large_file;
-    return photo_folder(kind, id) + "/" + (large && large_file ? large_file : kPhotoKinds[kind].file);
+std::string photo_path(std::size_t kind, std::uint64_t id, std::size_t file) {
+    return photo_folder(kind, id) + "/" + kPhotoKinds[kind].files[file < kPhotoKinds[kind].file_count ? file : 0];
 }
 
 std::string profile_path(const char* extension) {
@@ -1482,7 +1489,7 @@ ProfileFile& kept_profile() {
         std::vector<unsigned char> picture;
         for (std::size_t kind = 0; kind < std::size(kPhotoKinds); ++kind) {
             std::uint64_t& id = g_profile.photos[kPhotoKinds[kind].slot];
-            if (id != 0 && !guest_read_file(kernel_path(photo_path(kind, id, false)), picture)) id = 0;
+            if (id != 0 && !guest_read_file(kernel_path(photo_path(kind, id, 0)), picture)) id = 0;
         }
     }
     return g_profile;
@@ -1499,6 +1506,29 @@ bool keep_profile(ProfileFile profile) {
 }
 
 std::uint64_t current_photo(std::size_t kind) { return kept_profile().photos[kPhotoKinds[kind].slot]; }
+
+void remove_photo(std::size_t kind, std::uint64_t id) {
+    if (id == 0) return;
+    for (std::size_t i = 0; i < kPhotoKinds[kind].file_count; ++i) guest_files().unlink(kernel_path(photo_path(kind, id, i)).c_str());
+    guest_files().rmdir(kernel_path(photo_folder(kind, id)).c_str());
+}
+
+// Writes a new photo's files and returns its number, 0 when that failed. As in 1.71 the number is the type
+// above 47 bits of the time in microseconds.
+std::uint64_t save_photo(std::size_t kind, std::uint64_t time, const std::vector<std::vector<unsigned char>>& pictures) {
+    const PhotoKind& photo = kPhotoKinds[kind];
+    const std::uint64_t id = std::uint64_t{photo.type} << 47 | (time & 0x7fffffffffff);
+    guest_files().mkdir(kernel_path(std::string(kProfileFolder) + "/" + photo.folder).c_str(), 0777);
+    guest_files().mkdir(kernel_path(photo_folder(kind, id)).c_str(), 0777);
+    for (std::size_t i = 0; i < photo.file_count; ++i) {
+        const auto& picture = pictures[i % photo.pictures];
+        if (!guest_write_file(kernel_path(photo_path(kind, id, i)), picture.data(), picture.size())) {
+            remove_photo(kind, id);
+            return 0;
+        }
+    }
+    return id;
+}
 
 // One picture of an upload: a file (string at +8) or memory (+0x28, size at +0x30); its name at +0x50.
 bool upload_picture(const unsigned char* target, std::string& name, std::vector<unsigned char>& data) {
@@ -1522,44 +1552,39 @@ bool upload_picture(const unsigned char* target, std::string& name, std::vector<
     while (kind < std::size(kPhotoKinds) && kPhotoKinds[kind].type != static_cast<std::uint32_t>(type)) ++kind;
     if (kind == std::size(kPhotoKinds)) return false;
 
-    // The profile page sends one picture without a name; the service makes both sizes from it.
-    std::vector<unsigned char> small, large;
+    // The game sends its pictures in one size; the service makes the others from them.
+    std::vector<std::vector<unsigned char>> pictures;
     const auto* target = reinterpret_cast<const unsigned char*>(guest_read(task, 0x3b8));
     const auto* const end = reinterpret_cast<const unsigned char*>(guest_read(task, 0x3c0));
     for (int count = 0; target && target < end && count < 8; target += 0x58, ++count) {
         std::string name;
         std::vector<unsigned char> data;
-        if (!upload_picture(target, name, data)) continue;
-        if (name.find("_x2") != std::string::npos) large = std::move(data);
-        else if (small.empty()) small = std::move(data);
+        if (upload_picture(target, name, data) && name.find("_x2") == std::string::npos) pictures.push_back(std::move(data));
     }
-    if (small.empty()) small = large;
-    if (large.empty()) large = small;
     void* const state = reinterpret_cast<void*>(guest_read(state_reference, 0));
-    if (small.empty() || !state) {
-        photo_log("%s photo: no picture found, left to the game", kPhotoKinds[kind].name);
+    if (pictures.size() != kPhotoKinds[kind].pictures || !state) {
+        photo_log("%s photo: %zu pictures found, left to the game", kPhotoKinds[kind].name, pictures.size());
         return false;
     }
 
-    // As in 1.71: the type above 47 bits of the time in microseconds.
-    const auto now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::uint64_t id = static_cast<std::uint64_t>(type) << 47 | (static_cast<std::uint64_t>(now) & 0x7fffffffffff);
+    const auto now = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    std::uint64_t id = 0;
     {
         std::lock_guard<std::mutex> lk(g_profile_mutex);
-        const PhotoKind& photo = kPhotoKinds[kind];
-        const std::uint64_t before = current_photo(kind);
-        guest_files().mkdir(kernel_path(std::string(kProfileFolder) + "/" + photo.folder).c_str(), 0777);
-        guest_files().mkdir(kernel_path(photo_folder(kind, id)).c_str(), 0777);
-        ProfileFile profile = kept_profile();
-        profile.photos[photo.slot] = id;
-        const bool saved = guest_write_file(kernel_path(photo_path(kind, id, false)), small.data(), small.size()) &&
-                           (!photo.large_file || guest_write_file(kernel_path(photo_path(kind, id, true)), large.data(), large.size())) &&
-                           keep_profile(profile);
-        photo_log("%s photo %llu: %s", photo.name, static_cast<unsigned long long>(id), saved ? "saved" : "NOT saved");
-        const std::uint64_t unused = saved ? before : id;
-        if (unused != 0) {
-            for (const bool size : {false, true}) guest_files().unlink(kernel_path(photo_path(kind, unused, size)).c_str());
-            guest_files().rmdir(kernel_path(photo_folder(kind, unused)).c_str());
+        const ProfileFile before = kept_profile();
+        ProfileFile profile = before;
+        id = save_photo(kind, now, pictures);
+        profile.photos[kPhotoKinds[kind].slot] = id;
+        // The driver's helmet is the new profile photo.
+        const std::uint64_t helmet = kind == kDriver && id != 0 ? save_photo(kAvatar, now, pictures) : 0;
+        if (helmet != 0) profile.photos[kPhotoKinds[kAvatar].slot] = helmet;
+        const bool saved = id != 0 && (kind != kDriver || helmet != 0) && keep_profile(profile);
+        photo_log("%s photo %llu: %s", kPhotoKinds[kind].name, static_cast<unsigned long long>(id), saved ? "saved" : "NOT saved");
+        for (const std::size_t one : {kind, kAvatar}) {
+            const std::size_t slot = kPhotoKinds[one].slot;
+            if (before.photos[slot] != profile.photos[slot]) remove_photo(one, saved ? before.photos[slot] : profile.photos[slot]);
+            if (kind != kDriver) break;
         }
         if (!saved) return false;
     }
@@ -1618,21 +1643,21 @@ __attribute__((sysv_abi)) void* probe_profile_reply(void* promise, void* success
     return g_profile_reply(promise, success, request, reply, error, f);
 }
 
-// The menus' request for a photo: number, wanted sizes (a vector of ints at +8/+0x10; 0 avatar.jpg,
-// 1 avatar_x2.jpg) and the function to call with the files found.
-[[gnu::noinline]] bool answer_photo_request(std::uint64_t id, void* sizes, void* callback) {
+// The menus' request for a profile or driver photo: number, wanted files (a vector of ints at +8/+0x10, as in
+// PhotoKind::files) and the function to call with the files found.
+[[gnu::noinline]] bool answer_photo_request(std::size_t kind, std::uint64_t id, void* sizes, void* callback) {
     std::string paths[4];
     unsigned char files[4][0x40] = {};
     std::size_t count = 0;
     {
         std::lock_guard<std::mutex> lk(g_profile_mutex);
-        if (id == 0 || id != current_photo(kAvatar)) return false;
+        if (id == 0 || id != current_photo(kind)) return false;
         const std::uint64_t first = guest_read(sizes, 8), last = guest_read(sizes, 0x10);
         const std::uint64_t function = guest_read(callback, 0x20);
         count = static_cast<std::size_t>((last - first) / 4);
         if (last <= first || count > 4 || function == 0) return false;
         for (std::size_t i = 0; i < count; ++i)
-            paths[i] = photo_path(kAvatar, id, guest_read(reinterpret_cast<const void*>(first), i * 4, 4) == 1);
+            paths[i] = photo_path(kind, id, static_cast<std::size_t>(guest_read(reinterpret_cast<const void*>(first), i * 4, 4)));
     }
     for (std::size_t i = 0; i < count; ++i) {
         // Resource: path (a string), memory, type (1: a file) and error, changed.
@@ -1653,13 +1678,23 @@ __attribute__((sysv_abi)) void* probe_profile_reply(void* promise, void* success
 
 Sysv6 g_photo_request = nullptr;
 __attribute__((sysv_abi)) void* probe_photo_request(void* id, void* sizes, void* callback, void* d, void* e, void* f) {
-    if (answer_photo_request(reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
+    if (answer_photo_request(kAvatar, reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
     return g_photo_request(id, sizes, callback, d, e, f);
 }
 Sysv6 g_photo_request_progress = nullptr;
 __attribute__((sysv_abi)) void* probe_photo_request_progress(void* id, void* sizes, void* callback, void* d, void* e, void* f) {
-    if (answer_photo_request(reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
+    if (answer_photo_request(kAvatar, reinterpret_cast<std::uint64_t>(id), sizes, callback)) return nullptr;
     return g_photo_request_progress(id, sizes, callback, d, e, f);
+}
+Sysv6 g_driver_request = nullptr;
+__attribute__((sysv_abi)) void* probe_driver_request(void* id, void* files, void* callback, void* d, void* e, void* f) {
+    if (answer_photo_request(kDriver, reinterpret_cast<std::uint64_t>(id), files, callback)) return nullptr;
+    return g_driver_request(id, files, callback, d, e, f);
+}
+Sysv6 g_driver_request_progress = nullptr;
+__attribute__((sysv_abi)) void* probe_driver_request_progress(void* id, void* files, void* callback, void* d, void* e, void* f) {
+    if (answer_photo_request(kDriver, reinterpret_cast<std::uint64_t>(id), files, callback)) return nullptr;
+    return g_driver_request_progress(id, files, callback, d, e, f);
 }
 
 // The scripts' general download: a record's type, number (+8) and file name (string at +0x10). The path
@@ -1672,7 +1707,11 @@ std::string kept_file(const unsigned char* request) {
     if (kind == std::size(kPhotoKinds) || id == 0) return {};
     const std::string name = guest_string(request + 0x18);
     std::lock_guard<std::mutex> lk(g_profile_mutex);
-    return id == current_photo(kind) ? photo_path(kind, id, name.find("_x2") != std::string::npos) : std::string{};
+    if (id != current_photo(kind)) return {};
+    const PhotoKind& photo = kPhotoKinds[kind];
+    const auto* const end = photo.files + photo.file_count;
+    const auto* const file = std::find_if(photo.files, end, [&name](const char* one) { return name == one; });
+    return photo_path(kind, id, file != end ? static_cast<std::size_t>(file - photo.files) : 0);
 }
 
 // A download's reply, as the game makes it: a counted block with the file's path (string at +0x18), the
@@ -1816,6 +1855,7 @@ void install_offline_profile() {
         static const unsigned char upload[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x01, 0x00, 0x00};
         static const unsigned char profile[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x02, 0x00, 0x00};
         static const unsigned char request[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38, 0x48, 0x8b, 0x05};
+        static const unsigned char driver[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8b, 0x05};
         static const unsigned char progress[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8b, 0x05};
         static const unsigned char construct[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05};
         static const unsigned char finish[] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x4c, 0x8b, 0x3d};
@@ -1830,7 +1870,8 @@ void install_offline_profile() {
             return readable_code(image + offset, sizeof(bytes)) && std::memcmp(image + offset, bytes, sizeof(bytes)) == 0;
         };
         if (!is(kGt7Profile.upload_task, upload) || !is(kGt7Profile.profile_reply, profile) || !is(kGt7Profile.photo_request, request) ||
-            !is(kGt7Profile.photo_request_progress, progress) || !is(kGt7Profile.ugc_construct, construct) || !is(kGt7Profile.finish_request, finish) ||
+            !is(kGt7Profile.photo_request_progress, progress) || !is(kGt7Profile.driver_request, driver) || !is(kGt7Profile.driver_request_progress, driver) ||
+            !is(kGt7Profile.ugc_construct, construct) || !is(kGt7Profile.finish_request, finish) ||
             !is(kGt7Profile.download, download) || !is(kGt7Profile.download_list, list) || !is(kGt7Profile.data_construct, data) ||
             !is(kGt7Profile.assign_string, assign) || !is(kGt7Profile.word_check, words) ||
             !is(kGt7Profile.update_profile, update))
@@ -1840,6 +1881,8 @@ void install_offline_profile() {
                             hook_gt7(kGt7Profile.profile_reply, reinterpret_cast<const void*>(&probe_profile_reply), &g_profile_reply) &&
                             hook_gt7(kGt7Profile.photo_request, reinterpret_cast<const void*>(&probe_photo_request), &g_photo_request) &&
                             hook_gt7(kGt7Profile.photo_request_progress, reinterpret_cast<const void*>(&probe_photo_request_progress), &g_photo_request_progress) &&
+                            hook_gt7(kGt7Profile.driver_request, reinterpret_cast<const void*>(&probe_driver_request), &g_driver_request) &&
+                            hook_gt7(kGt7Profile.driver_request_progress, reinterpret_cast<const void*>(&probe_driver_request_progress), &g_driver_request_progress) &&
                             hook_gt7(kGt7Profile.download, reinterpret_cast<const void*>(&probe_download), &g_download) &&
                             hook_gt7(kGt7Profile.download_list, reinterpret_cast<const void*>(&probe_download_list), &g_download_list) &&
                             hook_gt7(kGt7Profile.word_check, reinterpret_cast<const void*>(&probe_word_check), &g_word_check) &&
