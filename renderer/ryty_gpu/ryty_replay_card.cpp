@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bitset>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -152,26 +153,43 @@ struct CardPages { ///< 4 KB each, 512 in a group
     };
     std::unordered_map<u64, Group> groups;
 
+    /// Each group once, with the pages of it that are meant.
     template <typename Each>
-    void ForEach(VAddr begin, VAddr end, Each&& each) {
-        std::scoped_lock lock{mutex};
-        for (u64 page = begin >> 12; page < (end + 4095) >> 12; ++page) each(page >> 9, page & 511);
+    void ForEachGroup(VAddr begin, VAddr end, Each&& each) {
+        static const std::bitset<512> all = ~std::bitset<512>{};
+        for (u64 page = begin >> 12, last = (end + 4095) >> 12; page < last;) {
+            const u64 group = page >> 9, first = page & 511, behind = std::min<u64>(512, first + (last - page));
+            each(group, behind - first == 512 ? all : (all >> (512 - (behind - first))) << first);
+            page += behind - first;
+        }
     }
 } g_card_pages;
+
+/// Only a game that can be recorded needs to know.
+bool NotesCard() {
+    static const bool on = [] {
+        const char* const env = std::getenv("SHADGT_OFFLINE_RECORDER");
+        return env && *env && !(env[0] == '0' && !env[1]);
+    }();
+    return on;
+}
 } // namespace
 
 void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
-    if (size == 0) return;
+    if (size == 0 || !NotesCard()) return;
     const bool sure = exact || size <= 1_MB;
-    g_card_pages.ForEach(address, address + size, [sure](u64 group, u64 page) {
+    std::scoped_lock lock{g_card_pages.mutex};
+    g_card_pages.ForEachGroup(address, address + size, [sure](u64 group, const std::bitset<512>& pages) {
         auto& of = g_card_pages.groups[group];
-        (sure ? of.written : of.may).set(page);
+        (sure ? of.written : of.may) |= pages;
     });
 }
 
 void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) {
-    g_card_pages.ForEach(begin, end, [](u64 group, u64 page) {
-        if (const auto it = g_card_pages.groups.find(group); it != g_card_pages.groups.end()) it->second.written.reset(page), it->second.may.reset(page);
+    if (!NotesCard()) return;
+    std::scoped_lock lock{g_card_pages.mutex};
+    g_card_pages.ForEachGroup(begin, end, [](u64 group, const std::bitset<512>& pages) {
+        if (const auto it = g_card_pages.groups.find(group); it != g_card_pages.groups.end()) it->second.written &= ~pages, it->second.may &= ~pages;
     });
 }
 
@@ -219,12 +237,15 @@ int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context,
                     }
                 };
                 // Only what the card wrote: a region also has the game's own bytes as they once were.
-                g_card_pages.ForEach(at, at + size, [&](u64 group, u64 page) {
-                    const auto it = g_card_pages.groups.find(group);
-                    if (it == g_card_pages.groups.end()) return;
-                    const u64 number = (group << 9 | page) - (at >> 12);
-                    kinds[number] = it->second.written.test(page) ? u8(RytyReplay::Written) : it->second.may.test(page) ? u8(RytyReplay::MayWrite) : u8(0);
-                });
+                {
+                    std::scoped_lock pages{g_card_pages.mutex};
+                    for (u64 number = 0; number < kinds.size(); ++number) {
+                        const u64 page = (at >> 12) + number;
+                        const auto it = g_card_pages.groups.find(page >> 9);
+                        if (it == g_card_pages.groups.end()) continue;
+                        kinds[number] = it->second.written.test(page & 511) ? u8(RytyReplay::Written) : it->second.may.test(page & 511) ? u8(RytyReplay::MayWrite) : u8(0);
+                    }
+                }
                 for (const VAddr page : region->second.dirty_pages) note(page, page + 4096);
                 std::scoped_lock dirty{region_dirty_mutex};
                 for (const auto& [from, to] : pending_region_writes) note(from, to);
