@@ -16,8 +16,11 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -76,7 +79,7 @@ namespace File = RytyReplay;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr u64 kRoomForOne = 16 << 20, kRoomInSeries = 256 << 20; ///< taken when the key is pressed: the hooks never allocate
+constexpr u64 kRoomForOne = 16 << 20, kRoomInSeries = 384 << 20; ///< taken when the key is pressed: the hooks never allocate
 u64 kRoom = kRoomForOne;
 constexpr u32 kTries = 25;      ///< pictures; one that does not come to rest holds the game for 0.2 s
 constexpr auto kPatience = std::chrono::seconds{20};
@@ -103,11 +106,12 @@ u32 g_most{1};
 std::atomic<bool> g_enough{}; ///< asked again
 std::filesystem::path g_folder;
 u32 g_number{}, g_last{}, g_together{};
-/// Pages the game wrote in one of the last pictures, by address, with the hash of what was there at the last look and the picture
-/// they were last seen to change in. Only the submit thread's.
+/// Pages looked at before each submission, by address, with the hash of what was there at the last look: all of GT7's memory for the
+/// data of a frame (43 MB of it are used, in turns: what is new there is just what the next jobs read), and 64 KB around each page that
+/// was ever seen to change. Only the submit thread's.
+constexpr u64 kFrameMemory = 0x200000000, kFrameMemoryEnd = 0x208000000;
 struct Hot {
     u64 page, hash;
-    u32 changed;
 };
 std::vector<Hot> g_hot;
 u64 g_look_ns{}, g_look_pages{};
@@ -176,64 +180,78 @@ void NoteSignals(bool always) {
 void LookAtHot(bool quiet) {
     if (g_hot.empty()) return;
     const auto from = Clock::now();
-    alignas(64) static std::array<u8, 64 << 10> copy;
-    for (size_t first = 0; first < g_hot.size();) {
-        size_t behind = first + 1;
-        while (behind < g_hot.size() && behind - first < copy.size() / 4096 && g_hot[behind].page == g_hot[behind - 1].page + 4096) ++behind;
-        Read(g_hot[first].page, copy.data(), (behind - first) * 4096);
-        size_t changed = behind; ///< the first page of a run that has
-        for (size_t i = first; i <= behind; ++i) {
-            bool other = false;
-            if (i < behind) {
-                const u64 hash = XXH3_64bits(copy.data() + (i - first) * 4096, 4096);
-                other = hash != g_hot[i].hash;
-                g_hot[i].hash = hash;
+    constexpr u32 kThreads = 4;
+    struct Found {
+        u64 page;
+        std::unique_ptr<std::array<u8, 4096>> bytes;
+    };
+    std::array<std::vector<Found>, kThreads> found;
+    const auto look = [quiet](std::span<Hot> pages, std::vector<Found>& to) {
+        alignas(64) std::array<u8, 64 << 10> copy;
+        for (size_t first = 0; first < pages.size();) {
+            size_t behind = first + 1;
+            while (behind < pages.size() && behind - first < copy.size() / 4096 && pages[behind].page == pages[behind - 1].page + 4096) ++behind;
+            Read(pages[first].page, copy.data(), (behind - first) * 4096);
+            for (size_t i = first; i < behind; ++i) {
+                const u8* const bytes = copy.data() + (i - first) * 4096;
+                const u64 hash = XXH3_64bits(bytes, 4096);
+                if (std::exchange(pages[i].hash, hash) == hash || quiet) continue;
+                auto& one = to.emplace_back(Found{pages[i].page, std::make_unique_for_overwrite<std::array<u8, 4096>>()});
+                std::memcpy(one.bytes->data(), bytes, 4096);
             }
-            if (other) {
-                g_hot[i].changed = g_number;
-                changed = std::min(changed, i);
-            } else if (changed < behind) {
-                const File::MemoryWrite write{.address = g_hot[changed].page, .bytes = (i - changed) * 4096};
-                std::scoped_lock lock{g_mutex};
-                if (u8* const to = quiet ? nullptr : Take(File::Kind::Memory, 0, sizeof(write) + write.bytes)) {
-                    std::memcpy(to, &write, sizeof(write));
-                    std::memcpy(to + sizeof(write), copy.data() + (changed - first) * 4096, write.bytes);
-                    g_look_pages += i - changed;
-                }
-                changed = behind;
-            }
+            first = behind;
         }
-        first = behind;
+    };
+    {
+        const std::span<Hot> all{g_hot};
+        const size_t part = (all.size() + kThreads - 1) / kThreads;
+        std::vector<std::jthread> threads;
+        for (u32 i = 1; i < kThreads; ++i) {
+            const size_t first = std::min(all.size(), part * i);
+            threads.emplace_back(look, all.subspan(first, std::min(part, all.size() - first)), std::ref(found[i]));
+        }
+        look(all.first(std::min(part, all.size())), found[0]);
+    }
+    for (auto& pages : found) {
+        for (size_t first = 0; first < pages.size();) {
+            size_t behind = first + 1;
+            while (behind < pages.size() && pages[behind].page == pages[behind - 1].page + 4096) ++behind;
+            const File::MemoryWrite write{.address = pages[first].page, .bytes = (behind - first) * 4096};
+            std::scoped_lock lock{g_mutex};
+            if (u8* to = Take(File::Kind::Memory, 0, sizeof(write) + write.bytes)) {
+                std::memcpy(to, &write, sizeof(write));
+                to += sizeof(write);
+                for (; first < behind; ++first, to += 4096) std::memcpy(to, pages[first].bytes->data(), 4096);
+                g_look_pages += write.bytes / 4096;
+            }
+            first = behind;
+        }
     }
     g_look_ns += u64(std::chrono::nanoseconds(Clock::now() - from).count());
 }
 
-/// The pages that differed at the end of this picture are looked at from the next one on, until they stay the same for eight.
+/// Also the pages that differed at the end of this picture, from the next one on. (The card's come from the replay's own card.)
 void LearnHot(const std::filesystem::path& changes) {
-    std::vector<u64> pages;
+    std::set<u64> pages;
+    for (const Hot& hot : g_hot) pages.insert(hot.page);
+    const auto add = [&](u64 begin, u64 end) {
+        for (u64 page = begin; page < end; page += 4096) {
+            if (!pages.contains(page) && Core::RytyMemory::IsGuestReadable(page, 4096)) pages.insert(page);
+        }
+    };
+    add(kFrameMemory, kFrameMemoryEnd);
     std::ifstream index{changes};
     std::string kind;
     while (index >> kind >> std::hex) {
         u64 address = 0, size = 0, from = 0, of = 0;
         index >> address >> size >> from >> of;
-        if (kind != "d" || address < 0x200000000) continue;
-        for (u64 page = address; page < address + size; page += 4096) {
-            if (!NativeRenderer::ReplayCardWrote(page)) pages.push_back(page); // the card's come from the replay's own card
-        }
+        if (kind == "d" && address >= kFrameMemory) add(address & ~u64{0xffff}, (address + size + 0xffff) & ~u64{0xffff});
     }
-    std::ranges::sort(pages);
-    std::erase_if(g_hot, [](const Hot& hot) { return hot.changed + 8 < g_number || NativeRenderer::ReplayCardWrote(hot.page); });
-    const size_t known = g_hot.size();
-    for (const u64 page : pages) {
-        const auto end = g_hot.begin() + ptrdiff_t(known);
-        const auto it = std::ranges::lower_bound(g_hot.begin(), end, page, {}, &Hot::page);
-        if (it != end && it->page == page) {
-            it->changed = g_number;
-        } else {
-            g_hot.push_back({.page = page, .hash = 0, .changed = g_number});
-        }
-    }
-    std::ranges::sort(g_hot, {}, &Hot::page);
+    std::erase_if(pages, [](u64 page) { return NativeRenderer::ReplayCardWrote(page); });
+    std::vector<Hot> now;
+    now.reserve(pages.size());
+    for (const u64 page : pages) now.push_back({.page = page, .hash = 0});
+    g_hot = std::move(now); // (hashed at the next picture's beginning)
 }
 
 template <typename Condition>
@@ -343,6 +361,7 @@ bool Begin(const u32* next_offsets, std::string& why) {
             });
         }
     }
+    if (g_most > 1 && g_number == 0) LearnHot({});
     LookAtHot(true);
     g_look_ns = g_look_pages = 0;
     NoteSignals(true);

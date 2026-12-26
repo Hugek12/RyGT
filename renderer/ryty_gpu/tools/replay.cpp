@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -509,7 +510,7 @@ int RecordTest(Options options) {
     SetEnvironmentVariableW(L"RYTY_REPLAY_DIE", options.die ? L"1" : nullptr);
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, options.root.c_str(), &start, &helper)) Fail("cannot start the helper");
     Sleep(500);
-    options.ask = true, options.loops = options.recording.empty() ? 12 : 8;
+    options.ask = true, options.loops = (options.recording.empty() ? 12 : 8) + options.series;
     Say("--- a run that is recorded");
     const int code = Run(options, {{L"SHADGT_RECORDERS", L"1"}}, false, options.root / "run-1.txt");
     if (WaitForSingleObject(helper.hProcess, 3000) == WAIT_TIMEOUT) TerminateProcess(helper.hProcess, 1);
