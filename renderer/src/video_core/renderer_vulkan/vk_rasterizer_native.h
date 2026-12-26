@@ -2321,6 +2321,7 @@ public:
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
     void ReplayDisturb(VAddr address, u64 size, u32 kind);
     static bool ReplayForeign(VAddr address, u64 size, bool write, u64 program);
+    static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
     /// `small`: only what is kept of each picture of a series. ryty_replay_card.cpp
     int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context, bool small = false);
     int ReplayCardMemory(void (*sink)(void* context, u64 address, const u8* bytes, u64 size, u64 kind), void* context, u32& left_out); ///< ryty_replay_card.cpp
@@ -2328,7 +2329,7 @@ public:
     /// Not `exact`: a shader may write anywhere in the range, and in a large one hardly does.
     static void ReplayNoteCard(VAddr address, u64 size, bool exact); ///< the card writes there: a page is its own until the game writes it again
     static void ReplayNoteGame(VAddr begin, VAddr end);
-    static bool ReplayCardWrote(VAddr page);
+    static bool ReplayCardWrote(VAddr page, bool or_may = false);
     static bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
 private:
 #endif

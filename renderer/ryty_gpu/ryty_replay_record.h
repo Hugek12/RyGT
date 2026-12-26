@@ -38,6 +38,11 @@ bool Ask(u32 most = 1) noexcept;
 [[gnu::noinline]] void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept;
 [[gnu::noinline]] void Decoded(u32 queue) noexcept;
 
+/// How many of the four above each queue has come to since it was last set back, also when nothing is recorded: a replay writes what the
+/// game wrote only once each queue is as far as it was in the game then.
+u64 Progress(u32 queue) noexcept;
+void ResetProgress() noexcept;
+
 /// Saves the game's memory (and the card's pictures) into the folder while everything stands still.
 /// `number`: see RytyReplay::Share.
 inline bool (*save_memory)(const std::filesystem::path& folder, u32 number) = nullptr;

@@ -5,6 +5,10 @@
 // game, so that one recorder and several can be compared. Built only with the CMake option RYGT_REPLAY; no package has it.
 
 #include <algorithm>
+#include <utility>
+#include <set>
+#include <cstdio>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -82,6 +86,23 @@ void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
         registry->CpuWrite(address, size, size);
     } else {
         registry->Invalidate(address, size, Native::ImageRegistry::Stale::Unmap);
+    }
+}
+
+/// RYTY_REPLAY_READS=<file>: which memory each program has bound as a buffer, by picture.
+void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+    static std::FILE* const file = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_READS");
+        return env ? std::fopen(env, "wb") : nullptr;
+    }();
+    if (!file) return;
+    static std::mutex mutex;
+    static std::set<std::array<u64, 4>> told;
+    static u64 of = ~u64{0};
+    std::scoped_lock lock{mutex};
+    if (std::exchange(of, frame) != frame) told.clear();
+    if (told.insert({program, address, size, write}).second) {
+        std::fprintf(file, "%llu %llx %llx %llx %d\n", (unsigned long long)frame, (unsigned long long)program, (unsigned long long)address, (unsigned long long)size, int(write));
     }
 }
 
@@ -238,6 +259,20 @@ __declspec(dllexport) u64 RytyReplaySections() {
 __declspec(dllexport) void RytyReplayDisturb(u64 address, u64 size, u32 kind) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
     if (rasterizer && rasterizer->Native()) rasterizer->Native()->ReplayDisturb(address, size, kind);
+}
+
+/// Until the card is through with all that was recorded so far.
+__declspec(dllexport) void RytyReplayCardDone() {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (rasterizer && rasterizer->Native()) liverpool->SendCommand<true>([rasterizer] { rasterizer->Native()->ReplayDrain(); });
+}
+
+/// How far the decoder is with a queue since the last RytyReplayResetProgress (see ryty_replay_record.h).
+__declspec(dllexport) u64 RytyReplayProgress(u32 queue) {
+    return Vulkan::ReplayRecord::Progress(queue);
+}
+__declspec(dllexport) void RytyReplayResetProgress() {
+    Vulkan::ReplayRecord::ResetProgress();
 }
 
 /// Until the recorder has made what was decoded so far. Not for the card.

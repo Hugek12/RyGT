@@ -655,6 +655,12 @@ void NativeRenderer::BindBuffers(const Shader::Info& stage, const AmdGpu::Regs& 
             }();
             auto* readable_direct = r.buffer_cache.GetDirectMemory();
             g_bind_hash = stage.pgm_hash; // DIAG-SGT-003
+#ifdef RYGT_REPLAY // DIAG-SGT-522: the buffer, and the pages its program's arguments were read from
+            if (bindable) ReplayNoteRead(base, size, desc.is_written, stage.pgm_hash, frame);
+            for (const u64 from : stage.flattened_ud_src) {
+                if (from > 0x100000000) ReplayNoteRead(from & ~u64{4095}, 4096, false, stage.pgm_hash, frame);
+            }
+#endif
             // FIX-SGT-329: 0xc959ee53's visibility states (GT7's CPU reads them back), right after
             // its occlusion blocks, go to guest memory wherever GT7 put them (0x10201ac700+0x27100
             // listed; in course memory after the preparation tour's scene).

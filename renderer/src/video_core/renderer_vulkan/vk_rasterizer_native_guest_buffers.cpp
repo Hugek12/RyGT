@@ -356,6 +356,9 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBuffer(VAddr addr
     if (size == 0) {
         return std::nullopt;
     }
+#ifdef RYGT_REPLAY
+    ReplayNoteRead(address, size, write, g_bind_hash, frame); // DIAG-SGT-522
+#endif
     NoteGraphicsUse(address, size); // PERF-GT7-318
     if (write) {
         SnapshotLease::MarkUnsafe(address, size, 16);

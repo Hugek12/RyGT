@@ -124,7 +124,7 @@ struct WaitPacket {
 };
 
 /// The game uses the memory of a job's arguments again within a picture, so what lies there at the picture's end is not what the job
-/// was given. Whole pages, one after the other.
+/// was given. Whole pages, one after the other. Event::queue 1: the card has written them, too, so a change may be its own.
 struct MemoryWrite {
     std::uint64_t address, bytes;
 };

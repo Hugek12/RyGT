@@ -184,6 +184,7 @@ void LookAtHot(bool quiet) {
     struct Found {
         u64 page;
         std::unique_ptr<std::array<u8, 4096>> bytes;
+        bool cards = false; ///< the card has written it, too
     };
     std::array<std::vector<Found>, kThreads> found;
     const auto look = [quiet](std::span<Hot> pages, std::vector<Found>& to) {
@@ -213,12 +214,13 @@ void LookAtHot(bool quiet) {
         look(all.first(std::min(part, all.size())), found[0]);
     }
     for (auto& pages : found) {
+        for (Found& one : pages) one.cards = NativeRenderer::ReplayCardWrote(one.page);
         for (size_t first = 0; first < pages.size();) {
             size_t behind = first + 1;
-            while (behind < pages.size() && pages[behind].page == pages[behind - 1].page + 4096) ++behind;
+            while (behind < pages.size() && pages[behind].page == pages[behind - 1].page + 4096 && pages[behind].cards == pages[first].cards) ++behind;
             const File::MemoryWrite write{.address = pages[first].page, .bytes = (behind - first) * 4096};
             std::scoped_lock lock{g_mutex};
-            if (u8* to = Take(File::Kind::Memory, 0, sizeof(write) + write.bytes)) {
+            if (u8* to = Take(File::Kind::Memory, pages[first].cards, sizeof(write) + write.bytes)) {
                 std::memcpy(to, &write, sizeof(write));
                 to += sizeof(write);
                 for (; first < behind; ++first, to += 4096) std::memcpy(to, pages[first].bytes->data(), 4096);
@@ -230,7 +232,21 @@ void LookAtHot(bool quiet) {
     g_look_ns += u64(std::chrono::nanoseconds(Clock::now() - from).count());
 }
 
-/// Also the pages that differed at the end of this picture, from the next one on. (The card's come from the replay's own card.)
+void WriteFile(const std::filesystem::path& path, const std::string& text);
+
+/// Which pages were looked at in this picture: a change none of its submissions saw came after them.
+void WriteLooked(const std::filesystem::path& path) {
+    std::string text;
+    for (size_t first = 0; first < g_hot.size();) {
+        size_t behind = first + 1;
+        while (behind < g_hot.size() && g_hot[behind].page == g_hot[behind - 1].page + 4096) ++behind;
+        fmt::format_to(std::back_inserter(text), "{:x} {:x}\n", g_hot[first].page, (behind - first) * 4096);
+        first = behind;
+    }
+    WriteFile(path, text);
+}
+
+/// Also the pages that differed at the end of this picture, from the next one on.
 void LearnHot(const std::filesystem::path& changes) {
     std::set<u64> pages;
     for (const Hot& hot : g_hot) pages.insert(hot.page);
@@ -247,7 +263,6 @@ void LearnHot(const std::filesystem::path& changes) {
         index >> address >> size >> from >> of;
         if (kind == "d" && address >= kFrameMemory) add(address & ~u64{0xffff}, (address + size + 0xffff) & ~u64{0xffff});
     }
-    std::erase_if(pages, [](u64 page) { return NativeRenderer::ReplayCardWrote(page); });
     std::vector<Hot> now;
     now.reserve(pages.size());
     for (const u64 page : pages) now.push_back({.page = page, .hash = 0});
@@ -624,6 +639,7 @@ void SaveNext() {
     std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary}
         << "picture " << g_number << ": " << Examine()
         << fmt::format("{} pages looked at before each submission, {} noted, {:.1f} ms\n", g_hot.size(), g_look_pages, double(g_look_ns) / 1e6);
+    WriteLooked(g_folder / ("looked" + number + ".idx"));
     WriteJournal(g_folder / ("picture" + number + ".bin")); // last: a picture without it is not there
     LearnHot(g_folder / ("changes" + number + ".idx"));
 }
@@ -709,7 +725,19 @@ bool End() {
     return true;
 }
 
+std::array<std::atomic<u64>, 64> g_progress{};
+void Count(u32 queue) {
+    g_progress[queue & 63].fetch_add(1, std::memory_order_release);
+}
+
 } // namespace
+
+u64 Progress(u32 queue) noexcept {
+    return g_progress[queue & 63].load(std::memory_order_acquire);
+}
+void ResetProgress() noexcept {
+    for (auto& count : g_progress) count.store(0, std::memory_order_release);
+}
 
 bool Ask(u32 most) noexcept {
     try {
@@ -823,6 +851,7 @@ void Refuse(const char* why) noexcept {
 }
 
 void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
+    Count(queue);
     if (!g_on.load(std::memory_order_acquire)) return;
     // Its job has yet to run, so what is there now is what was there before.
     File::LabelWrite label{.address = address, .bytes = u32(size), .before_bytes = u32(size ? size : 8)};
@@ -837,6 +866,7 @@ void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
 }
 
 void CommandBuffer(u32 queue, const u32* words, u64 count, bool nested, bool constants) noexcept {
+    Count(queue);
     if (!g_on.load(std::memory_order_acquire)) return;
     const auto address = reinterpret_cast<VAddr>(words);
     const bool games = count != 0 && Core::RytyMemory::IsGuestReadable(address, count * 4);
@@ -852,6 +882,7 @@ void CommandBuffer(u32 queue, const u32* words, u64 count, bool nested, bool con
 }
 
 void Rewind(u32 queue, const u32* packet, u64 count, bool waited) noexcept {
+    Count(queue);
     if (!g_on.load(std::memory_order_acquire)) return;
     const auto address = reinterpret_cast<VAddr>(packet);
     Put(File::Kind::Rewind, queue,
@@ -860,6 +891,7 @@ void Rewind(u32 queue, const u32* packet, u64 count, bool waited) noexcept {
 }
 
 void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept {
+    Count(queue);
     if (!g_on.load(std::memory_order_acquire)) return;
     const bool memory = wait.mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory;
     File::WaitPacket packet{.address = memory ? reinterpret_cast<u64>(wait.Address<u32*>()) : wait.Reg(), .reference = wait.ref,

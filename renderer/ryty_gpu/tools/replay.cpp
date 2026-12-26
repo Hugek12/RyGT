@@ -187,6 +187,9 @@ struct Guest {
     int (*ask)(u32){};
     int (*queue_idle)(u32){};
     void (*recorded)(){};
+    void (*card_done)(){};
+    u64 (*progress)(u32){};
+    void (*reset_progress)(){};
     void (*disturb)(u64, u64, u32){};
     int(GUEST* labels)(s32, u64*){};
     int (*pictures)(RytyReplay::PictureSink, void*, int){};
@@ -218,6 +221,9 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayAsk", guest.ask);
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
     find(gpu, "RytyReplayRecorded", guest.recorded);
+    find(gpu, "RytyReplayCardDone", guest.card_done);
+    find(gpu, "RytyReplayProgress", guest.progress);
+    find(gpu, "RytyReplayResetProgress", guest.reset_progress);
     find(gpu, "RytyReplayDisturb", guest.disturb);
     find(gpu, "OcQybQejHEY", guest.labels);
     find(gpu, "RytyReplayPictures", guest.pictures);

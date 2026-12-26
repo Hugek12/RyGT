@@ -165,9 +165,10 @@ struct CardPages { ///< 4 KB each, 512 in a group
     }
 } g_card_pages;
 
-/// Only a game that can be recorded needs to know.
+/// Only a game that can be recorded needs to know, and a replay.
 bool NotesCard() {
     static const bool on = [] {
+        if (std::getenv("RYTY_REPLAY_WINDOW")) return true;
         const char* const env = std::getenv("SHADGT_OFFLINE_RECORDER");
         return env && *env && !(env[0] == '0' && !env[1]);
     }();
@@ -185,10 +186,12 @@ void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
     });
 }
 
-bool NativeRenderer::ReplayCardWrote(VAddr page) {
+bool NativeRenderer::ReplayCardWrote(VAddr page, bool or_may) {
     std::scoped_lock lock{g_card_pages.mutex};
     const auto it = g_card_pages.groups.find(page >> 21);
-    return it != g_card_pages.groups.end() && it->second.written.test(page >> 12 & 511);
+    if (it == g_card_pages.groups.end()) return false;
+    const u64 at = page >> 12 & 511;
+    return it->second.written.test(at) || (or_may && it->second.may.test(at));
 }
 
 void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) {
