@@ -9730,6 +9730,7 @@ struct Sites {
     std::array<u8, 7> reward_destroy_code; // lea rax, [vtable] at reward_destroy + 6
     u32 reward_stage;                   // mov rax, [rsi + 0x10]
     u32 reward_setter;
+    u32 crop_draw;                      // MCaptureBox's draw (CropPage)
 };
 constexpr Sites kSites[] = {
     {   // 1.71
@@ -9750,6 +9751,7 @@ constexpr Sites kSites[] = {
         .reward_destroy = 0xbb7260,
         .reward_destroy_code = {0x48, 0x8d, 0x05, 0xc3, 0x41, 0x57, 0x04},
         .reward_stage = 0xbb7719, .reward_setter = 0x10e1240,
+        .crop_draw = 0x193db00,
     },
     {   // 1.73
         .scene_size = 0x5d63230, .first_flip_size = 0x67ac37c, .projection_aspect = 0x41cf640,
@@ -9769,6 +9771,7 @@ constexpr Sites kSites[] = {
         .reward_destroy = 0xc29c00,
         .reward_destroy_code = {0x48, 0x8d, 0x05, 0x73, 0x7c, 0x90, 0x04},
         .reward_stage = 0xc2a0b9, .reward_setter = 0x11a03b0,
+        .crop_draw = 0x17dd5c0,
     },
 };
 const Sites* at = &kSites[0];
@@ -9924,8 +9927,7 @@ void Install(Native::NearCode& code, u8* base) {
 // map. While the frame is drawn the menus take their 16:9 layout, as Rewards does, where the screen
 // holds the whole page. SHADGT_GT7_CROP_PAGE_16_9=0: off.
 namespace CropPage {
-constexpr u32 kDraw = 0x17dd5c0; // MCaptureBox's draw, 1.73
-constexpr u64 kHoldMs = 1000;    // the copy is written after the frame's last draw
+constexpr u64 kHoldMs = 1000; // the copy is written after the frame's last draw
 using Draw = void(PS4_SYSV_ABI*)(void*, void*);
 Draw draw_original;
 std::atomic<u64> last_draw{};
@@ -9942,19 +9944,20 @@ bool Open() {
 
 void Install(Native::NearCode& code, u8* base) {
     const char* opt = std::getenv("SHADGT_GT7_CROP_PAGE_16_9");
-    if ((opt && opt[0] == '0') || at != &kSites[1]) {
+    if (opt && opt[0] == '0') {
         return;
     }
+    const u32 draw = at->crop_draw;
     constexpr u8 entry[]{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
     // sub rsp, 0xd8 after two more pushes: the draw, not another function that starts the same.
     constexpr u8 frame[]{0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00};
-    if (!ReadableRange(base + kDraw, sizeof(entry) + sizeof(frame)) ||
-        std::memcmp(base + kDraw + sizeof(entry), frame, sizeof(frame)) != 0) {
+    if (!ReadableRange(base + draw, sizeof(entry) + sizeof(frame)) ||
+        std::memcmp(base + draw + sizeof(entry), frame, sizeof(frame)) != 0) {
         std::fputs("[native] GT7 crop page: original bytes differ, not applied\n", stderr);
         return;
     }
     draw_original = reinterpret_cast<Draw>(
-        Native::HookEntry(code, base, kDraw - Native::kEbootToExe, entry,
+        Native::HookEntry(code, base, draw - Native::kEbootToExe, entry,
                           reinterpret_cast<void*>(&DrawFrame), "GT7 crop page"));
 }
 } // namespace CropPage
