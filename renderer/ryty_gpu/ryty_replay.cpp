@@ -16,6 +16,7 @@
 #include "common/logging/log.h"
 #include "core/guest_hash.h"
 #include "ryty_gpu/gt7_late_frames.h"
+#include "ryty_gpu/ryty_replay_format.h"
 #include "ryty_gpu/ryty_replay_record.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -145,6 +146,21 @@ __declspec(dllexport) int RytyReplaySetRegisters(const u8* data, u64 size) {
 /// The word of a mapped compute queue's ring the next sceGnmDingDong begins at.
 __declspec(dllexport) void RytyReplaySetQueue(u32 queue, u32 next) {
     Libraries::GnmDriver::ReplaySetQueue(queue, next);
+}
+
+/// Each picture the card holds. After RytyReplayDrain. Not 0: not all could be read.
+__declspec(dllexport) int RytyReplayPictures(RytyReplay::PictureSink sink, void* context) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (!rasterizer || !rasterizer->Native()) return 1;
+    int result = 1;
+    liverpool->SendCommand<true>([&] { result = rasterizer->Native()->ReplayPictures(sink, context); });
+    return result;
+}
+
+/// How many passes were recorded as shared ones so far.
+__declspec(dllexport) u64 RytyReplaySections() {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    return rasterizer && rasterizer->Native() ? rasterizer->Native()->ReplaySections() : 0;
 }
 
 __declspec(dllexport) int RytyReplayQueueIdle(u32 queue) {

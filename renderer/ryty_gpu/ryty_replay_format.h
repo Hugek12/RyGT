@@ -124,6 +124,18 @@ constexpr std::uint64_t Padded(std::uint64_t bytes) {
     return (bytes + 7) & ~std::uint64_t{7};
 }
 
+/// One level of a picture the card holds (RytyReplayPictures). Tightly packed, as Vulkan copies it into a buffer.
+struct Picture {
+    std::uint64_t address, bytes, hash;
+    std::uint32_t format; ///< VkFormat
+    std::uint32_t width, height;
+    std::uint32_t aspect, mip, layer, layers, samples;
+    std::uint32_t target; ///< drawn or computed into; else a texture that got a drawn picture's content
+    std::uint32_t reserved;
+};
+/// `bytes` null: it is not read (several samples, or too large).
+using PictureSink = void (*)(void* context, const Picture* picture, const std::uint8_t* bytes);
+
 /// As the command processor compares it.
 constexpr bool Answers(const WaitPacket& wait, std::uint32_t value) {
     const std::uint32_t masked = value & wait.mask;

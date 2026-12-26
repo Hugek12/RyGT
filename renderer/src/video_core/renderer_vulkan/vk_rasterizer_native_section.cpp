@@ -307,6 +307,9 @@ bool NativeRenderer::OpenSection(const SectionReplay& replay) {
         replay.replayed(replay.section); // not looked at again here
     });
     ++sections_opened;
+#ifdef RYGT_REPLAY
+    ++sections_ever;
+#endif
     return true;
 }
 

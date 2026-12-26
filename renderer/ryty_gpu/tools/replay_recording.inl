@@ -445,11 +445,51 @@ int Play(const Options& options) {
             held[{event.queue, commands.address}].push_back({commands.address, event.queue, commands.words, body + sizeof(commands)});
         }
     }
+    // The same pages hold labels first: the game waits until the card has written those before it puts commands there. A label that
+    // came later would lie in the middle of them.
+    struct Label {
+        u64 number, address;
+        u32 bytes;
+        const std::uint8_t* value;
+        bool tells; ///< its value differs from the one before, so that it can be seen to have come
+    };
+    std::vector<Label> labels;
+    for (const auto& [event, body] : recorded.events) {
+        if (Kind(event.kind) != Kind::Label) continue;
+        const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
+        const auto* const value = body + sizeof(label);
+        if (label.bytes != 0 && label.address >= kArena) {
+            labels.push_back({event.number, label.address, label.bytes, value, label.before_bytes < label.bytes || std::memcmp(value, value + label.bytes, label.bytes) != 0});
+        }
+    }
+    u64 not_seen = 0;
+    std::set<u64> came; ///< in this loop: what is written over them later is not a sign that they are missing
+    const auto labels_came = [&](u64 before, u64 begin, u64 end) {
+        std::map<u64, const Label*> last; ///< of several at one place the last one stays
+        for (const Label& label : labels) {
+            if (label.number < before && label.address < end && begin < label.address + label.bytes) last[label.address] = &label;
+        }
+        for (const auto& [address, label] : last) {
+            if (!came.insert(label->number).second) continue;
+            if (!label->tells) {
+                ++not_seen;
+                continue;
+            }
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+            while (std::memcmp(reinterpret_cast<const void*>(address), label->value, label->bytes) != 0) {
+                if (std::chrono::steady_clock::now() > limit) {
+                    std::printf("a label at %#llx does not come before its memory is written over\n", address);
+                    End(Hangs);
+                }
+                YieldProcessor();
+            }
+        }
+    };
     std::map<std::pair<u32, u64>, size_t> used;
     std::vector<Held> read; ///< in this loop
     u64 waited_for = 0;
     // In the order they are decoded: a buffer, then what it calls, which has its own.
-    const auto give_words = [&](auto&& self, u32 queue, const u32* words, u32 count) -> void {
+    const auto give_words = [&](auto&& self, u64 number_now, u32 queue, const u32* words, u32 count) -> void {
         for (u32 at = 0; at < count;) {
             const u32 header = words[at], kind = header >> 30;
             const u32 size = kind == 3 ? ((header >> 16 & 0x3fff) + 2) : kind == 0 ? ((header >> 16 & 0x3fff) + 2) : 1;
@@ -470,10 +510,11 @@ int Play(const Options& options) {
                                 ++waited_for;
                             }
                         }
+                        labels_came(number_now, address & ~u64{4095}, (address + u64{now.words} * 4 + 4095) & ~u64{4095});
                         std::memcpy(to, now.data, u64{now.words} * 4);
                     }
                     read.push_back(now);
-                    self(self, queue, reinterpret_cast<const u32*>(now.data), now.words);
+                    self(self, number_now, queue, reinterpret_cast<const u32*>(now.data), now.words);
                 }
             }
             at += size;
@@ -490,7 +531,7 @@ int Play(const Options& options) {
             Word(state.read_pointer) = state.read_value;
             guest.set_queue(number, state.next);
         }
-        used.clear(), read.clear();
+        used.clear(), read.clear(), came.clear();
         const auto from = std::chrono::steady_clock::now();
         for (const auto& [event, body] : recorded.events) {
             switch (Kind(event.kind)) {
@@ -515,7 +556,7 @@ int Play(const Options& options) {
                 for (u32 i = 0; i < head.words; ++i) {
                     reinterpret_cast<u32*>(queue->state.ring)[(head.from + i) % queue->state.ring_words] = words[i];
                 }
-                give_words(give_words, event.queue, words, head.words);
+                give_words(give_words, event.number, event.queue, words, head.words);
                 guest.ding_dong(event.queue, head.to);
                 break;
             }
@@ -537,6 +578,32 @@ int Play(const Options& options) {
                 const u64 size = std::min(kBlock, end - part);
                 result << loop << ' ' << std::hex << part << ' ' << guest.hash(part, size) << std::dec << '\n';
             }
+        }
+        // Pictures of one place, shape and level are told apart by the order they were written in.
+        struct Reading {
+            std::ofstream& result;
+            std::map<std::string, u32> met;
+            std::filesystem::path look;
+            u32 loop, left_out;
+        } reading{.result = result, .met = {}, .look = loop + 1 == options.loops ? options.look : std::filesystem::path{}, .loop = loop, .left_out = 0};
+        if (!reading.look.empty()) std::filesystem::create_directories(reading.look);
+        const int unread = guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
+            auto& reading = *static_cast<Reading*>(context);
+            const auto& p = *picture;
+            std::array<char, 160> name;
+            std::snprintf(name.data(), name.size(), "card-%llx-f%u-%ux%u-m%u-a%u-l%u+%u-s%u-%s", p.address, p.format, p.width, p.height, p.mip, p.aspect, p.layer,
+                          p.layers, p.samples, p.target ? "target" : "texture");
+            const std::string key = std::string{name.data()} + "-" + std::to_string(reading.met[name.data()]++);
+            reading.left_out += bytes == nullptr;
+            reading.result << reading.loop << ' ' << key << ' ' << std::hex << (bytes ? p.hash : 0) << std::dec << '\n';
+            if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {
+                std::ofstream{reading.look / (key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
+            }
+        }, &reading);
+        if (unread != 0) Fail("the card's pictures cannot be read");
+        if (loop + 1 == options.loops && not_seen) std::printf("%llu labels could not be waited for: they repeat their value\n", not_seen);
+        if (loop + 1 == options.loops) {
+            std::printf("%zu kinds of pictures, %u levels not read; %llu passes were shared in all\n", reading.met.size(), reading.left_out, guest.sections());
         }
     }
     result.close();

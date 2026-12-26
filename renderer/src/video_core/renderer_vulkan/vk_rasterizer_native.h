@@ -82,6 +82,12 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h" // SO-010
 #include "common/object_views.h"
 
+#ifdef RYGT_REPLAY
+namespace RytyReplay {
+struct Picture;
+}
+#endif
+
 namespace Vulkan {
 class BindlessHeap; // FEAT-SGT-085
 }
@@ -2313,6 +2319,8 @@ private:
 #ifdef RYGT_REPLAY
 public:
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
+    int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context); ///< ryty_replay_card.cpp
+    u64 ReplaySections() const noexcept { return sections_ever; } ///< passes several recorders took part in, or could
     static bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
 private:
 #endif
@@ -3955,6 +3963,9 @@ private:
     std::unique_ptr<SectionBook> section_book; ///< null with one recorder
     std::array<u64, SectionRefusals> sections_refused{};
     u64 sections_opened = 0, sections_with_prologue = 0;
+#ifdef RYGT_REPLAY
+    u64 sections_ever = 0;
+#endif
 
     /// PERF-SGT-516: what a draw writes for itself. Everything from own_from to own_to is each recorder's own: a helper of
     /// the main recorder calls the same functions on its view of this object (Common::ObjectViews), which has other memory

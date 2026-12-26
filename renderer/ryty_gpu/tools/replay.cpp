@@ -77,6 +77,7 @@ struct Options {
     u32 skip = 2;         ///< loops of a recording that are not compared: the first ones find other states than the later
     u32 limit_ms = 60000; ///< for a loop of a recording: the first builds its pipelines
     std::filesystem::path recording;
+    std::filesystem::path look; ///< a folder: the last loop's pictures are written there
     std::wstring without; ///< compute programs left out in every run, in hex
     std::filesystem::path result; ///< of a child
 };
@@ -162,6 +163,8 @@ struct Guest {
     int (*ask)(){};
     int (*queue_idle)(u32){};
     int(GUEST* labels)(s32, u64*){};
+    int (*pictures)(RytyReplay::PictureSink, void*){};
+    u64 (*sections)(){};
     int(GUEST* allocate)(s64, s64, size_t, size_t, int, s64*){};
     int(GUEST* map)(void**, size_t, int, int, s64, size_t){};
     s32(GUEST* register_buffers)(s32, s32, void* const*, s32, const BufferAttribute*){};
@@ -189,6 +192,8 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayAsk", guest.ask);
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
     find(gpu, "OcQybQejHEY", guest.labels);
+    find(gpu, "RytyReplayPictures", guest.pictures);
+    find(gpu, "RytyReplaySections", guest.sections);
     find(kernel, "rTXw65xmLIA", guest.allocate);
     find(kernel, "L-Q3LEjIbgA", guest.map);
     find(gpu, "w3BY+tAEiQY", guest.register_buffers);
@@ -332,6 +337,7 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (options.ask) line += L" --ask";
     if (options.mb && !play) line += L" --mb " + std::to_wstring(options.mb);
     if (play) line += L" --recording \"" + options.recording.wstring() + L"\" --skip " + std::to_wstring(options.skip) + L" --limit " + std::to_wstring(options.limit_ms / 1000);
+    if (play && !options.look.empty()) line += L" --look \"" + (options.look / result.stem()).wstring() + L"\"";
     STARTUPINFOW start{.cb = sizeof(start)};
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, options.root.c_str(), &start, &process)) Fail("cannot start a run");
@@ -391,24 +397,38 @@ int Study(const Options& options) {
             lines.emplace_back(line.substr(0, cut), line.substr(cut + 1));
         }
     }
-    if (found[0].empty() || found[0].size() != found[1].size() || found[0].size() != found[2].size()) {
-        std::printf("the runs do not hold the same pieces: nothing is said\n");
-        return Failed;
+    const auto place = [](const std::string& key) { return key.substr(key.find(' ') + 1); };
+    /// The places at which two runs differ in any loop, or that only one of them has.
+    const auto differ = [&](const auto& a, const auto& b) {
+        const std::map<std::string, std::string> first(a.begin(), a.end()), second(b.begin(), b.end());
+        std::set<std::string> places;
+        for (const auto& [key, hash] : first) {
+            const auto it = second.find(key);
+            if (it == second.end() || it->second != hash) places.insert(place(key));
+        }
+        for (const auto& [key, hash] : second) {
+            if (!first.contains(key)) places.insert(place(key));
+        }
+        return places;
+    };
+    const std::set<std::string> noise = differ(found[0], found[1]);
+    std::set<std::string> all, beyond;
+    for (const auto& [key, hash] : found[0]) all.insert(place(key));
+    for (const auto& at : differ(found[0], found[2])) {
+        if (!noise.contains(at)) beyond.insert(at);
     }
-    const auto address = [](const std::string& key) { return key.substr(key.find(' ') + 1); };
-    std::set<std::string> noise, beyond;
-    for (size_t i = 0; i < found[0].size(); ++i) {
-        if (found[0][i].second != found[1][i].second) noise.insert(address(found[0][i].first));
-    }
-    for (size_t i = 0; i < found[0].size(); ++i) {
-        const std::string at = address(found[0][i].first);
-        if (found[0][i].second != found[2][i].second && !noise.contains(at)) beyond.insert(at);
-    }
-    std::printf("%zu pieces of 64 KB in each of %zu; one recorder against itself: %zu places differ; three against one: %zu more\n",
-                found[0].size() / std::max<size_t>(options.loops - options.skip, 1), size_t(options.loops - options.skip), noise.size(), beyond.size());
-    u32 told = 0;
-    for (const auto& at : beyond) {
-        if (told++ < 20) std::printf("  0x%s\n", at.c_str());
+    const auto pictures = [](const std::set<std::string>& places) { return size_t(std::ranges::count_if(places, [](const auto& at) { return at.starts_with("card"); })); };
+    if (pictures(all) == 0 && !options.recording.empty()) std::printf("no pictures of the card were read: this says little\n");
+    std::printf("compared in each of %u loops: %zu pieces of memory, %zu pictures\n", options.loops - options.skip, all.size() - pictures(all), pictures(all));
+    std::printf("one recorder against itself: %zu pieces and %zu pictures differ\n", noise.size() - pictures(noise), pictures(noise));
+    std::printf("three against one, beyond that: %zu pieces and %zu pictures\n", beyond.size() - pictures(beyond), pictures(beyond));
+    for (const auto& [name, places] : {std::pair{"noise", &noise}, std::pair{"DIFFERENT", &std::as_const(beyond)}}) {
+        std::ofstream list{options.root / (std::string{name} + ".txt")};
+        u32 told = 0;
+        for (const auto& at : *places) {
+            list << at << '\n';
+            if (places == &beyond && told++ < 30) std::printf("  %s\n", at.c_str());
+        }
     }
     return beyond.empty() ? Equal : Different;
 }
@@ -497,6 +517,8 @@ int wmain(int count, wchar_t** arguments) {
             options.ask = true;
         } else if (name == L"--recording" && more) {
             options.recording = std::filesystem::absolute(arguments[++i]);
+        } else if (name == L"--look" && more) {
+            options.look = std::filesystem::absolute(arguments[++i]);
         } else if (name == L"--limit" && more) {
             options.limit_ms = u32(_wtoi(arguments[++i])) * 1000;
         } else if (name == L"--without" && more) {
