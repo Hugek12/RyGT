@@ -282,6 +282,17 @@ struct Mapped {
     u64 begin, end;
 };
 
+/// In one or in several that touch.
+bool IsMapped(const std::vector<Mapped>& mapped, u64 at, u64 size) {
+    auto it = std::ranges::upper_bound(mapped, at, {}, &Mapped::begin);
+    if (it == mapped.begin()) return false;
+    for (u64 end = std::prev(it)->end; at + size > end; ++it) {
+        if (it == mapped.end() || it->begin != end) return false;
+        end = it->end;
+    }
+    return true;
+}
+
 /// The recorded memory at its own addresses. Two addresses of the same direct memory become two memories here.
 std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const std::set<u64>& game_pages) {
     const auto& folder = options.recording;
@@ -326,23 +337,36 @@ std::vector<Mapped> LoadMemory(const Guest& guest, const Options& options, const
     if (wanted.empty()) Fail("no memory.idx in " + folder.string());
     std::vector<Mapped> mapped;
     u64 missing = 0, total = 0;
-    for (const auto& [begin, end] : wanted) {
+    // A range that cannot be had whole is tried in halves: two mappings of the game's that touch may lie in different windows of the
+    // address space, and a page the runtime keeps to itself must not cost all of its neighbours.
+    const auto map = [&](auto&& self, u64 begin, u64 end) -> void {
         const u64 size = end - begin;
         s64 place = -1;
         void* at = reinterpret_cast<void*>(begin);
-        if (guest.allocate(0, s64{13824} << 20, size, 0, 3, &place) != 0 || guest.map(&at, size, 0x33, 0x10, place, 0) != 0 || u64(at) != begin) {
-            missing += size;
-            if (size >= 1 << 20) std::printf("not mapped: %#llx+%#llx\n", begin, size);
-            continue;
+        const int allocated = guest.allocate(0, s64{13824} << 20, size, 0, 3, &place);
+        const int there = allocated == 0 ? guest.map(&at, size, 0x33, 0x10, place, 0) : allocated;
+        if (there == 0 && u64(at) == begin) {
+            mapped.push_back({begin, end});
+            total += size;
+            return;
         }
-        mapped.push_back({begin, end});
-        total += size;
-    }
+        if (size <= kPage) {
+            missing += size;
+            std::printf("not mapped: %#llx+%#llx (%#x)\n", begin, size, u32(there));
+            return;
+        }
+        // At a round address, if there is one between.
+        u64 middle = 0;
+        for (u64 round = u64{1} << 36; middle <= begin || middle >= end; round >>= 1) middle = (end - 1) & ~(round - 1);
+        self(self, begin, middle);
+        self(self, middle, end);
+    };
+    for (const auto& [begin, end] : wanted) map(map, begin, end);
+    std::ranges::sort(mapped, {}, &Mapped::begin);
     if (!VirtualAlloc(reinterpret_cast<void*>(kImage), kImageSize, MEM_COMMIT, PAGE_READWRITE)) Fail("no memory for the game's program");
     const auto there = [&](u64 at, u64 size) {
         if (at >= kImage && at + size <= kImage + kImageSize) return true;
-        const auto it = std::ranges::upper_bound(mapped, at, {}, &Mapped::begin);
-        return it != mapped.begin() && at + size <= std::prev(it)->end;
+        return IsMapped(mapped, at, size);
     };
     std::atomic<u64> left_out = 0;
     {
@@ -557,9 +581,8 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
         if (!file.is_open()) file.open(folder / ("memory-" + std::to_string(of) + ".bin"), std::ios::binary);
         bytes.resize(size);
         if (!file.seekg(std::streamoff(from)) || !file.read(bytes.data(), std::streamsize(size))) Fail("the memory's files end early");
-        const auto it = std::ranges::upper_bound(mapped, to, {}, &Mapped::begin);
         const bool image = to >= kImage && to + size <= kImage + kImageSize;
-        if (!image && (it == mapped.begin() || to + size > std::prev(it)->end)) {
+        if (!image && !IsMapped(mapped, to, size)) {
             no_place += size;
             continue;
         }

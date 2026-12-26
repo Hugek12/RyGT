@@ -93,6 +93,7 @@ struct Options {
     std::wstring lose, delay; ///< only for the run with several recorders: see ryty_replay_record.h
     u64 dump = 0; ///< 64 KB of the game's memory from here on are kept after each loop, for each run
     std::wstring without; ///< compute programs left out in every run, in hex
+    u32 turns = 65536;    ///< --turns: a shader's loops end after so many; 0: as the game has them (some hang the card on a recording's data)
     std::wstring recorders = L"1"; ///< long
     std::wstring disturb;          ///< <hex address>,<hex size>,<kind>,<first loop>,<last loop>: once in each of them, at another moment
     u32 gap = 0, gap_after = 0;    ///< so many pictures with nothing in them after that loop, as in a menu
@@ -348,6 +349,7 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     for (const auto* const list : {&common, &extra}) {
         for (const auto& [name, value] : *list) SetEnvironmentVariableW(name.c_str(), value.c_str());
     }
+    SetEnvironmentVariableW(L"RYTY_REPLAY_LOOPS", play && options.turns ? std::to_wstring(options.turns).c_str() : nullptr);
     SetEnvironmentVariableW(L"RYTY_REPLAY_WINDOW", options.window ? L"1" : L"0");
     SetEnvironmentVariableW(L"RYTY_REPLAY_LEAVE_OUT", options.without.empty() ? nullptr : options.without.c_str());
     std::array<wchar_t, 32768> self{};
@@ -594,6 +596,8 @@ int wmain(int count, wchar_t** arguments) {
             options.memory_too = true;
         } else if (name == L"--series" && more) {
             options.series = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--turns" && more) {
+            options.turns = u32(_wtoi(arguments[++i]));
         } else if (name == L"--recorders" && more) {
             options.recorders = arguments[++i];
         } else if (name == L"--base" && more) {

@@ -79,7 +79,7 @@ using std::chrono::milliseconds;
 constexpr u64 kRoom = 16 << 20; ///< taken when the key is pressed: the hooks never allocate
 constexpr u32 kTries = 25;      ///< pictures; one that does not come to rest holds the game for 0.2 s
 constexpr auto kPatience = std::chrono::seconds{20};
-constexpr u32 kKept = 2; ///< recordings (some 5 GB each)
+constexpr u32 kKept = 5; ///< recordings (some 5 GB each, a series more)
 
 enum class State : u32 { Off, Asked, Running };
 std::atomic<State> g_state{State::Off};
