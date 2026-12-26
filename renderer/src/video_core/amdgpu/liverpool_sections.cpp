@@ -41,6 +41,7 @@
 #include "common/vr_switch.h"
 #include "core/libraries/videoout/driver.h"
 #include "ryty_gpu/ryty_hdr_ui.h"
+#include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "video_core/amdgpu/draw_pipe.h"
 #include "video_core/amdgpu/draw_section.h"
@@ -627,7 +628,11 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
     if (in_section) {
         auto& native = *view.Native();
         native.SectionDraw();
+#ifdef RYGT_REPLAY
+        if (!Vulkan::ReplayTest::LosesDraw()) job.draw(); // DIAG-SGT-522
+#else
         job.draw();
+#endif
         native.SectionDrawn();
     } else {
         view.SetDrawEpoch(job.epoch);
@@ -668,8 +673,10 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
     auto& native = *view.Native();
     const u64 since = s.log ? __rdtsc() : 0;
     const u32 count = chunk.count;
+    RYTY_DELAY(1); // DIAG-SGT-522
     native.BeginChunk(chunk.number);
     ForEachDraw(chunk, [&](SectionDraw& job) { RunSectionDraw(job, state, view, true); });
+    RYTY_DELAY(2);
     const auto range = native.EndChunk(); // published, and as it began
     if (s.log) {
         Add(s.counts[who].draws, count);

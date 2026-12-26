@@ -572,6 +572,10 @@ int Play(const Options& options) {
         }
         std::printf("loop %u done\n", loop), std::fflush(stdout);
         times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+        if (options.dump) {
+            std::ofstream{options.result.parent_path() / ("dump-" + options.result.stem().string() + "-" + std::to_string(loop) + ".bin"), std::ios::binary}
+                .write(reinterpret_cast<const char*>(options.dump), std::streamsize(kBlock));
+        }
         if (loop < options.skip) continue;
         for (const auto& [begin, end] : mapped) {
             for (u64 part = begin; part < end; part += kBlock) {

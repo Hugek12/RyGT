@@ -41,7 +41,16 @@ inline bool (*save_memory)(const std::filesystem::path& folder) = nullptr;
 
 } // namespace Vulkan::ReplayRecord
 
+namespace Vulkan::ReplayTest {
+/// ryty-replay study --lose n: every n-th draw a helper records is left out, a fault its comparison has to find.
+[[gnu::noinline]] bool LosesDraw() noexcept;
+/// ryty-replay study --delay seed: some of the calls wait up to 0.2 ms, others each time and with each seed.
+[[gnu::noinline]] void Delay(u32 place) noexcept;
+} // namespace Vulkan::ReplayTest
+
 #define RYTY_JOURNAL(...) ::Vulkan::ReplayRecord::__VA_ARGS__
+#define RYTY_DELAY(place) ::Vulkan::ReplayTest::Delay(place)
 #else
+#define RYTY_DELAY(place) ((void)0)
 #define RYTY_JOURNAL(...) ((void)0)
 #endif

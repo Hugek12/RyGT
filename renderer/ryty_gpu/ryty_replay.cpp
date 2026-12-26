@@ -5,6 +5,7 @@
 // game, so that one recorder and several can be compared. Built only with the CMake option RYGT_REPLAY; no package has it.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include <xmmintrin.h>
 
 #include "common/logging/log.h"
 #include "core/guest_hash.h"
@@ -54,6 +57,33 @@ void NativeRenderer::ReplayDrain() {
         lanes->Wait(lanes->CurrentTick() - 1);
     }
 }
+
+namespace ReplayTest {
+
+bool LosesDraw() noexcept {
+    static const u32 every = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_LOSE");
+        return env ? u32(std::strtoul(env, nullptr, 10)) : 0;
+    }();
+    static std::atomic<u32> count{};
+    return every != 0 && t_recorder_slot != 0 && (count.fetch_add(1, std::memory_order_relaxed) + 1) % every == 0;
+}
+
+void Delay(u32 place) noexcept {
+    static const u64 seed = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_DELAY");
+        return env ? std::strtoull(env, nullptr, 10) : 0;
+    }();
+    if (seed == 0) return;
+    static std::atomic<u64> count{};
+    u64 mix = (seed * 0x9e3779b97f4a7c15 + place) ^ count.fetch_add(1, std::memory_order_relaxed) * 0xbf58476d1ce4e5b9;
+    mix ^= mix >> 31, mix *= 0x94d049bb133111eb, mix ^= mix >> 29;
+    if (mix % 4 != 0) return;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds{(mix >> 8) % 200};
+    while (std::chrono::steady_clock::now() < end) _mm_pause();
+}
+
+} // namespace ReplayTest
 
 /// Programs that would run for ever on what a recording does not hold (what the card made in the pictures before).
 bool NativeRenderer::ReplayLeavesOut(u64 program) {

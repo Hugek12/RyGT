@@ -6,7 +6,9 @@
 //
 //   ryty-replay selftest <folder> [--loops n] [--plant loop] [--hold-b] [--window]
 //   ryty-replay record <folder> [--once]              waits beside the game and saves its memory when Ctrl+F9 records a picture
-//   ryty-replay study <folder> --recording <picture>  plays a recorded picture: one recorder twice, then three
+//   ryty-replay study <folder> --recording <picture>  plays a recorded picture: one recorder four times (--base), then three
+//       --lose n       with three recorders every n-th draw of a helper is left out: the comparison must find it
+//       --delay seed   with three recorders their threads wait now and then, differently with each seed
 //   ryty-replay recordtest <folder> [--die] [--mb n]  the same with the self-test's picture, recorded from a run of its own
 //
 // The self-test's picture is made here, word by word: the graphics queue and a compute queue wait for each other, a label tells
@@ -78,6 +80,9 @@ struct Options {
     u32 limit_ms = 60000; ///< for a loop of a recording: the first builds its pipelines
     std::filesystem::path recording;
     std::filesystem::path look; ///< a folder: the last loop's pictures are written there
+    u32 base = 4; ///< runs of one recorder: what differs among them is noise
+    std::wstring lose, delay; ///< only for the run with several recorders: see ryty_replay_record.h
+    u64 dump = 0; ///< 64 KB of the game's memory from here on are kept after each loop, for each run
     std::wstring without; ///< compute programs left out in every run, in hex
     std::filesystem::path result; ///< of a child
 };
@@ -337,6 +342,7 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (options.ask) line += L" --ask";
     if (options.mb && !play) line += L" --mb " + std::to_wstring(options.mb);
     if (play) line += L" --recording \"" + options.recording.wstring() + L"\" --skip " + std::to_wstring(options.skip) + L" --limit " + std::to_wstring(options.limit_ms / 1000);
+    if (play && options.dump) line += L" --dump " + [&] { std::array<wchar_t, 24> hex{}; std::swprintf(hex.data(), hex.size(), L"%llx", options.dump); return std::wstring{hex.data()}; }();
     if (play && !options.look.empty()) line += L" --look \"" + (options.look / result.stem()).wstring() + L"\"";
     STARTUPINFOW start{.cb = sizeof(start)};
     PROCESS_INFORMATION process{};
@@ -378,14 +384,19 @@ int Compare(const std::filesystem::path& a, const std::filesystem::path& b) {
 
 /// What differs between two runs of one recorder says nothing; what is different beyond that with three does.
 int Study(const Options& options) {
-    const std::array<std::pair<const wchar_t*, std::filesystem::path>, 3> runs{{
-        {L"1", options.root / "study-1a.txt"}, {L"1", options.root / "study-1b.txt"}, {L"3", options.root / "study-3.txt"}}};
+    // Some pieces differ between two of four runs of one recorder only: with two runs alone they would count against three.
+    std::vector<std::pair<const wchar_t*, std::filesystem::path>> runs;
+    for (u32 i = 0; i < options.base; ++i) runs.emplace_back(L"1", options.root / ("study-1" + std::string(1, char('a' + i)) + ".txt"));
+    runs.emplace_back(L"3", options.root / "study-3.txt");
     std::vector<std::vector<std::pair<std::string, std::string>>> found; ///< loop and address, hash
     for (const auto& [recorders, file] : runs) {
         std::printf("--- %ls recorder(s)\n", recorders);
         std::fflush(stdout);
         std::error_code gone;
         std::filesystem::remove(file, gone);
+        const bool several = recorders[0] != L'1';
+        SetEnvironmentVariableW(L"RYTY_REPLAY_LOSE", several && !options.lose.empty() ? options.lose.c_str() : nullptr);
+        SetEnvironmentVariableW(L"RYTY_REPLAY_DELAY", several && !options.delay.empty() ? options.delay.c_str() : nullptr);
         if (const int code = Run(options, {{L"SHADGT_RECORDERS", recorders}}, false, file); code != 0) {
             std::printf("this run ended with %d\n", code);
             return code == Hangs ? Hangs : Failed;
@@ -411,18 +422,20 @@ int Study(const Options& options) {
         }
         return places;
     };
-    const std::set<std::string> noise = differ(found[0], found[1]);
+    std::set<std::string> noise;
+    for (u32 i = 1; i < options.base; ++i) noise.merge(differ(found[0], found[i]));
+    const auto& several = found.back();
     std::set<std::string> all, beyond;
     for (const auto& [key, hash] : found[0]) all.insert(place(key));
-    for (const auto& at : differ(found[0], found[2])) {
+    for (const auto& at : differ(found[0], several)) {
         if (!noise.contains(at)) beyond.insert(at);
     }
     const auto pictures = [](const std::set<std::string>& places) { return size_t(std::ranges::count_if(places, [](const auto& at) { return at.starts_with("card"); })); };
     if (pictures(all) == 0 && !options.recording.empty()) std::printf("no pictures of the card were read: this says little\n");
     std::printf("compared in each of %u loops: %zu pieces of memory, %zu pictures\n", options.loops - options.skip, all.size() - pictures(all), pictures(all));
-    std::printf("one recorder against itself: %zu pieces and %zu pictures differ\n", noise.size() - pictures(noise), pictures(noise));
+    std::printf("one recorder against itself, %u runs: %zu pieces and %zu pictures differ\n", options.base, noise.size() - pictures(noise), pictures(noise));
     std::printf("three against one, beyond that: %zu pieces and %zu pictures\n", beyond.size() - pictures(beyond), pictures(beyond));
-    for (const auto& [name, places] : {std::pair{"noise", &noise}, std::pair{"DIFFERENT", &std::as_const(beyond)}}) {
+    for (const auto& [name, places] : {std::pair{"noise", &std::as_const(noise)}, std::pair{"DIFFERENT", &std::as_const(beyond)}}) {
         std::ofstream list{options.root / (std::string{name} + ".txt")};
         u32 told = 0;
         for (const auto& at : *places) {
@@ -517,6 +530,14 @@ int wmain(int count, wchar_t** arguments) {
             options.ask = true;
         } else if (name == L"--recording" && more) {
             options.recording = std::filesystem::absolute(arguments[++i]);
+        } else if (name == L"--lose" && more) {
+            options.lose = arguments[++i];
+        } else if (name == L"--delay" && more) {
+            options.delay = arguments[++i];
+        } else if (name == L"--base" && more) {
+            options.base = std::clamp(u32(_wtoi(arguments[++i])), 2u, 20u);
+        } else if (name == L"--dump" && more) {
+            options.dump = std::wcstoull(arguments[++i], nullptr, 16);
         } else if (name == L"--look" && more) {
             options.look = std::filesystem::absolute(arguments[++i]);
         } else if (name == L"--limit" && more) {
