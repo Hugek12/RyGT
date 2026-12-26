@@ -637,6 +637,9 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBufferLookup(VAdd
                                                                             bool write,
                                                                             bool mirror,
                                                                             bool copy_small) {
+#ifdef RYGT_REPLAY
+    if (ReplayForeign(address, size, write, g_bind_hash)) return std::nullopt; // DIAG-SGT-522
+#endif
     if (write) {
         SnapshotLease::MarkUnsafe(address, size, 16); // GuestBuffer has noted the write (PERF-GT7-721)
     }

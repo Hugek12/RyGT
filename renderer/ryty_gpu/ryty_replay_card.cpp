@@ -185,6 +185,12 @@ void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
     });
 }
 
+bool NativeRenderer::ReplayCardWrote(VAddr page) {
+    std::scoped_lock lock{g_card_pages.mutex};
+    const auto it = g_card_pages.groups.find(page >> 21);
+    return it != g_card_pages.groups.end() && it->second.written.test(page >> 12 & 511);
+}
+
 void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) {
     if (!NotesCard()) return;
     std::scoped_lock lock{g_card_pages.mutex};

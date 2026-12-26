@@ -98,6 +98,8 @@ struct Options {
     std::wstring disturb;          ///< <hex address>,<hex size>,<kind>,<first loop>,<last loop>: once in each of them, at another moment
     u32 gap = 0, gap_after = 0;    ///< so many pictures with nothing in them after that loop, as in a menu
     u32 pictures = 1;      ///< --pictures: of a series so many are played, each once after the loops of the first
+    bool small = false; ///< of each picture only what a series keeps of it: much faster
+    bool heap = false; ///< the heap is looked at after each step
     bool memory_too = false; ///< of a series the memory is compared, too: 0.2 s more a picture
     u32 series = 0;        ///< recordtest: so many pictures are recorded
     std::filesystem::path result; ///< of a child
@@ -183,9 +185,10 @@ struct Guest {
     void (*set_queue)(u32, u32){};
     int (*ask)(u32){};
     int (*queue_idle)(u32){};
+    void (*recorded)(){};
     void (*disturb)(u64, u64, u32){};
     int(GUEST* labels)(s32, u64*){};
-    int (*pictures)(RytyReplay::PictureSink, void*){};
+    int (*pictures)(RytyReplay::PictureSink, void*, int){};
     u64 (*sections)(){};
     int(GUEST* allocate)(s64, s64, size_t, size_t, int, s64*){};
     int(GUEST* map)(void**, size_t, int, int, s64, size_t){};
@@ -213,6 +216,7 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplaySetQueue", guest.set_queue);
     find(gpu, "RytyReplayAsk", guest.ask);
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
+    find(gpu, "RytyReplayRecorded", guest.recorded);
     find(gpu, "RytyReplayDisturb", guest.disturb);
     find(gpu, "OcQybQejHEY", guest.labels);
     find(gpu, "RytyReplayPictures", guest.pictures);
@@ -366,16 +370,19 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (play && options.dump) line += L" --dump " + [&] { std::array<wchar_t, 24> hex{}; std::swprintf(hex.data(), hex.size(), L"%llx", options.dump); return std::wstring{hex.data()}; }();
     if (play && !options.disturb.empty()) line += L" --disturb " + options.disturb;
     if (play && options.pictures > 1) line += L" --pictures " + std::to_wstring(options.pictures) + (options.memory_too ? L" --memory-too" : L"");
+    if (play && options.small) line += L" --small";
+    if (play && options.heap) line += L" --heap";
     if (options.series) line += L" --series " + std::to_wstring(options.series);
     if (play && options.gap) line += L" --gap " + std::to_wstring(options.gap) + L" --gap-after " + std::to_wstring(options.gap_after);
     if (play && !options.look.empty()) line += L" --look \"" + (options.look / result.stem()).wstring() + L"\"";
     STARTUPINFOW start{.cb = sizeof(start)};
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, options.root.c_str(), &start, &process)) Fail("cannot start a run");
-    if (WaitForSingleObject(process.hProcess, 180000) == WAIT_TIMEOUT) {
+    const DWORD minutes = options.pictures > 1 ? 10 : 3;
+    if (WaitForSingleObject(process.hProcess, minutes * 60000) == WAIT_TIMEOUT) {
         TerminateProcess(process.hProcess, Hangs);
         WaitForSingleObject(process.hProcess, 5000);
-        std::printf("the run took longer than three minutes and was ended\n");
+        std::printf("the run took longer than %lu minutes and was ended\n", minutes);
     }
     DWORD code = Failed;
     GetExitCodeProcess(process.hProcess, &code);
@@ -475,7 +482,7 @@ int Study(const Options& options) {
     }
     const auto pictures = [](const std::set<std::string>& places) { return size_t(std::ranges::count_if(places, [](const auto& at) { return at.starts_with("card"); })); };
     if (pictures(all) == 0 && !options.recording.empty()) std::printf("no pictures of the card were read: this says little\n");
-    std::printf("compared in each of %u loops: %zu pieces of memory, %zu pictures\n", options.loops - options.skip, all.size() - pictures(all), pictures(all));
+    std::printf("compared in each of %u loops: %zu pieces of memory, %zu pictures\n", options.loops - options.skip + options.pictures - 1, all.size() - pictures(all), pictures(all));
     std::printf("one recorder against itself, %u runs: %zu pieces and %zu pictures differ\n", options.base, noise.size() - pictures(noise), pictures(noise));
     std::printf("three against one, beyond that: %zu pieces and %zu pictures\n", beyond.size() - pictures(beyond), pictures(beyond));
     for (const auto& [name, places] : {std::pair{"noise", &std::as_const(noise)}, std::pair{"DIFFERENT", &std::as_const(beyond)}}) {
@@ -592,6 +599,10 @@ int wmain(int count, wchar_t** arguments) {
             options.gap_after = u32(_wtoi(arguments[++i]));
         } else if (name == L"--pictures" && more) {
             options.pictures = std::max(u32(_wtoi(arguments[++i])), 1u);
+        } else if (name == L"--small") {
+            options.small = true;
+        } else if (name == L"--heap") {
+            options.heap = true;
         } else if (name == L"--memory-too") {
             options.memory_too = true;
         } else if (name == L"--series" && more) {

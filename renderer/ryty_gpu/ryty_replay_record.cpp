@@ -76,7 +76,8 @@ namespace File = RytyReplay;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr u64 kRoom = 16 << 20; ///< taken when the key is pressed: the hooks never allocate
+constexpr u64 kRoomForOne = 16 << 20, kRoomInSeries = 256 << 20; ///< taken when the key is pressed: the hooks never allocate
+u64 kRoom = kRoomForOne;
 constexpr u32 kTries = 25;      ///< pictures; one that does not come to rest holds the game for 0.2 s
 constexpr auto kPatience = std::chrono::seconds{20};
 constexpr u32 kKept = 5; ///< recordings (some 5 GB each, a series more)
@@ -102,6 +103,14 @@ u32 g_most{1};
 std::atomic<bool> g_enough{}; ///< asked again
 std::filesystem::path g_folder;
 u32 g_number{}, g_last{}, g_together{};
+/// Pages the game wrote in one of the last pictures, by address, with the hash of what was there at the last look and the picture
+/// they were last seen to change in. Only the submit thread's.
+struct Hot {
+    u64 page, hash;
+    u32 changed;
+};
+std::vector<Hot> g_hot;
+u64 g_look_ns{}, g_look_pages{};
 bool g_paused{};
 
 std::filesystem::path Root() {
@@ -161,6 +170,70 @@ void NoteSignals(bool always) {
         std::memcpy(to, &now, sizeof(now));
         g_signals = now;
     }
+}
+
+/// Before a submission is noted: what the game has written for it. `quiet`: only looked at.
+void LookAtHot(bool quiet) {
+    if (g_hot.empty()) return;
+    const auto from = Clock::now();
+    alignas(64) static std::array<u8, 64 << 10> copy;
+    for (size_t first = 0; first < g_hot.size();) {
+        size_t behind = first + 1;
+        while (behind < g_hot.size() && behind - first < copy.size() / 4096 && g_hot[behind].page == g_hot[behind - 1].page + 4096) ++behind;
+        Read(g_hot[first].page, copy.data(), (behind - first) * 4096);
+        size_t changed = behind; ///< the first page of a run that has
+        for (size_t i = first; i <= behind; ++i) {
+            bool other = false;
+            if (i < behind) {
+                const u64 hash = XXH3_64bits(copy.data() + (i - first) * 4096, 4096);
+                other = hash != g_hot[i].hash;
+                g_hot[i].hash = hash;
+            }
+            if (other) {
+                g_hot[i].changed = g_number;
+                changed = std::min(changed, i);
+            } else if (changed < behind) {
+                const File::MemoryWrite write{.address = g_hot[changed].page, .bytes = (i - changed) * 4096};
+                std::scoped_lock lock{g_mutex};
+                if (u8* const to = quiet ? nullptr : Take(File::Kind::Memory, 0, sizeof(write) + write.bytes)) {
+                    std::memcpy(to, &write, sizeof(write));
+                    std::memcpy(to + sizeof(write), copy.data() + (changed - first) * 4096, write.bytes);
+                    g_look_pages += i - changed;
+                }
+                changed = behind;
+            }
+        }
+        first = behind;
+    }
+    g_look_ns += u64(std::chrono::nanoseconds(Clock::now() - from).count());
+}
+
+/// The pages that differed at the end of this picture are looked at from the next one on, until they stay the same for eight.
+void LearnHot(const std::filesystem::path& changes) {
+    std::vector<u64> pages;
+    std::ifstream index{changes};
+    std::string kind;
+    while (index >> kind >> std::hex) {
+        u64 address = 0, size = 0, from = 0, of = 0;
+        index >> address >> size >> from >> of;
+        if (kind != "d" || address < 0x200000000) continue;
+        for (u64 page = address; page < address + size; page += 4096) {
+            if (!NativeRenderer::ReplayCardWrote(page)) pages.push_back(page); // the card's come from the replay's own card
+        }
+    }
+    std::ranges::sort(pages);
+    std::erase_if(g_hot, [](const Hot& hot) { return hot.changed + 8 < g_number || NativeRenderer::ReplayCardWrote(hot.page); });
+    const size_t known = g_hot.size();
+    for (const u64 page : pages) {
+        const auto end = g_hot.begin() + ptrdiff_t(known);
+        const auto it = std::ranges::lower_bound(g_hot.begin(), end, page, {}, &Hot::page);
+        if (it != end && it->page == page) {
+            it->changed = g_number;
+        } else {
+            g_hot.push_back({.page = page, .hash = 0, .changed = g_number});
+        }
+    }
+    std::ranges::sort(g_hot, {}, &Hot::page);
 }
 
 template <typename Condition>
@@ -270,6 +343,8 @@ bool Begin(const u32* next_offsets, std::string& why) {
             });
         }
     }
+    LookAtHot(true);
+    g_look_ns = g_look_pages = 0;
     NoteSignals(true);
     g_state.store(State::Running, std::memory_order_release);
     return true;
@@ -527,8 +602,11 @@ void SaveNext() {
             &pictures, true);
     });
     if (!ran || read != 0) throw std::runtime_error{"the card's small pictures could not be read"};
-    std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary} << "picture " << g_number << ": " << Examine();
+    std::ofstream{g_folder / "check.txt", std::ios::app | std::ios::binary}
+        << "picture " << g_number << ": " << Examine()
+        << fmt::format("{} pages looked at before each submission, {} noted, {:.1f} ms\n", g_hot.size(), g_look_pages, double(g_look_ns) / 1e6);
     WriteJournal(g_folder / ("picture" + number + ".bin")); // last: a picture without it is not there
+    LearnHot(g_folder / ("changes" + number + ".idx"));
 }
 
 void Save() {
@@ -641,7 +719,9 @@ bool Ask(u32 most) noexcept {
             Beep(300, 400);
             return false;
         }
+        kRoom = most > 1 ? kRoomInSeries : kRoomForOne;
         g_data = std::make_unique_for_overwrite<u8[]>(kRoom);
+        g_hot.clear();
         g_asked_at = Clock::now();
         g_tries = 0;
         g_enough = false;
@@ -661,6 +741,7 @@ bool Ask(u32 most) noexcept {
 void Submit(u32 count, const u32* const* draws, const u32* draw_bytes, const u32* const* constants, const u32* constant_bytes) noexcept {
     if (!g_on.load(std::memory_order_acquire)) return;
     NoteSignals(false);
+    LookAtHot(false);
     std::scoped_lock lock{g_mutex};
     u8* to = Take(File::Kind::Submit, 0, sizeof(File::SubmitHead) + u64{count} * sizeof(File::Pair));
     if (!to) return;
@@ -677,6 +758,7 @@ void Submit(u32 count, const u32* const* draws, const u32* draw_bytes, const u32
 void DingDong(u32 queue, VAddr ring, u32 ring_words, u32 from, u32 to) noexcept {
     if (!g_on.load(std::memory_order_acquire)) return;
     NoteSignals(false);
+    LookAtHot(false);
     const u32 end = to > from ? to : ring_words; // as sceGnmDingDong: past the ring's end it goes on at its start
     const u32 again = to > from ? 0 : to;
     const File::DingDongHead head{.from = from, .to = to, .words = end - from + again, .reserved = 0};

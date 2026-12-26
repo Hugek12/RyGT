@@ -43,6 +43,7 @@ enum class Kind : std::uint32_t {
     Rewind = 17,        ///< Commands: a REWIND is passed; from its packet to the buffer's end
     Wait = 18,          ///< WaitPacket: a WAIT_REG_MEM is met
     Decoded = 19,       ///< no body: a submission of this queue is decoded
+    Memory = 20,        ///< of a series: MemoryWrite, then its bytes: written by the game since the submission before the next one
 };
 
 struct Event {
@@ -120,6 +121,12 @@ struct WaitPacket {
     std::uint32_t seen; ///< the word when the packet was met
     std::uint32_t reserved;
     std::uint64_t packet; ///< where it lies: a replay puts its own flip label's address there
+};
+
+/// The game uses the memory of a job's arguments again within a picture, so what lies there at the picture's end is not what the job
+/// was given. Whole pages, one after the other.
+struct MemoryWrite {
+    std::uint64_t address, bytes;
 };
 
 constexpr std::uint64_t Padded(std::uint64_t bytes) {

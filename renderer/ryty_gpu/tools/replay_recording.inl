@@ -510,6 +510,7 @@ struct Scene {
     u64 flip_labels = 0; ///< where they lay in the game
     std::map<std::pair<u32, u64>, std::vector<HeldWords>> held; ///< by queue and address, in the order they were decoded
     std::vector<LabelCame> labels;
+    std::set<u64> written; ///< pages the game wrote before one of its submissions: each gets its bytes just before that one
 };
 
 Scene::Scene(Recorded&& from) : recorded{std::move(from)} {
@@ -541,6 +542,11 @@ Scene::Scene(Recorded&& from) : recorded{std::move(from)} {
             }
             break;
         }
+        case Kind::Memory: {
+            const auto write = Recorded::As<RytyReplay::MemoryWrite>(body);
+            for (u64 page = write.address; page < write.address + write.bytes; page += 4096) written.insert(page);
+            break;
+        }
         // The same pages hold labels first: the game waits until the card has written those before it puts commands there. A label
         // that came later would lie in the middle of them.
         case Kind::Label: {
@@ -564,8 +570,17 @@ Scene::Scene(Recorded&& from) : recorded{std::move(from)} {
     }
 }
 
-/// What the game's memory had other at the end of picture `number` than at the end of the one before.
-void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 number, const std::vector<Mapped>& mapped) {
+/// A page that is right already is not touched: to the renderer each touch is a write of the game's.
+bool LayPage(const Guest& guest, u64 page, const void* bytes, u64 size) {
+    const bool image = page >= kImage && page + size <= kImage + kImageSize;
+    if (!image && guest.hash(page, size) == XXH3_64bits(bytes, size)) return false;
+    std::memcpy(reinterpret_cast<void*>(page), bytes, size);
+    return true;
+}
+
+/// What the game's memory had other at the end of picture `number` than at the end of the one before. `end` false: before it is played,
+/// all but the pages that are written in between; true: after it, those.
+void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 number, const std::vector<Mapped>& mapped, const std::set<u64>& written, bool end) {
     static std::array<std::ifstream, kFiles> files;
     std::ifstream index{folder / ChangesName(number)};
     if (!index) Fail("no " + ChangesName(number));
@@ -588,17 +603,24 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
         }
         for (u64 page = 0; page < size; page += kPage) {
             const u64 part = std::min(kPage, size - page);
-            // A page that is right already is not touched: to the renderer each touch is a write of the game's.
-            if (!image && guest.hash(to + page, part) == XXH3_64bits(bytes.data() + page, part)) {
-                same += part;
-                continue;
-            }
-            std::memcpy(reinterpret_cast<void*>(to + page), bytes.data() + page, part);
-            laid += part;
+            if (written.contains(to + page) != end) continue;
+            (LayPage(guest, to + page, bytes.data() + page, part) ? laid : same) += part;
         }
     }
-    std::printf("picture %u: %.1f MB of the memory laid, %.1f MB were right already, %.1f MB have no place\n", number, double(laid) / (1 << 20),
+    if (!end) std::printf("picture %u: %.1f MB of the memory laid, %.1f MB were right already, %.1f MB have no place\n", number, double(laid) / (1 << 20),
                 double(same) / (1 << 20), double(no_place) / (1 << 20));
+}
+
+/// --heap: whether anything has written over the heap since the last look.
+void LookAtHeap(const Options& options, u32 loop, const char* after) {
+    if (!options.heap) return;
+    std::array<HANDLE, 64> heaps{};
+    const DWORD count = std::min<DWORD>(GetProcessHeaps(DWORD(heaps.size()), heaps.data()), DWORD(heaps.size()));
+    for (DWORD i = 0; i < count; ++i) {
+        if (HeapValidate(heaps[i], 0, nullptr)) continue;
+        std::printf("THE HEAP IS WRITTEN OVER: number %lu of %lu, loop %u, after %s\n", i, count, loop, after);
+        End(Failed);
+    }
 }
 
 int Play(const Options& options) {
@@ -767,6 +789,36 @@ int Play(const Options& options) {
         }
     };
 
+    // What the game wrote for a submission, just before it. Work of the same queue may still have to read what lies there.
+    std::vector<const std::uint8_t*> writes;
+    std::set<u32> busy; ///< queues that got work in this loop
+    u64 pages_written = 0, pages_waited = 0;
+    const auto write_memory = [&](u64 number_now, u32 queue) {
+        bool waited = !busy.contains(queue);
+        for (const auto* const body : writes) {
+            const auto write = Recorded::As<RytyReplay::MemoryWrite>(body);
+            for (u64 page = 0; page < write.bytes; page += 4096) {
+                const u64 at = write.address + page;
+                const auto* const bytes = body + sizeof(write) + page;
+                if (guest.hash(at, 4096) == XXH3_64bits(bytes, 4096)) continue;
+                if (!waited) {
+                    const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
+                    while (!guest.queue_idle(queue)) {
+                        if (std::chrono::steady_clock::now() > limit) Fail("queue " + std::to_string(queue) + " does not finish with memory that is written over");
+                        YieldProcessor();
+                    }
+                    guest.recorded();
+                    waited = true, ++pages_waited;
+                }
+                labels_came(number_now, at, at + 4096);
+                std::memcpy(reinterpret_cast<void*>(at), bytes, 4096);
+                ++pages_written;
+            }
+        }
+        writes.clear();
+        busy.insert(queue);
+    };
+
     std::ofstream result{options.result};
     if (!result) Fail("cannot write " + options.result.string());
     Say("playing");
@@ -779,8 +831,10 @@ int Play(const Options& options) {
     for (u32 loop = 0; loop < loops; ++loop) {
         if (loop >= options.loops) {
             const u32 number = loop - options.loops + 1;
-            LayChanges(guest, options.recording, number, mapped);
+            if (number > 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, true);
             scene = scenes[number].get();
+            LayChanges(guest, options.recording, number, mapped, scene->written, false);
+            LookAtHeap(options, loop, "the changes were laid");
             labels_back();
             look_at_commands();
             set(scene->signals);
@@ -791,7 +845,8 @@ int Play(const Options& options) {
             Word(state.read_pointer) = state.read_value;
             guest.set_queue(number, state.next);
         }
-        used.clear(), read.clear(), came.clear();
+        LookAtHeap(options, loop, "the labels were put back");
+        used.clear(), read.clear(), came.clear(), writes.clear(), busy.clear();
         if (options.ask && loop + 1 + std::max(options.series, 1u) == options.loops && guest.ask(std::max(options.series, 1u)) == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
         std::thread disturbing;
@@ -806,7 +861,9 @@ int Play(const Options& options) {
         for (const auto& [event, body] : scene->recorded.events) {
             switch (Kind(event.kind)) {
             case Kind::Signals: set(Recorded::As<RytyReplay::SignalState>(body)); break;
+            case Kind::Memory: writes.push_back(body); break;
             case Kind::Submit: {
+                write_memory(event.number, 0);
                 const auto head = Recorded::As<RytyReplay::SubmitHead>(body);
                 std::vector<const u32*> draws(head.count), constants(head.count);
                 std::vector<u32> draw_bytes(head.count), constant_bytes(head.count);
@@ -826,6 +883,7 @@ int Play(const Options& options) {
                 for (u32 i = 0; i < head.words; ++i) {
                     reinterpret_cast<u32*>(queue->state.ring)[(head.from + i) % queue->state.ring_words] = words[i];
                 }
+                write_memory(event.number, event.queue);
                 give_words(give_words, event.number, event.queue, words, head.words);
                 guest.ding_dong(event.queue, head.to);
                 break;
@@ -844,6 +902,7 @@ int Play(const Options& options) {
             End(Hangs);
         }
         std::printf("loop %u done\n", loop), std::fflush(stdout);
+        LookAtHeap(options, loop, "the picture was played");
         for (u32 i = 0; loop == options.gap_after && i < options.gap; ++i) {
             guest.submit_done();
             guest.flip(guest.handle, scene->flips.empty() ? scene->shown : scene->flips.front(), 5, loop);
@@ -905,10 +964,12 @@ int Play(const Options& options) {
             } else if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {
                 std::ofstream{reading.look / (key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
             }
-        }, &reading);
+        }, &reading, options.small);
+        LookAtHeap(options, loop, "the card's pictures were read");
         if (unread != 0) Fail("the card's pictures cannot be read");
         if (loop + 1 == loops && not_seen) std::printf("%llu labels could not be waited for: they repeat their value\n", not_seen);
         if (loop + 1 == loops) {
+            if (pages_written) std::printf("%llu pages written before their submissions, %llu times a queue was waited for\n", pages_written, pages_waited);
             std::printf("%zu kinds of pictures, %u levels not read; %llu passes were shared in all\n", reading.met.size(), reading.left_out, guest.sections());
         }
     }

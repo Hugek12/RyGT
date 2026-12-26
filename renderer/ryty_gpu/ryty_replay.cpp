@@ -85,6 +85,20 @@ void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
     }
 }
 
+/// In a replay a buffer outside of the game's own memory: garbage, where the game has used the memory of a job's arguments again before
+/// it was saved. There lies this process' heap (0x80... and up); the job would write over it.
+bool NativeRenderer::ReplayForeign(VAddr address, u64 size, bool write, u64 program) {
+    static const bool replays = std::getenv("RYTY_REPLAY_WINDOW") != nullptr; // (set for each run)
+    const bool foreign = address < 0x100000000 || address + size > 0xfc00000000 || (address < 0x9000000000 && address + size > 0x8000000000);
+    if (!replays || !foreign) return false;
+    static std::atomic<u32> count{};
+    if (const u32 n = ++count; n <= 40 || n % 1000 == 0) {
+        LOG_ERROR(Render, "DIAG-SGT-522: left out, not the game's memory: {:#x}+{:#x}, {} by program {:#x} ({} so far)", address, size,
+                  write ? "written" : "read", program, n);
+    }
+    return true;
+}
+
 namespace ReplayTest {
 
 bool LosesDraw() noexcept {
@@ -206,11 +220,11 @@ __declspec(dllexport) void RytyReplaySetQueue(u32 queue, u32 next) {
 }
 
 /// Each picture the card holds. After RytyReplayDrain. Not 0: not all could be read.
-__declspec(dllexport) int RytyReplayPictures(RytyReplay::PictureSink sink, void* context) {
+__declspec(dllexport) int RytyReplayPictures(RytyReplay::PictureSink sink, void* context, int small) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
     if (!rasterizer || !rasterizer->Native()) return 1;
     int result = 1;
-    liverpool->SendCommand<true>([&] { result = rasterizer->Native()->ReplayPictures(sink, context); });
+    liverpool->SendCommand<true>([&] { result = rasterizer->Native()->ReplayPictures(sink, context, small != 0); });
     return result;
 }
 
@@ -224,6 +238,11 @@ __declspec(dllexport) u64 RytyReplaySections() {
 __declspec(dllexport) void RytyReplayDisturb(u64 address, u64 size, u32 kind) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
     if (rasterizer && rasterizer->Native()) rasterizer->Native()->ReplayDisturb(address, size, kind);
+}
+
+/// Until the recorder has made what was decoded so far. Not for the card.
+__declspec(dllexport) void RytyReplayRecorded() {
+    if (liverpool) liverpool->SendCommand<true>([] {});
 }
 
 __declspec(dllexport) int RytyReplayQueueIdle(u32 queue) {
