@@ -89,6 +89,9 @@ struct Options {
     std::wstring lose, delay; ///< only for the run with several recorders: see ryty_replay_record.h
     u64 dump = 0; ///< 64 KB of the game's memory from here on are kept after each loop, for each run
     std::wstring without; ///< compute programs left out in every run, in hex
+    std::wstring recorders = L"1"; ///< long
+    std::wstring disturb;          ///< <hex address>,<hex size>,<kind>,<first loop>,<last loop>: once in each of them, at another moment
+    u32 gap = 0, gap_after = 0;    ///< so many pictures with nothing in them after that loop, as in a menu
     std::filesystem::path result; ///< of a child
 };
 
@@ -172,6 +175,7 @@ struct Guest {
     void (*set_queue)(u32, u32){};
     int (*ask)(){};
     int (*queue_idle)(u32){};
+    void (*disturb)(u64, u64, u32){};
     int(GUEST* labels)(s32, u64*){};
     int (*pictures)(RytyReplay::PictureSink, void*){};
     u64 (*sections)(){};
@@ -201,6 +205,7 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplaySetQueue", guest.set_queue);
     find(gpu, "RytyReplayAsk", guest.ask);
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
+    find(gpu, "RytyReplayDisturb", guest.disturb);
     find(gpu, "OcQybQejHEY", guest.labels);
     find(gpu, "RytyReplayPictures", guest.pictures);
     find(gpu, "RytyReplaySections", guest.sections);
@@ -350,6 +355,8 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (options.mb && !play) line += L" --mb " + std::to_wstring(options.mb);
     if (play) line += L" --recording \"" + options.recording.wstring() + L"\" --skip " + std::to_wstring(options.skip) + L" --limit " + std::to_wstring(options.limit_ms / 1000);
     if (play && options.dump) line += L" --dump " + [&] { std::array<wchar_t, 24> hex{}; std::swprintf(hex.data(), hex.size(), L"%llx", options.dump); return std::wstring{hex.data()}; }();
+    if (play && !options.disturb.empty()) line += L" --disturb " + options.disturb;
+    if (play && options.gap) line += L" --gap " + std::to_wstring(options.gap) + L" --gap-after " + std::to_wstring(options.gap_after);
     if (play && !options.look.empty()) line += L" --look \"" + (options.look / result.stem()).wstring() + L"\"";
     STARTUPINFOW start{.cb = sizeof(start)};
     PROCESS_INFORMATION process{};
@@ -566,6 +573,14 @@ int wmain(int count, wchar_t** arguments) {
             options.lose = arguments[++i];
         } else if (name == L"--delay" && more) {
             options.delay = arguments[++i];
+        } else if (name == L"--disturb" && more) {
+            options.disturb = arguments[++i];
+        } else if (name == L"--gap" && more) {
+            options.gap = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--gap-after" && more) {
+            options.gap_after = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--recorders" && more) {
+            options.recorders = arguments[++i];
         } else if (name == L"--base" && more) {
             options.base = std::clamp(u32(_wtoi(arguments[++i])), 2u, 20u);
         } else if (name == L"--dump" && more) {
@@ -596,6 +611,7 @@ int wmain(int count, wchar_t** arguments) {
     if (what == L"record") return Record(options.once);
     if (what == L"play") return Play(options);
     if (what == L"study") return Study(options);
+    if (what == L"long") return Run(options, {{L"SHADGT_RECORDERS", options.recorders}}, false, options.root / "long.txt"); // many loops, one run
     if (what == L"recordtest") return RecordTest(options);
     std::printf("not known: %ls\n", what.c_str());
     return Failed;

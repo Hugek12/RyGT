@@ -58,6 +58,33 @@ void NativeRenderer::ReplayDrain() {
     }
 }
 
+void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
+    if (kind == 3) {
+        // As a pass that is not in the picture leaves it: a target of twice the height and another format of 32 bits, in place of
+        // the one there.
+        const auto* const old = registry->FindExisting(address, [&](const Native::ImageEntry& entry) {
+            return !entry.from_cpu && entry.info.guest_size == size && entry.info.num_bits == 32 && !entry.info.props.is_depth;
+        });
+        if (!old) {
+            LOG_ERROR(Render, "DIAG-SGT-522: no target of {:#x} bytes at {:#x}", size, address);
+            return;
+        }
+        auto info = old->info;
+        info.size.height *= 2;
+        info.pixel_format = vk::Format::eA2B10G10R10UnormPack32;
+        info.UpdateSize();
+        registry->Invalidate(address, size, Native::ImageRegistry::Stale::Unmap);
+        std::scoped_lock lock{mutex};
+        auto* const made = registry->Find(info, true, frame);
+        LOG_WARNING(Render, "DIAG-SGT-522: a target of {}x{} over the one of {}x{}: {}", info.size.width, info.size.height, old->info.size.width,
+                    old->info.size.height, made != nullptr);
+    } else if (kind == 1) {
+        registry->CpuWrite(address, size, size);
+    } else {
+        registry->Invalidate(address, size, Native::ImageRegistry::Stale::Unmap);
+    }
+}
+
 namespace ReplayTest {
 
 bool LosesDraw() noexcept {
@@ -191,6 +218,12 @@ __declspec(dllexport) int RytyReplayPictures(RytyReplay::PictureSink sink, void*
 __declspec(dllexport) u64 RytyReplaySections() {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
     return rasterizer && rasterizer->Native() ? rasterizer->Native()->ReplaySections() : 0;
+}
+
+/// What a write or an unmapping of the game's does to the pictures there (kind 1: written, 2: unmapped), from any thread, at any time.
+__declspec(dllexport) void RytyReplayDisturb(u64 address, u64 size, u32 kind) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (rasterizer && rasterizer->Native()) rasterizer->Native()->ReplayDisturb(address, size, kind);
 }
 
 __declspec(dllexport) int RytyReplayQueueIdle(u32 queue) {

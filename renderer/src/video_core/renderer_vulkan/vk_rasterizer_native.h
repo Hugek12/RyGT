@@ -2319,6 +2319,7 @@ private:
 #ifdef RYGT_REPLAY
 public:
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
+    void ReplayDisturb(VAddr address, u64 size, u32 kind);
     int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context); ///< ryty_replay_card.cpp
     int ReplayCardMemory(void (*sink)(void* context, u64 address, const u8* bytes, u64 size, u64 kind), void* context, u32& left_out); ///< ryty_replay_card.cpp
     u64 ReplaySections() const noexcept { return sections_ever; } ///< passes several recorders took part in, or could

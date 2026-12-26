@@ -576,6 +576,11 @@ int Play(const Options& options) {
     std::ofstream result{options.result};
     if (!result) Fail("cannot write " + options.result.string());
     Say("playing");
+    struct {
+        u64 address = 0, size = 0;
+        u32 kind = 0, first = 0, last = 0;
+    } disturb;
+    if (!options.disturb.empty()) std::swscanf(options.disturb.c_str(), L"%llx,%llx,%u,%u,%u", &disturb.address, &disturb.size, &disturb.kind, &disturb.first, &disturb.last);
     std::vector<double> times;
     for (u32 loop = 0; loop < options.loops; ++loop) {
         labels_back();
@@ -586,6 +591,15 @@ int Play(const Options& options) {
         used.clear(), read.clear(), came.clear();
         if (options.ask && loop + 2 == options.loops && guest.ask() == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
+        std::thread disturbing;
+        if (disturb.kind == 3 && loop == disturb.first) {
+            guest.disturb(disturb.address, disturb.size, 3);
+        } else if (disturb.last != 0 && disturb.kind != 3 && loop >= disturb.first && loop <= disturb.last && guest.disturb) {
+            disturbing = std::thread{[&, wait = std::chrono::microseconds{(loop * 7919u) % 70000}] {
+                std::this_thread::sleep_for(wait);
+                guest.disturb(disturb.address, disturb.size, disturb.kind);
+            }};
+        }
         for (const auto& [event, body] : recorded.events) {
             switch (Kind(event.kind)) {
             case Kind::Signals: set(Recorded::As<RytyReplay::SignalState>(body)); break;
@@ -619,11 +633,18 @@ int Play(const Options& options) {
         }
         // One picture is shown a loop, or the renderer's picture number would stand still.
         guest.flip(guest.handle, flips.empty() ? shown : flips.front(), 5, loop);
-        if (const int left = guest.drain(options.limit_ms); left != 0) {
+        const int left = guest.drain(options.limit_ms);
+        if (disturbing.joinable()) disturbing.join();
+        if (left != 0) {
             std::printf("HANGS in loop %u (drain says %d)\n", loop, left);
             End(Hangs);
         }
         std::printf("loop %u done\n", loop), std::fflush(stdout);
+        for (u32 i = 0; loop == options.gap_after && i < options.gap; ++i) {
+            guest.submit_done();
+            guest.flip(guest.handle, flips.empty() ? shown : flips.front(), 5, loop);
+            if (guest.drain(options.limit_ms) != 0) Fail("a picture with nothing in it");
+        }
         times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
         if (options.dump) {
             std::ofstream{options.result.parent_path() / ("dump-" + options.result.stem().string() + "-" + std::to_string(loop) + ".bin"), std::ios::binary}

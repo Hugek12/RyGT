@@ -289,6 +289,25 @@ bool FreeSupersededOn() {
 }
 } // namespace
 
+#ifdef RYGT_REPLAY
+// DIAG-SGT-522: RYTY_REPLAY_WATCH=<hex address>: what happens to the pictures that begin there, by picture of the game.
+[[gnu::noinline]] static void ReplayWatch(const char* what, const VideoCore::ImageInfo& info, const ImageEntry* entry, u64 frame) {
+    static const VAddr watched = [] {
+        const char* env = std::getenv("RYTY_REPLAY_WATCH");
+        return env ? VAddr(std::strtoull(env, nullptr, 16)) : VAddr{0};
+    }();
+    if (watched == 0 || info.guest_address != watched) return;
+    std::fprintf(stderr, "[watch] %llu %s %ux%u levels %u format %u: %p %s, used %llu, written %llu%s%s\n", (unsigned long long)frame, what,
+                 info.size.width, info.size.height, info.resources.levels, u32(info.pixel_format), (const void*)entry,
+                 !entry ? "none" : entry->from_cpu ? "texture" : "target", (unsigned long long)(entry ? entry->last_use.load() : 0),
+                 (unsigned long long)(entry ? entry->write_version.load() : 0), entry && entry->reused.load() ? ", reused" : "",
+                 entry && entry->drawn_in_place ? ", in place" : "");
+}
+#define RYTY_WATCH(...) ReplayWatch(__VA_ARGS__)
+#else
+#define RYTY_WATCH(...) ((void)0)
+#endif
+
 ImageEntry* ImageRegistry::FindOrMake(const VideoCore::ImageInfo& info, bool render_target, u64 frame) {
     if (ImageEntry* const found = Find(info, render_target, frame, false)) return found;
     std::scoped_lock lock{ShardOf(info.guest_address).making};
@@ -387,6 +406,7 @@ ImageEntry* ImageRegistry::Find(const VideoCore::ImageInfo& info, bool render_ta
                     if (exact) MarkReused(*exact);
                 }
                 largest->last_use.store(frame, std::memory_order_relaxed);
+                RYTY_WATCH("found largest target for a draw", info, largest, frame);
                 return largest;
             }
         }
@@ -396,6 +416,7 @@ ImageEntry* ImageRegistry::Find(const VideoCore::ImageInfo& info, bool render_ta
             ++stats.hits;
 #endif
             exact->last_use.store(frame, std::memory_order_relaxed);
+            RYTY_WATCH(render_target ? "found target for a draw" : "found target for a read", info, exact, frame);
             return exact;
         }
         if (!render_target && (info.props.is_depth || Vulkan::LiverpoolToVK::IsFormatDepthCompatible(
@@ -692,6 +713,7 @@ ImageEntry* ImageRegistry::Find(const VideoCore::ImageInfo& info, bool render_ta
         NoteChanges({&range, 1}, 1); // OPT-002, OPT-010
     }
     fill_lock.unlock();
+    RYTY_WATCH(render_target ? "made target" : "made texture", info, result, frame);
 #ifndef NDEBUG
     if (!render_target && Vulkan::LiverpoolToVK::IsFormatDepthCompatible(info.pixel_format)) {
         // DIAG-199 (diagnosis): a depth-like texture (R32/R16) made over a depth target's memory
@@ -1615,6 +1637,7 @@ u32 ImageRegistry::RetireTaken(std::vector<std::unique_ptr<ImageEntry>>& taken,
     std::unordered_set<const ImageEntry*> gone;
     for (const auto& entry : taken) {
         gone.insert(entry.get());
+        RYTY_WATCH("freed", entry->info, entry.get(), superseded_frame.load());
     }
     {
         std::unique_lock lock{granule_mutex};
@@ -1819,6 +1842,7 @@ void ImageRegistry::MarkReused(ImageEntry& entry) {
     if (entry.reused.exchange(true, std::memory_order_relaxed)) {
         return;
     }
+    RYTY_WATCH("reused", entry.info, &entry, superseded_frame.load());
     // What Find returned for the range may change (OPT-002 memos look again).
     const std::pair<VAddr, VAddr> range{entry.info.guest_address,
                                         entry.info.guest_address +
