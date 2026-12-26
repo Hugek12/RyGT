@@ -59,9 +59,9 @@ void NativeRenderer::ReplayDrain() {
 }
 
 void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
-    if (kind == 3) {
-        // As a pass that is not in the picture leaves it: a target of twice the height and another format of 32 bits, in place of
-        // the one there.
+    if (kind >= 3) {
+        // As a pass that is not in the picture leaves it: a target of twice the height, in place of the one there. 3: of another
+        // format of 32 bits.
         const auto* const old = registry->FindExisting(address, [&](const Native::ImageEntry& entry) {
             return !entry.from_cpu && entry.info.guest_size == size && entry.info.num_bits == 32 && !entry.info.props.is_depth;
         });
@@ -71,7 +71,7 @@ void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
         }
         auto info = old->info;
         info.size.height *= 2;
-        info.pixel_format = vk::Format::eA2B10G10R10UnormPack32;
+        if (kind == 3) info.pixel_format = vk::Format::eA2B10G10R10UnormPack32;
         info.UpdateSize();
         registry->Invalidate(address, size, Native::ImageRegistry::Stale::Unmap);
         std::scoped_lock lock{mutex};

@@ -350,6 +350,28 @@ Recorded ReadPicture(const std::filesystem::path& folder) {
     return recorded;
 }
 
+/// What each named thread of this process has worked so far, in milliseconds (a thread that waits in a loop counts as working).
+std::map<std::string, double> ThreadWork() {
+    std::map<std::string, double> work;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry{.dwSize = sizeof(entry)};
+    for (BOOL more = Thread32First(all, &entry); more; more = Thread32Next(all, &entry)) {
+        if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
+        const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+        if (!thread) continue;
+        PWSTR name = nullptr;
+        FILETIME made, ended, kernel, user;
+        if (SUCCEEDED(GetThreadDescription(thread, &name)) && name && *name && GetThreadTimes(thread, &made, &ended, &kernel, &user)) {
+            const auto ms = [](const FILETIME& time) { return double(u64{time.dwHighDateTime} << 32 | time.dwLowDateTime) / 1e4; };
+            work[std::filesystem::path{name}.string()] += ms(kernel) + ms(user);
+        }
+        if (name) LocalFree(name);
+        CloseHandle(thread);
+    }
+    CloseHandle(all);
+    return work;
+}
+
 int Play(const Options& options) {
     using RytyReplay::Kind;
     const Recorded recorded = ReadPicture(options.recording);
@@ -592,9 +614,9 @@ int Play(const Options& options) {
         if (options.ask && loop + 2 == options.loops && guest.ask() == 0) Fail("nothing will be recorded");
         const auto from = std::chrono::steady_clock::now();
         std::thread disturbing;
-        if (disturb.kind == 3 && loop == disturb.first) {
-            guest.disturb(disturb.address, disturb.size, 3);
-        } else if (disturb.last != 0 && disturb.kind != 3 && loop >= disturb.first && loop <= disturb.last && guest.disturb) {
+        if (disturb.kind >= 3 && loop == disturb.first) {
+            guest.disturb(disturb.address, disturb.size, disturb.kind);
+        } else if (disturb.last != 0 && disturb.kind < 3 && loop >= disturb.first && loop <= disturb.last && guest.disturb) {
             disturbing = std::thread{[&, wait = std::chrono::microseconds{(loop * 7919u) % 70000}] {
                 std::this_thread::sleep_for(wait);
                 guest.disturb(disturb.address, disturb.size, disturb.kind);
@@ -649,6 +671,20 @@ int Play(const Options& options) {
         if (options.dump) {
             std::ofstream{options.result.parent_path() / ("dump-" + options.result.stem().string() + "-" + std::to_string(loop) + ".bin"), std::ios::binary}
                 .write(reinterpret_cast<const char*>(options.dump), std::streamsize(kBlock));
+        }
+        // Between the first loops, which build pipelines, and those whose results are read.
+        constexpr u32 Settled = 20;
+        static std::map<std::string, double> before;
+        if (loop == Settled) before = ThreadWork();
+        if (loop + 1 == options.skip && loop > Settled) {
+            std::vector<std::pair<double, std::string>> threads;
+            for (const auto& [name, ms] : ThreadWork()) threads.emplace_back((ms - before[name]) / (loop - Settled), name);
+            std::ranges::sort(threads, std::greater{});
+            std::vector<double> settled(times.begin() + Settled + 1, times.end());
+            std::ranges::sort(settled);
+            std::printf("loops %u to %u: a picture takes %.2f ms (the middle one); work a picture:", Settled + 1, loop, settled[settled.size() / 2]);
+            for (size_t i = 0; i < std::min<size_t>(threads.size(), 6); ++i) std::printf(" %s %.2f ms,", threads[i].second.c_str(), threads[i].first);
+            std::printf("\n");
         }
         if (loop < options.skip) continue;
         for (const auto& [begin, end] : mapped) {

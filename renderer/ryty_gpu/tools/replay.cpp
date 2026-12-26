@@ -42,6 +42,7 @@
 #include <vector>
 
 #include <windows.h>
+#include <tlhelp32.h> // (after it)
 
 #include "ryty_gpu/ryty_replay_format.h"
 #include "ryty_gpu/ryty_replay_share.h"

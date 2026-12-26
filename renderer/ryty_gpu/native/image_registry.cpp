@@ -1354,6 +1354,7 @@ void ImageRegistry::LinkTexture(ImageEntry& texture) {
                 return;
             }
             const auto place = PlaceOf(entry->info, texture.info);
+            RYTY_WATCH(place.mip >= 0 ? "  linked: the new texture is made of" : "  not linked: of the new texture", entry->info, entry, 0);
 #ifndef NDEBUG
             if (WatchedTexture(begin, end)) {
                 LOG_WARNING(Render_Vulkan, "FIX-157 watch: new texture {:#x} {}x{} layers {} "
