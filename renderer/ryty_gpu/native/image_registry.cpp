@@ -302,6 +302,13 @@ bool FreeSupersededOn() {
                  !entry ? "none" : entry->from_cpu ? "texture" : "target", (unsigned long long)(entry ? entry->last_use.load() : 0),
                  (unsigned long long)(entry ? entry->write_version.load() : 0), entry && entry->reused.load() ? ", reused" : "",
                  entry && entry->drawn_in_place ? ", in place" : "");
+    const auto layout = [](const VideoCore::ImageInfo& of) {
+        return fmt::format("tile mode {} array mode {} bank swizzle {:#x} alt {} pitch {} bits {} layers {} size {:#x} first level {:#x}+{:#x} pitch {}", u32(of.tile_mode), u32(of.array_mode),
+                           u32(of.bank_swizzle), int(of.alt_tile), of.pitch, of.num_bits, of.resources.layers, of.guest_size, of.mips_layout[0].offset, of.mips_layout[0].size,
+                           of.mips_layout[0].pitch);
+    };
+    std::fprintf(stderr, "[watch]    asked: %s\n", layout(info).c_str());
+    if (entry) std::fprintf(stderr, "[watch]    has:   %s\n", layout(entry->info).c_str());
 }
 #define RYTY_WATCH(...) ReplayWatch(__VA_ARGS__)
 #else

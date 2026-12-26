@@ -1647,6 +1647,9 @@ void NativeRenderer::BindTextures(const Shader::Info& stage, const AmdGpu::Regs&
                     b.images.push_back({VK_NULL_HANDLE, memo->views[i], vk::ImageLayout::eGeneral});
                 }
                 (storage ? b.stored : b.sampled).push_back(entry); VrTaaRead(entry, storage); // GFX-GT7-366 (test builds)
+#ifdef RYGT_REPLAY
+                ReplayNotePicture(*entry, storage, stage.pgm_hash, frame); // DIAG-SGT-522
+#endif
                 if (!storage && one_off_observer) one_off_observer->Sampled(entry->info.guest_address);
                 note_entry(entry);
                 slot_text([&] {
@@ -1944,6 +1947,9 @@ void NativeRenderer::BindTextures(const Shader::Info& stage, const AmdGpu::Regs&
         if (cube) b.images[first].imageView = cube->view; // PERF-GT7-867
         const Native::ImageEntry* const used = cube ? cube->entry : entry;
         (storage ? b.stored : b.sampled).push_back(used); VrTaaRead(used, storage); // GFX-GT7-366 (test builds)
+#ifdef RYGT_REPLAY
+        ReplayNotePicture(*used, storage, stage.pgm_hash, frame); // DIAG-SGT-522
+#endif
         if (!storage && one_off_observer) one_off_observer->Sampled(entry->info.guest_address);
         note_entry(used);
         slot_text([&] {

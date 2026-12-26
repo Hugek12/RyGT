@@ -599,26 +599,55 @@ bool LayPage(const Guest& guest, u64 page, const void* bytes, u64 size) {
     return true;
 }
 
+/// Where the files have each page as it was at the end of the last picture that was laid; one that is not here was empty.
+struct Versions {
+    std::unordered_map<u64, std::pair<u64, u32>> pages; ///< place, file
+    std::set<u64> touched; ///< by the series
+    void Read(const std::filesystem::path& name) {
+        std::ifstream index{name};
+        std::string kind;
+        for (u64 to = 0, size = 0, from = 0, of = 0; index >> kind >> std::hex >> to >> size >> from >> of;) {
+            if (kind != "d") continue;
+            for (u64 at = 0; at < size; at += 4096) {
+                if (!pages.insert_or_assign(to + at, std::pair{from + at, u32(of)}).second || name.filename() != "memory.idx") touched.insert(to + at);
+            }
+        }
+    }
+};
+
+/// What the game had last been seen to have in the pages noted in this picture, and which of those the card writes, too.
+struct Noted {
+    std::map<u64, std::array<u32, 1024>> pages;
+    std::set<u64> cards;
+};
+
 /// What the game's memory had other at the end of picture `number` than at the end of the one before. `end` false: before it is played,
 /// what no submission of it can have seen before: pages nobody looked at. true: after it, the others: those written in between, and those
 /// that were looked at before each submission and had not changed at any (`later` gets them). There the game had already written for the
 /// next picture. Laid before, the sky of a race was drawn with what was to come.
 void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 number, const std::vector<Mapped>& mapped, const std::set<u64>& written, std::set<u64>& later,
-                bool end) {
+                bool end, const Noted& noted) {
     static std::array<std::ifstream, kFiles> files;
     std::ifstream index{folder / ChangesName(number)};
     if (!index) Fail("no " + ChangesName(number));
     constexpr u64 kPage = 4096;
     const std::vector<Mapped> looked = end ? std::vector<Mapped>{} : ReadLooked(folder, number);
+    static Versions versions;
+    if (versions.pages.empty()) versions.Read(folder / "memory.idx");
+    const auto open = [&](u64 of) -> std::ifstream& {
+        auto& file = files[of % kFiles];
+        if (!file.is_open()) file.open(folder / ("memory-" + std::to_string(of) + ".bin"), std::ios::binary);
+        return file;
+    };
     u64 laid = 0, same = 0, no_place = 0;
     std::vector<char> bytes;
     std::string kind;
+    std::array<u32, 1024> before;
     while (index >> kind >> std::hex) {
         u64 to = 0, size = 0, from = 0, of = 0;
         index >> to >> size >> from >> of;
         if (kind != "d") continue;
-        auto& file = files[of % kFiles];
-        if (!file.is_open()) file.open(folder / ("memory-" + std::to_string(of) + ".bin"), std::ios::binary);
+        auto& file = open(of);
         bytes.resize(size);
         if (!file.seekg(std::streamoff(from)) || !file.read(bytes.data(), std::streamsize(size))) Fail("the memory's files end early");
         const bool image = to >= kImage && to + size <= kImage + kImageSize;
@@ -631,11 +660,56 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
             const u64 at = to + page;
             if (!end && !written.contains(at) && IsMapped(looked, at, 4096)) later.insert(at);
             if ((later.contains(at) || written.contains(at)) != end) continue;
+            if (part == kPage) {
+                // Only the words that are other than they were: the rest of the page may be the card's, newer than what the files have.
+                before.fill(0);
+                if (const auto was = versions.pages.find(at); was != versions.pages.end()) {
+                    auto& old = open(was->second.second);
+                    if (!old.seekg(std::streamoff(was->second.first)) || !old.read(reinterpret_cast<char*>(before.data()), kPage)) Fail("the memory's files end early");
+                }
+                auto* const now = reinterpret_cast<u32*>(bytes.data() + page);
+                for (u32 word = 0; word < 1024; ++word) {
+                    if (now[word] == before[word]) now[word] = Word(at + word * 4);
+                }
+            }
             (LayPage(guest, to + page, bytes.data() + page, part) ? laid : same) += part;
         }
     }
     if (!end) std::printf("picture %u: %zu pages are for later; %.1f MB of the memory laid, %.1f MB were right already, %.1f MB have no place\n", number, later.size(), double(laid) / (1 << 20),
                 double(same) / (1 << 20), double(no_place) / (1 << 20));
+    if (!end) return;
+    versions.Read(folder / ChangesName(number));
+    // A word that was changed and changed back since the last submission is in no list: what was laid for a submission would stay.
+    for (const auto& [at, last] : noted.pages) {
+        before.fill(0);
+        if (const auto is = versions.pages.find(at); is != versions.pages.end()) {
+            auto& file = open(is->second.second);
+            if (!file.seekg(std::streamoff(is->second.first)) || !file.read(reinterpret_cast<char*>(before.data()), kPage)) Fail("the memory's files end early");
+        }
+        const bool cards = noted.cards.contains(at);
+        for (u32 word = 0; word < 1024; ++word) {
+            const u32 here = Word(at + word * 4);
+            if (here != before[word] && (!cards || here == last[word])) Word(at + word * 4) = before[word];
+        }
+    }
+    // Now it has to be the game's, but for what only this run's card has made.
+    static const bool tell = std::getenv("RYTY_REPLAY_MEMORY") != nullptr;
+    if (!tell) return;
+    std::map<u64, std::pair<u32, u32>> other; ///< by 64 KB: pages, words
+    for (const u64 at : versions.touched) {
+        const auto place = versions.pages.at(at);
+        if (!IsMapped(mapped, at, 4096)) continue;
+        auto& file = open(place.second);
+        if (!file.seekg(std::streamoff(place.first)) || !file.read(reinterpret_cast<char*>(before.data()), kPage)) Fail("the memory's files end early");
+        if (std::memcmp(before.data(), reinterpret_cast<const void*>(at), kPage) == 0) continue;
+        u32 words = 0;
+        for (u32 word = 0; word < 1024; ++word) words += before[word] != Word(at + word * 4);
+        auto& of = other[at >> 16];
+        ++of.first, of.second += words;
+    }
+    std::printf("memory after picture %u:", number);
+    for (const auto& [at, of] : other) std::printf(" %llx:%u/%u", at << 16, of.first, of.second);
+    std::printf("\n");
 }
 
 /// --heap: whether anything has written over the heap since the last look.
@@ -730,8 +804,10 @@ int Play(const Options& options) {
             }
         }
     };
-    labels_back();
-    look_at_commands();
+    // The memory is as the first picture left it, the card's pictures, too: with --loops 0 a series goes on from there, as the game did.
+    const bool goes_on = options.loops == 0;
+    if (goes_on && pictures < 2) Fail("--loops 0 is for a series");
+    if (!goes_on) labels_back(), look_at_commands();
 
     // The state the picture begins with.
     for (const auto& [group, slots] : scene->groups) {
@@ -763,7 +839,8 @@ int Play(const Options& options) {
         guest.set_state(has(RytyReplay::InRace), has(RytyReplay::RaceRunning), has(RytyReplay::OnTrack), has(RytyReplay::Ahead));
     };
     set(scene->signals);
-    for (const auto& [event, body] : scene->recorded.events) {
+    const auto next = goes_on ? std::make_unique<Scene>(ReadPicture(options.recording, 1)) : nullptr;
+    for (const auto& [event, body] : (next ? next : scene)->recorded.events) {
         if (Kind(event.kind) == Kind::Registers && guest.set_registers(body, event.bytes) != 0) Fail("the recording is of another build of the renderer");
     }
     std::printf("%zu compute queues, %zu display groups, signals %#x, %u pictures a second at most\n", scene->queues.size(), scene->groups.size(), scene->signals.bits, scene->signals.refreshes);
@@ -852,7 +929,7 @@ int Play(const Options& options) {
     u64 pages_written = 0, pages_waited = 0, late = 0, times_behind = 0, times_card = 0;
     u32 loop_now = 0;
     alignas(64) std::array<u32, 1024> wanted;
-    std::unordered_map<u64, std::array<u32, 1024>> games; ///< pages of `written` as the game's memory had them last
+    Noted noted; ///< pages of `written` as the game's memory had them last
     // How far each queue had come in the game by now: by that it knew what it may write over. Not less here, then. (What was decoded is
     // recorded, too: the recorder reads the arguments.)
     std::array<u64, 64> decoded{};
@@ -884,17 +961,20 @@ int Play(const Options& options) {
                 const auto* const bytes = body + sizeof(write) + page;
                 // Only what the game itself has written since it was last looked at. (This run may be ahead of the game: what differs from the
                 // memory here can be its own card's.)
-                auto& known = games[at];
+                auto& known = noted.pages[at];
+                if (cards) noted.cards.insert(at);
                 const auto before = known;
                 std::memcpy(wanted.data(), bytes, sizeof(wanted));
                 std::bitset<1024> changed;
                 for (u32 word = 0; word < 1024; ++word) changed[word] = wanted[word] != known[word];
                 known = wanted;
+                std::bitset<1024> labels_words; ///< of any label of this picture
                 // Labels lie in the same pages.
                 if (const auto labels_here = scene->labels_in.find(at >> 12); labels_here != scene->labels_in.end()) {
                     std::map<u64, std::pair<const LabelCame*, const LabelCame*>> around; ///< the last before now, the first after
                     for (const u32 number : labels_here->second) {
                         const LabelCame& label = scene->labels[number];
+                        for (u64 of = label.address; of < label.address + label.bytes && of < at + 4096; of += 4) labels_words.set((of - at) / 4);
                         auto& [last, next] = around[label.address];
                         if (label.number < number_now) {
                             last = &label;
@@ -929,6 +1009,11 @@ int Play(const Options& options) {
                         if (here) came.insert(last->number);
                         late += maybe && !here;
                         set(here && !is_label);
+                    }
+                }
+                if (!cards) { // what is not a label's word is the game's alone: it has to be right whether it has just changed or not
+                    for (u32 word = 0; word < 1024; ++word) {
+                        if (!labels_words.test(word)) changed[word] = wanted[word] != Word(at + word * 4);
                     }
                 }
                 if (changed.none()) continue;
@@ -974,10 +1059,10 @@ int Play(const Options& options) {
     for (u32 loop = 0; loop < loops; ++loop) {
         if (loop >= options.loops) {
             const u32 number = loop - options.loops + 1;
-            if (number > 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, scene->later, true);
+            if (number > 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, scene->later, true, noted);
             scene.reset(); // (not two of them)
             scene = std::make_unique<Scene>(ReadPicture(options.recording, number));
-            LayChanges(guest, options.recording, number, mapped, scene->written, scene->later, false);
+            LayChanges(guest, options.recording, number, mapped, scene->written, scene->later, false, noted);
             LookAtHeap(options, loop, "the changes were laid");
             labels_back();
             look_at_commands();
@@ -990,8 +1075,8 @@ int Play(const Options& options) {
             guest.set_queue(number, state.next);
         }
         LookAtHeap(options, loop, "the labels were put back");
-        games.clear();
-        for (const u64 page : scene->written) std::memcpy(games[page].data(), reinterpret_cast<const void*>(page), 4096);
+        noted.pages.clear(), noted.cards.clear();
+        for (const u64 page : scene->written) std::memcpy(noted.pages[page].data(), reinterpret_cast<const void*>(page), 4096);
         loop_now = loop;
         used.clear(), read.clear(), came.clear(), writes.clear(), busy.clear(), settled.clear();
         decoded.fill(0);

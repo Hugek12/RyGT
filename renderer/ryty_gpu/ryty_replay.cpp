@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <utility>
 #include <set>
+#include <string>
+#include <iterator>
+#include <fmt/format.h>
 #include <cstdio>
 #include <array>
 #include <atomic>
@@ -22,6 +25,7 @@
 
 #include "common/logging/log.h"
 #include "core/guest_hash.h"
+#include "core/memory.h"
 #include "ryty_gpu/gt7_late_frames.h"
 #include "ryty_gpu/ryty_replay_format.h"
 #include "ryty_gpu/ryty_replay_record.h"
@@ -89,21 +93,45 @@ void NativeRenderer::ReplayDisturb(VAddr address, u64 size, u32 kind) {
     }
 }
 
-/// RYTY_REPLAY_READS=<file>: which memory each program has bound as a buffer, by picture.
-void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+/// RYTY_REPLAY_READS=<file>: what each program has bound, by picture of the game, in the order of the first time: memory, and pictures.
+namespace {
+std::FILE* NoteReads() {
     static std::FILE* const file = [] {
         const char* const env = std::getenv("RYTY_REPLAY_READS");
         return env ? std::fopen(env, "wb") : nullptr;
     }();
-    if (!file) return;
+    return file;
+}
+bool FirstNote(u64 frame, const std::array<u64, 4>& what) {
     static std::mutex mutex;
     static std::set<std::array<u64, 4>> told;
     static u64 of = ~u64{0};
     std::scoped_lock lock{mutex};
     if (std::exchange(of, frame) != frame) told.clear();
-    if (told.insert({program, address, size, write}).second) {
-        std::fprintf(file, "%llu %llx %llx %llx %d\n", (unsigned long long)frame, (unsigned long long)program, (unsigned long long)address, (unsigned long long)size, int(write));
+    return told.insert(what).second;
+}
+} // namespace
+
+void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+    if (!NoteReads() || !FirstNote(frame, {program, address, size, write})) return;
+    // What a small one holds now: for a program's constants that is what it gets.
+    std::string holds;
+    if (!write && size <= 8192) {
+        std::vector<u32> words(size / 4);
+        Core::Memory::Instance()->CopySparseMemory(address, reinterpret_cast<u8*>(words.data()), words.size() * 4);
+        for (const u32 word : words) fmt::format_to(std::back_inserter(holds), "{:x}.", word);
     }
+    std::fprintf(NoteReads(), "%llu %llx %llx %llx %d%s%s\n", (unsigned long long)frame, (unsigned long long)program, (unsigned long long)address, (unsigned long long)size, int(write),
+                 holds.empty() ? "" : " holds ", holds.c_str());
+}
+
+void NativeRenderer::ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
+    const u64 version = entry.write_version.load();
+    if (!NoteReads() || !FirstNote(frame, {program, u64(uintptr_t(&entry)), version, 2 + u64(write)})) return;
+    const auto& info = entry.info;
+    std::fprintf(NoteReads(), "%llu %llx %llx %llx %d picture %ux%ux%u layers %u format %u version %llu %s\n", (unsigned long long)frame, (unsigned long long)program,
+                 (unsigned long long)info.guest_address, (unsigned long long)info.guest_size, int(write), info.size.width, info.size.height, info.size.depth, info.resources.layers,
+                 u32(info.pixel_format), (unsigned long long)version, entry.from_cpu ? "texture" : "target");
 }
 
 /// In a replay a buffer outside of the game's own memory: garbage, where the game has used the memory of a job's arguments again before

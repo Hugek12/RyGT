@@ -15,6 +15,7 @@
 
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 
+#include "core/libraries/kernel/process.h"
 #include "ryty_gpu/ryty_replay_format.h"
 
 namespace Vulkan {
@@ -36,13 +37,14 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
     std::vector<Found> found;
     {
         std::scoped_lock lock{mutex};
+        static const bool all = std::getenv("RYTY_REPLAY_READ_ONLY") != nullptr; // also what no work has written: is it what the game had?
         registry->ForEachImage([&](Native::ImageEntry& entry) {
             if (!entry.image || entry.reused.load()) return;
             u64 newest = entry.write_version.load();
             if (const auto held = held_versions.find(&entry); held != held_versions.end()) {
                 for (const auto& [part, version] : held->second) newest = std::max<u64>(newest, version); // copied from its sources
             }
-            if (newest != 0) found.push_back({&entry, newest});
+            if (newest != 0 || all) found.push_back({&entry, newest});
         });
     }
     std::ranges::sort(found, {}, [](const Found& f) { return std::pair{f.entry->info.guest_address, f.newest}; });
@@ -94,6 +96,10 @@ int NativeRenderer::ReplayPictures(RytyReplay::PictureSink sink, void* context, 
         const auto& desc = entry->image->Desc();
         const auto format = static_cast<vk::Format>(desc.format);
         RytyReplay::Picture picture{.address = entry->info.guest_address, .format = u32(format), .samples = desc.samples, .target = !entry->from_cpu};
+        if (static const bool tell = std::getenv("RYTY_REPLAY_ORDER") != nullptr; tell) { // in which order they were made
+            std::fprintf(stderr, "order %llu %llu card-%llx-f%u-%ux%u %s\n", (unsigned long long)frame, (unsigned long long)newest, (unsigned long long)picture.address,
+                         picture.format, desc.width, desc.height, picture.target ? "target" : "texture");
+        }
         if (desc.samples > 1) {
             picture.width = desc.width, picture.height = desc.height;
             sink(context, &picture, nullptr);
@@ -312,7 +318,17 @@ int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context,
         std::scoped_lock lock{mutex};
         auto& s = Begin();
         GlobalBarrier();
-        if (!registry->PrepareDownload(*entry, false) || !registry->RecordDownload(*s.list, *entry, *buffer, at)) {
+        // A depth target does not say that a PS4 Pro game's memory has the Pro's layout, which the textures read there say. Written in
+        // the other, a shadow map came back with its blocks changed about.
+        if (auto& info = entry->info; info.props.is_depth && info.props.is_tiled && !info.alt_tile && Libraries::Kernel::sceKernelIsNeoMode()) {
+            info.alt_tile = true;
+            const bool prepared = registry->PrepareDownload(*entry, false) && registry->RecordDownload(*s.list, *entry, *buffer, at);
+            info.alt_tile = false;
+            if (!prepared) {
+                ++left_out;
+                continue;
+            }
+        } else if (!registry->PrepareDownload(*entry, false) || !registry->RecordDownload(*s.list, *entry, *buffer, at)) {
             ++left_out; // a layout the renderer cannot make
             continue;
         }
