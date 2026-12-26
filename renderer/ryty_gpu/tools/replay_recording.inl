@@ -527,7 +527,7 @@ int Play(const Options& options) {
                 ++not_seen;
                 continue;
             }
-            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
             while (std::memcmp(reinterpret_cast<const void*>(address), label->value, label->bytes) != 0) {
                 if (std::chrono::steady_clock::now() > limit) {
                     std::printf("a label at %#llx does not come before its memory is written over\n", address);
@@ -555,7 +555,7 @@ int Play(const Options& options) {
                     if (std::memcmp(to, now.data, u64{now.words} * 4) != 0) {
                         for (const Held& before : read) {
                             if (before.address >= address + u64{now.words} * 4 || address >= before.address + u64{before.words} * 4) continue;
-                            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+                            const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
                             while (!guest.queue_idle(before.queue)) {
                                 if (std::chrono::steady_clock::now() > limit) Fail("queue " + std::to_string(before.queue) + " does not finish with commands that are written over");
                                 YieldProcessor();
