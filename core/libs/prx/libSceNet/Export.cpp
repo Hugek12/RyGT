@@ -19,6 +19,7 @@
 #include <climits>
 #include <chrono>
 #include <condition_variable>
+#include <cctype>
 #include <cstdint>
 #include <cstdarg>
 #include <cstdio>
@@ -27,6 +28,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <iterator>
 #include <thread>
 #include <memory>
 #include <map>
@@ -1330,7 +1332,8 @@ namespace {
 // profile (made by the offline patch) carries it, and a request for it gets the kept file.
 // The texts are checked for bad words by PSN first, and the game drops them when that fails: offline the
 // check answers that the text is fine.
-// Every other upload and download runs as before. RYGT_GT7_OFFLINE_PROFILE=0 turns it off.
+// Every other upload and download runs as before. With RyGT online too, as in 1.71: its server keeps no
+// photos, and it only sends a player their own profile. RYGT_GT7_OFFLINE_PROFILE=0 turns it off.
 struct Gt7Profile {
     std::uintptr_t upload_task, profile_reply, photo_request, photo_request_progress, driver_request, driver_request_progress, download, download_list, word_check, update_profile;  // hooked
     std::uintptr_t allocate, ugc_construct, finish_request, data_construct, assign_string, release;
@@ -1355,6 +1358,7 @@ constexpr PhotoKind kPhotoKinds[] = {
     {0x17, "driver", "driverPhoto", 2, 4, {"helmet.png", "body.png", "helmet_x2.png", "body_x2.png"}, 1, 0x118}};
 // About Me, the greeting and the greeting after a race in the game's profile.
 constexpr std::size_t kTextFields[] = {0xe0, 0x128, 0x150};
+constexpr std::size_t kCountryField = 0x10;  // two capitals: the menus look the country's name up by them
 
 // offline_profile_<user>.bin, as 1.71's offline patch writes it.
 struct ProfileFile {
@@ -1619,10 +1623,31 @@ __attribute__((sysv_abi)) void* probe_upload_task(void* task, void* state_refere
     return g_upload_task(task, state_reference, c, d, e, f);
 }
 
+// The country of the account, which the game asks for the flag on helmets and suits too. Only while signed in
+// (RyGT online): empty otherwise. Two libraries have this function; the game takes the first one it loads.
+std::string account_country() {
+    for (const char* library : {"libSceNpAuth.prx", "libSceNpManager.prx"}) {
+        const HMODULE module = GetModuleHandleA(library);
+        const auto get = module ? reinterpret_cast<int(APS5_VABI*)(int, void*)>(
+            reinterpret_cast<void*>(GetProcAddress(module, "JT+t00a3TxA"))) : nullptr;  // sceNpGetAccountCountryA
+        if (!get) continue;
+        char code[16] = {};
+        if (get(0x10000000, code) != 0 || ::strnlen(code, sizeof(code)) != 2) return {};
+        for (int i = 0; i < 2; ++i) code[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(code[i])));
+        return code;
+    }
+    return {};
+}
+
 // The offline patch's answer to "get user profile": fourth argument, the profile at +8, with an optional
 // number (value, then "is set") for each photo and the texts' strings.
 [[gnu::noinline]] void add_photo_to_profile(void* success, void* reply) {
     if (!reply || guest_read(success, 0, 1) == 0) return;
+    unsigned char* const country = static_cast<unsigned char*>(reply) + 8 + kCountryField;
+    if (guest_read(country, 0x18) == 0)
+        if (const std::string code = account_country(); !code.empty())
+            reinterpret_cast<Sysv6>(reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000 + kGt7Profile.assign_string)(
+                country, const_cast<char*>(code.data()), reinterpret_cast<void*>(code.size()), nullptr, nullptr, nullptr);
     std::lock_guard<std::mutex> lk(g_profile_mutex);
     for (std::size_t kind = 0; kind < std::size(kPhotoKinds); ++kind)
         if (const std::uint64_t id = current_photo(kind)) {
@@ -1848,7 +1873,6 @@ __attribute__((sysv_abi)) void* probe_update_profile(void* promise, void* argume
 void install_offline_profile() {
     static std::once_flag once;
     std::call_once(once, [] {
-        if (RyGTOnline::Enabled()) return;
         const char* off = std::getenv("RYGT_GT7_OFFLINE_PROFILE");
         if (off && off[0] == '0') return;
         // The first bytes of each function used, as 1.73 has them.
@@ -1887,7 +1911,7 @@ void install_offline_profile() {
                             hook_gt7(kGt7Profile.download_list, reinterpret_cast<const void*>(&probe_download_list), &g_download_list) &&
                             hook_gt7(kGt7Profile.word_check, reinterpret_cast<const void*>(&probe_word_check), &g_word_check) &&
                             hook_gt7(kGt7Profile.update_profile, reinterpret_cast<const void*>(&probe_update_profile), &g_update_profile);
-        photo_log("GT7 1.73: profile photos and texts without online %s", hooked ? "on" : "could not be set up");
+        photo_log("GT7 1.73: profile photos and texts %s", hooked ? "on" : "could not be set up");
     });
 }
 }  // namespace
