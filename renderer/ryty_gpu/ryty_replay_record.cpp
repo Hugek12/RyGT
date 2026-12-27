@@ -47,6 +47,7 @@
 #include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/ryty_replay_share.h"
 #include "ryty_gpu/ryty_vr.h"
+#include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -750,11 +751,27 @@ std::array<std::atomic<u64>, 64> g_progress{};
 
 // (Flight)
 constexpr u64 kUsedEnd = 0xfc00000000;
-std::atomic<u32> g_noting{};
-std::atomic<u32>* g_used_pages{}; ///< by 4 KB: uses of more than kFine
-std::atomic<u32>* g_used_fine{};  ///< by 64 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
-std::array<std::atomic<bool>, (kUsedEnd >> 20)> g_fine_there{};
+std::atomic<bool> g_noting{};
+/// The last use, one of the graphics queue's and one of a compute queue's: bit 31: by the decoder, 5 bits: its queue, or else the lane the
+/// recorder was at; the rest: the label that comes next there.
+struct LastUses {
+    std::atomic<u32>* pages{}; ///< by 4 KB: uses of more than kFine
+    std::atomic<u32>* fine{};  ///< by 64 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
+    std::array<std::atomic<bool>, (kUsedEnd >> 20)> there{};
+};
+std::array<LastUses, 2> g_uses{};
 constexpr u64 kFine = 64_KB, kLargest = 1_MB;
+struct LaneLabels {
+    std::atomic<u32> count{};
+    std::vector<std::pair<u32, u32>> labels; ///< queue, number
+};
+std::mutex g_labels_mutex;
+std::array<LaneLabels, 32> g_lanes{};
+std::array<std::atomic<u32>, 64> g_labels_decoded{}, g_labels_come{}; ///< come: all up to there
+std::array<std::set<u32>, 64> g_labels_ahead{};
+thread_local Flight::Ticket t_label;
+thread_local bool t_put_off = false;
+thread_local Flight::Ticket t_now;
 struct Expected {
     u32 submission;
     std::array<u64, 64> progress;
@@ -763,9 +780,6 @@ std::mutex g_expected_mutex;
 std::deque<Expected> g_expected;
 std::atomic<bool> g_expects{false};
 std::atomic<u32> g_through{}, g_made{};
-std::atomic<u64> g_blocks{}, g_blocks_end{};
-std::atomic<bool> g_flies{};
-std::array<std::atomic<bool>, (1_MB >> 2)> g_waited{}; ///< by word of the blocks
 
 void CameTo() {
     std::scoped_lock lock{g_expected_mutex};
@@ -787,70 +801,116 @@ std::array<VAddr, 64> g_waits_at{}; ///< by queue, the decoder's alone: it has l
 
 void Count(u32 queue) {
     g_progress[queue & 63].fetch_add(1, std::memory_order_release);
-    if (const VAddr label = std::exchange(g_waits_at[queue & 63], 0)) [[unlikely]] Flight::Used(label, 8, Flight::By::Writer);
+    if (const VAddr label = std::exchange(g_waits_at[queue & 63], 0)) [[unlikely]] Flight::UsedBy(queue, label, 8);
     if (g_expects.load(std::memory_order_acquire)) [[unlikely]] CameTo();
 }
 
 } // namespace
 
 namespace Flight {
-void NoteFrom(u32 submission) noexcept {
-    if (submission != 0 && !g_used_pages) {
-        g_used_fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 6) * 4, MEM_RESERVE, PAGE_NOACCESS));
-        g_used_pages = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+void Note(bool on) noexcept {
+    for (auto& uses : g_uses) {
+        if (!on || uses.pages) continue;
+        uses.fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 6) * 4, MEM_RESERVE, PAGE_NOACCESS));
+        uses.pages = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     }
-    g_noting.store(g_used_pages && g_used_fine ? submission : 0, std::memory_order_seq_cst);
+    g_noting.store(on && g_uses[1].pages && g_uses[1].fine && g_uses[0].fine && g_uses[0].pages, std::memory_order_seq_cst);
 }
 
 /// A larger range than kLargest is what a shader could reach, not what it reads: the game writes elsewhere in it all the time. What
 /// it does read there is safe by the distance the pictures keep.
-void Used(VAddr address, u64 size, By by) noexcept {
-    const u32 submission = g_noting.load(std::memory_order_relaxed);
-    const u32 kind = by == By::Writer || !CopiesBlock(address, size) ? 0 : by == By::Label ? 2 : 1;
-    const u32 now = submission << 8 | kind << 6 | u32(std::bit_width(size) - 1);
-    if (submission == 0 || size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
+static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now) noexcept {
+    if (size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
     if (size > kFine) {
-        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) g_used_pages[page].store(now, std::memory_order_relaxed);
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) uses.pages[page].store(now, std::memory_order_relaxed);
         return;
     }
     for (u64 part = address >> 20; part <= (address + size - 1) >> 20; ++part) {
-        if (g_fine_there[part].load(std::memory_order_acquire)) continue;
-        if (!VirtualAlloc(g_used_fine + (part << 14), 64_KB, MEM_COMMIT, PAGE_READWRITE)) return; // (twice at once does no harm)
-        g_fine_there[part].store(true, std::memory_order_release);
+        if (uses.there[part].load(std::memory_order_acquire)) continue;
+        if (!VirtualAlloc(uses.fine + (part << 14), 64_KB, MEM_COMMIT, PAGE_READWRITE)) return; // (twice at once does no harm)
+        uses.there[part].store(true, std::memory_order_release);
     }
-    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) g_used_fine[at].store(now, std::memory_order_relaxed);
+    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) uses.fine[at].store(now, std::memory_order_relaxed);
 }
 
-void Blocks(VAddr begin, VAddr end, bool flies) noexcept {
-    g_blocks_end.store(end), g_blocks.store(begin), g_flies.store(flies);
+void Used(VAddr address, u64 size) noexcept {
+    if (!g_noting.load(std::memory_order_relaxed)) return;
+    const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1));
 }
-bool CopiesBlock(VAddr address, u64 size) noexcept {
-    return address >= g_blocks.load(std::memory_order_relaxed) && address + size <= g_blocks_end.load(std::memory_order_relaxed) && size <= kFine;
-}
-bool LeavesLabelOut(VAddr address) noexcept {
-    return g_flies.load(std::memory_order_relaxed) && CopiesBlock(address, 8) && !Waited(address, 8);
-}
-void NoteWaited(VAddr address) noexcept {
-    const u64 word = (address - g_blocks.load(std::memory_order_relaxed)) >> 2;
-    if (CopiesBlock(address, 4) && word < g_waited.size()) g_waited[word].store(true, std::memory_order_relaxed);
-}
-bool Waited(VAddr address, u64 size) noexcept {
-    const u64 begin = g_blocks.load(std::memory_order_relaxed), end = g_blocks_end.load(std::memory_order_relaxed);
-    for (u64 at = std::max(address, begin); at < std::min(address + size, end) && (at - begin) >> 2 < g_waited.size(); at += 4) {
-        if (g_waited[(at - begin) >> 2].load(std::memory_order_relaxed)) return true;
-    }
-    return false;
+void UsedBy(u32 queue, VAddr address, u64 size) noexcept {
+    if (!g_noting.load(std::memory_order_relaxed)) return;
+    NoteUse(g_uses[queue != 0], address, size, 1u << 31 | (queue & 31) << 26 | (g_labels_decoded[queue & 63].load(std::memory_order_relaxed) + 1));
 }
 
-Use LastUse(VAddr address, u64 size) noexcept {
-    if (!g_used_pages || !g_used_fine || size == 0 || address >= kUsedEnd || size > kUsedEnd - address) return {};
-    std::array<u32, 4> last{}; ///< by kind
-    const auto note = [&](u32 use) { last[use >> 6 & 3] = std::max(last[use >> 6 & 3], use); };
-    for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) note(g_used_pages[page].load(std::memory_order_relaxed));
-    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) {
-        if (g_fine_there[at >> 14].load(std::memory_order_acquire)) note(g_used_fine[at].load(std::memory_order_relaxed));
+bool LastUse(VAddr address, u64 size, u32* labels) noexcept {
+    std::fill_n(labels, 64, 0);
+    if (!g_uses[0].pages || size == 0 || address >= kUsedEnd || size > kUsedEnd - address) return true;
+    bool followed = true;
+    u32 before = 0;
+    const auto note = [&](u32 use) {
+        if (use == 0 || use == before) return;
+        before = use;
+        const u32 id = use >> 26 & 31, number = use & 0x3ffffff;
+        if (use >> 31) {
+            followed &= number <= g_labels_decoded[id].load(std::memory_order_acquire);
+            labels[id] = std::max(labels[id], number);
+            return;
+        }
+        std::scoped_lock lock{g_labels_mutex};
+        if (number > g_lanes[id].labels.size()) {
+            followed = false;
+            return;
+        }
+        const auto [queue, of_queue] = g_lanes[id].labels[number - 1];
+        labels[queue] = std::max(labels[queue], of_queue);
+    };
+    for (const auto& uses : g_uses) {
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) note(uses.pages[page].load(std::memory_order_relaxed));
+        for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) {
+            if (uses.there[at >> 14].load(std::memory_order_acquire)) note(uses.fine[at].load(std::memory_order_relaxed));
+        }
     }
-    return {.card = last[0] >> 8, .made = last[1] >> 8, .bits = last[0] & 63, .label = last[2] >> 8};
+    return followed;
+}
+
+Ticket NewLabel(u32 queue, u32 lane) noexcept {
+    return {.queue = queue & 63, .number = g_labels_decoded[queue & 63].fetch_add(1, std::memory_order_acq_rel) + 1, .lane = std::min(lane, 31u)};
+}
+LabelScope::LabelScope(const Ticket& ticket) noexcept {
+    t_label = ticket, t_put_off = false;
+    std::scoped_lock lock{g_labels_mutex};
+    auto& lane = g_lanes[ticket.lane];
+    lane.labels.emplace_back(ticket.queue, ticket.number);
+    lane.count.store(u32(lane.labels.size()), std::memory_order_release);
+    t_now = ticket;
+}
+LabelScope::~LabelScope() {
+    t_label = {};
+    if (!std::exchange(t_put_off, false)) Come(t_now);
+}
+Ticket TakeLabel() noexcept {
+    return std::exchange(t_label, {});
+}
+void PutOff() noexcept {
+    t_put_off = true;
+}
+void Come(const Ticket& ticket) noexcept {
+    std::scoped_lock lock{g_labels_mutex};
+    auto& come = g_labels_come[ticket.queue];
+    auto& ahead = g_labels_ahead[ticket.queue];
+    ahead.insert(ticket.number);
+    u32 upto = come.load(std::memory_order_relaxed);
+    while (!ahead.empty() && *ahead.begin() == upto + 1) ahead.erase(ahead.begin()), ++upto;
+    come.store(upto, std::memory_order_release);
+}
+u32 LabelsCome(u32 queue) noexcept {
+    return g_labels_come[queue & 63].load(std::memory_order_acquire);
+}
+void Reset() noexcept {
+    std::scoped_lock lock{g_labels_mutex};
+    for (auto& lane : g_lanes) lane.labels.clear(), lane.count.store(0);
+    for (u32 queue = 0; queue < 64; ++queue) g_labels_decoded[queue].store(0), g_labels_come[queue].store(0), g_labels_ahead[queue].clear();
 }
 
 void Expect(u32 submission, const u64* progress) {
@@ -991,7 +1051,7 @@ void Refuse(const char* why) noexcept {
 void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
     Count(queue);
     NativeRenderer::ReplayMarkRead(address, 8, false);
-    Flight::Used(address, 8, Flight::By::Label);
+    Flight::UsedBy(queue, address, 8);
     if (!g_on.load(std::memory_order_acquire)) return;
     // Its job has yet to run, so what is there now is what was there before.
     File::LabelWrite label{.address = address, .bytes = u32(size), .before_bytes = u32(size ? size : 8)};
@@ -1008,7 +1068,8 @@ void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
 void CommandBuffer(u32 queue, const u32* words, u64 count, bool nested, bool constants) noexcept {
     Count(queue);
     const auto address = reinterpret_cast<VAddr>(words);
-    NativeRenderer::ReplayMarkRead(address, count * 4, nested || queue == 0); // (a ring is the decoder's alone)
+    NativeRenderer::ReplayMarkRead(address, count * 4, false);
+    if (nested || queue == 0) Flight::UsedBy(queue, address, count * 4); // (a ring is written over once it is decoded)
     if (!g_on.load(std::memory_order_acquire)) return;
     const bool games = count != 0 && Core::RytyMemory::IsGuestReadable(address, count * 4);
     const bool held = games && nested && queue != 0;
@@ -1035,9 +1096,7 @@ void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept {
     Count(queue);
     if (wait.mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory) {
         const auto label = reinterpret_cast<VAddr>(wait.Address<u32*>());
-        if (Flight::LeavesLabelOut(label)) LOG_ERROR(Render, "DIAG-SGT-522: queue {} waits for a label that is left out: {:#x}", queue, label);
-        Flight::Used(label, 8, Flight::By::Writer); // it is read again when the recorder comes to it
-        Flight::NoteWaited(label);
+        Flight::UsedBy(queue, label, 8); // it is read again when the recorder comes to it
         g_waits_at[queue & 63] = label;
     }
     if (!g_on.load(std::memory_order_acquire)) return;

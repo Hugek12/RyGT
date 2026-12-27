@@ -211,7 +211,14 @@ bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& 
                                   bool compute_queue, std::span<const u8> value,
                                   bool flush) {
 #ifdef RYGT_REPLAY
-    if (ReplayRecord::Flight::LeavesLabelOut(address)) signal = [] {}; // DIAG-SGT-522
+    if (const auto label = ReplayRecord::Flight::TakeLabel(); label.number != 0) { // DIAG-SGT-522: when it comes
+        const bool put_off = DeferFenceSignal(address, [label, signal = std::move(signal)]() mutable {
+            signal();
+            ReplayRecord::Flight::Come(label);
+        }, compute_queue, value, flush);
+        if (put_off) ReplayRecord::Flight::PutOff();
+        return put_off;
+    }
 #endif
     // Hardware writes a fence when the work before it has finished. With readbacks pending,
     // signal after the GPU completes instead of draining the GPU now. A later write to an address

@@ -255,7 +255,7 @@ bool NotesCard() {
 } // namespace
 
 void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
-    ReplayRecord::Flight::Used(address, size, ReplayRecord::Flight::By::Writer);
+    ReplayRecord::Flight::Used(address, size);
     if (size == 0 || !NotesCard()) return;
     const bool sure = exact || size <= 1_MB;
     std::scoped_lock lock{g_card_pages.mutex};

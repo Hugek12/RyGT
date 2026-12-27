@@ -2,9 +2,6 @@
 #include "ryty_gpu/ryty_vr_in_place.h"
 #include "common/read_once.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
-#ifdef RYGT_REPLAY
-#include "ryty_gpu/ryty_replay_record.h"
-#endif
 
 namespace Vulkan {
 
@@ -361,12 +358,6 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBuffer(VAddr addr
     }
 #ifdef RYGT_REPLAY
     ReplayNoteRead(address, size, write, g_bind_hash, frame); // DIAG-SGT-522
-#endif
-#ifdef RYGT_REPLAY
-    if (!write && ReplayRecord::Flight::CopiesBlock(address, size) && !RegionOver(address, size)) {
-        Ctx().last_mirror = nullptr, Ctx().last_bound = Bound::InPlace, Ctx().memo_kind = MemoKind::None;
-        return SnapshotRange(address, size);
-    }
 #endif
     NoteGraphicsUse(address, size); // PERF-GT7-318
     if (write) {

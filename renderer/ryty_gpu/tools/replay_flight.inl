@@ -11,14 +11,16 @@ struct Tape {
     struct Step {
         Do what;
         u32 queue = 0;  ///< or the picture's number, or the display buffer
-        u32 number = 0; ///< a submission's; of Write: the submission that must be through
-        u32 size = 0;   ///< of Write: by a use of 1 << so many bytes
+        u32 number = 0; ///< a submission's; of Write: which of `needs` have to have come
         u32 made = 0;   ///< of Write: the submission the recorder must be through with
-        u32 label = 0;  ///< of Write: one that wrote a label into a block there
         u64 at = 0, count = 0; ///< in `words`
     };
     std::vector<Step> steps;
     std::vector<u32> words;
+    using Labels = std::vector<std::pair<u32, u32>>; ///< queue, and how many of its labels
+    std::vector<Labels> needs{Labels{}};
+    std::map<Labels, u32> needs_at{{Labels{}, 0}};
+    u64 not_followed = 0; ///< writes over what no label has followed yet
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
     std::array<u64, 64> before{}; ///< in the pictures before this one
     u32 submission = 0;
@@ -135,19 +137,26 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
         const u64 first = at;
         while (at < bytes && Word(address + at) != word(at)) at += 4;
         const u64 count = (at - first) / 4;
-        std::array<u32, 4> use{}; ///< card, recorder, bits, label
-        if (ring) {
-            use[1] = *ring;
-        } else {
-            g_tape_guest->last_use(address + first, count * 4, use.data());
+        u32 need = 0;
+        if (!ring) {
+            static std::array<u32, 64> labels;
+            g_tape.not_followed += !g_tape_guest->last_use(address + first, count * 4, labels.data());
+            Tape::Labels wanted;
+            for (u32 queue = 0; queue < labels.size(); ++queue) {
+                if (labels[queue]) wanted.emplace_back(queue, labels[queue]);
+            }
+            const auto [place, fresh] = g_tape.needs_at.try_emplace(wanted, u32(g_tape.needs.size()));
+            if (fresh) g_tape.needs.push_back(wanted);
+            need = place->second;
         }
+        const u32 made = ring ? *ring : 0;
         Tape::Step* const before = g_tape.steps.empty() ? nullptr : &g_tape.steps.back();
-        if (before && before->what == Tape::Do::Write && before->number == use[0] && before->made == use[1] && before->label == use[3] && g_tape.next == address + first) { // it goes on
+        if (before && before->what == Tape::Do::Write && before->number == need && before->made == made && g_tape.next == address + first) { // it goes on
             g_tape.Keep(from + first, count);
             before->count += count;
         } else {
             const std::array<u32, 2> place{u32(address + first), u32((address + first) >> 32)};
-            g_tape.steps.push_back({.what = Tape::Do::Write, .number = use[0], .size = use[2], .made = use[1], .label = use[3], .at = g_tape.Keep(place.data(), 2), .count = count});
+            g_tape.steps.push_back({.what = Tape::Do::Write, .number = need, .made = made, .at = g_tape.Keep(place.data(), 2), .count = count});
             g_tape.Keep(from + first, count);
         }
         g_tape.next = address + at;
@@ -314,11 +323,87 @@ void TellThreads() {
     CloseHandle(all);
 }
 
+/// Where one of the renderer's threads is, about 1,000 times a second (RYTY_REPLAY_SAMPLE=<its name>): samples.txt, a line each, the
+/// innermost place first, as places in the renderer; ? is elsewhere.
+class Sampler {
+public:
+    Sampler() {
+        std::array<wchar_t, 128> name{};
+        if (!GetEnvironmentVariableW(L"RYTY_REPLAY_SAMPLE", name.data(), DWORD(name.size()))) return;
+        const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        THREADENTRY32 entry{.dwSize = sizeof(entry)};
+        for (BOOL more = Thread32First(all, &entry); more && !thread; more = Thread32Next(all, &entry)) {
+            if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            const HANDLE one = OpenThread(THREAD_ALL_ACCESS, FALSE, entry.th32ThreadID);
+            PWSTR its = nullptr;
+            if (one && SUCCEEDED(GetThreadDescription(one, &its)) && its && std::wstring_view{its} == name.data()) thread = one;
+            if (its) LocalFree(its);
+            if (one && one != thread) CloseHandle(one);
+        }
+        CloseHandle(all);
+        if (!thread) Fail("no thread of that name to sample");
+        const auto renderer = reinterpret_cast<u64>(GetModuleHandleW(L"libSceVideoOut.prx"));
+        const auto* const header = reinterpret_cast<const IMAGE_NT_HEADERS64*>(renderer + reinterpret_cast<const IMAGE_DOS_HEADER*>(renderer)->e_lfanew);
+        begin = renderer, end = renderer + header->OptionalHeader.SizeOfImage;
+        places.reserve(4'000'000);
+        worker = std::jthread{[this](std::stop_token stop) {
+            timeBeginPeriod(1);
+            while (!stop.stop_requested()) {
+                Take();
+                std::this_thread::sleep_for(std::chrono::microseconds{700});
+            }
+        }};
+    }
+    ~Sampler() {
+        if (!thread) return;
+        worker.request_stop(), worker.join();
+        std::ofstream file{"samples.txt"};
+        file << std::hex;
+        for (const u64 place : places) {
+            if (place == ~u64{0}) {
+                file << '\n';
+            } else if (place >= begin && place < end) {
+                file << place - begin << ' ';
+            } else {
+                file << "? ";
+            }
+        }
+    }
+
+private:
+    void Take() {
+        std::array<u64, 40> found;
+        u32 count = 0;
+        if (SuspendThread(thread) == DWORD(-1)) return;
+        alignas(16) CONTEXT context{};
+        context.ContextFlags = CONTEXT_FULL;
+        if (GetThreadContext(thread, &context)) {
+            while (context.Rip != 0 && count < found.size()) { // (nothing is allocated here: the thread may hold the heap's lock)
+                found[count++] = context.Rip;
+                DWORD64 base = 0;
+                if (auto* const function = RtlLookupFunctionEntry(context.Rip, &base, nullptr)) {
+                    void* data = nullptr;
+                    DWORD64 frame = 0;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, function, &context, &data, &frame, nullptr);
+                } else {
+                    context.Rip = *reinterpret_cast<const DWORD64*>(context.Rsp), context.Rsp += 8;
+                }
+            }
+        }
+        ResumeThread(thread);
+        places.insert(places.end(), found.begin(), found.begin() + count);
+        places.push_back(~u64{0});
+    }
+    HANDLE thread = nullptr;
+    u64 begin = 0, end = 0;
+    std::vector<u64> places;
+    std::jthread worker;
+};
+
 /// Before each submission of the careful run, once the recorder has made all before it.
 void TapeSubmission(const Guest& guest) {
     if (!g_tape.on) return;
     const u32 last = g_tape.submission++;
-    guest.note_from(g_tape.submission);
     guest.recorded();
     auto& [number, progress] = g_tape.through.emplace_back();
     number = last;
@@ -333,15 +418,8 @@ void TapePicture(const Guest& guest) {
 /// Everything is as it was when the tape began. Returns how long each picture took, from when it was through to when the next was.
 std::vector<double> Fly(const Guest& guest, const Options& options, const auto& set_signals) {
     using Clock = std::chrono::steady_clock;
-    u64 labels_kept = 0;
-    for (auto& step : g_tape.steps) { // a label nobody on the card waits for is left out: then the recorder is all there is to wait for
-        if (step.label == 0) continue;
-        const u32* const words = g_tape.words.data() + step.at;
-        const bool kept = guest.waited(words[0] | u64{words[1]} << 32, step.count * 4) != 0;
-        u32& number = kept ? step.number : step.made;
-        number = std::max(number, step.label), labels_kept += kept;
-    }
-    std::printf("%llu writes lie over a label a queue waits for\n", labels_kept);
+    std::printf("%zu kinds of labels to wait for; %llu writes over what no label has followed\n", g_tape.needs.size() - 1, g_tape.not_followed);
+    guest.labels_anew();
     guest.reset_progress();
     const u32 base = guest.through(); // (0 at the first flight)
     if (base != 0) Fail("one flight a run");
@@ -382,22 +460,48 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         sum += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     };
+    u32 last_need = 0;
+    // As the game waits: nothing but the renderer hands in what the label hangs on. (If it never does, that is said, and done here.)
+    const auto wait_label = [&](u32 queue, u32 number) {
+        if (guest.labels_come(queue) >= number) return;
+        const auto from = Clock::now();
+        const auto limit = from + std::chrono::milliseconds{options.limit_ms};
+        auto push = from + std::chrono::milliseconds{100};
+        ++waits;
+        while (guest.labels_come(queue) < number) {
+            look();
+            const auto now = Clock::now();
+            if (now > push) guest.hand_in(), ++pushed, push = now + std::chrono::milliseconds{10};
+            if (now > limit) {
+                std::printf("HANGS: label %u of queue %u does not come, %u have; handed in %u\n", number, queue, guest.labels_come(queue), last);
+                std::fflush(stdout), guest.drain(1000), TellThreads();
+                End(Hangs);
+            }
+            YieldProcessor();
+        }
+        waited += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    const u64 draws_before = guest.draws();
+    const Sampler sampler;
     u32 picture = 0;
     const auto began = Clock::now();
     std::map<std::string, double> work_before;
-    std::map<std::array<u64, 3>, std::pair<double, u32>> who; ///< by place (1 MB), size of the use, submissions since: what was waited for
+    std::map<std::array<u64, 3>, std::pair<double, u32>> who; ///< by place (1 MB) and queue: what was waited for
     for (const auto& step : g_tape.steps) {
         const u32* const words = g_tape.words.data() + step.at;
         switch (step.what) {
         case Tape::Do::Write: {
             const u64 address = words[0] | u64{words[1]} << 32;
             wait_for(step.made, waited_made, guest.made);
-            if (step.number != 0 && guest.through() < step.number) {
-                const double before = waited;
-                const u32 behind = last - step.number;
-                wait_for(step.number, waited, guest.through);
-                auto& [ms, times_here] = who[{address >> 20, step.size, std::min(behind, 99u)}];
-                ms += waited - before, ++times_here;
+            if (step.number != 0 && step.number != last_need) {
+                for (const auto& [queue, number] : g_tape.needs[step.number]) {
+                    const double before = waited;
+                    wait_label(queue, number);
+                    if (waited == before) continue;
+                    auto& [ms, times_here] = who[{address >> 20, queue, 0}];
+                    ms += waited - before, ++times_here;
+                }
+                last_need = step.number;
             }
             for (u64 i = 0; i < step.count; ++i) Word(address + i * 4) = words[2 + i];
             break;
@@ -444,8 +548,9 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::ranges::sort(longest, std::greater{});
     for (size_t i = 0; i < std::min<size_t>(longest.size(), 24); ++i) {
         const auto& [ms, place] = longest[i];
-        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, used by 1 << %llu bytes, %llu submissions before\n", ms / picture, who[place].second, place[0] << 20, place[1], place[2]);
+        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu\n", ms / picture, who[place].second, place[0] << 20, place[1]);
     }
+    std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
     if (picture > 40) {
         std::vector<std::pair<double, std::string>> threads;

@@ -47,6 +47,8 @@
 
 #include <windows.h>
 #include <tlhelp32.h> // (after it)
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib")
 
 #define XXH_INLINE_ALL
 #include <xxhash.h>
@@ -195,10 +197,10 @@ struct Guest {
     int (*queue_idle)(u32){};
     void (*recorded)(){};
     void (*card_done)(){};
-    void (*note_from)(u32){}; ///< (these: ReplayRecord::Flight)
-    void (*last_use)(u64, u64, u32*){};
-    void (*blocks)(u64, u64, int){};
-    int (*waited)(u64, u64){};
+    void (*note)(int){}; ///< (these: ReplayRecord::Flight)
+    int (*last_use)(u64, u64, u32*){};
+    u32 (*labels_come)(u32){};
+    void (*labels_anew)(){};
     u32 (*made)(){};
     void (*expect)(u32, const u64*){};
     u32 (*through)(){};
@@ -210,6 +212,9 @@ struct Guest {
     int (*pictures)(RytyReplay::PictureSink, void*, int){};
     int (*restore)(const RytyReplay::CardPicture*, const void*, const std::uint8_t*){};
     void (*forget)(u64, u64){};
+    int (*is_imported)(u64, u64){};
+    u64 (*draws)(){};
+    void (*import)(u64, u64){};
     u64 (*sections)(){};
     int(GUEST* allocate)(s64, s64, size_t, size_t, int, s64*){};
     int(GUEST* map)(void**, size_t, int, int, s64, size_t){};
@@ -239,10 +244,10 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
     find(gpu, "RytyReplayRecorded", guest.recorded);
     find(gpu, "RytyReplayCardDone", guest.card_done);
-    find(gpu, "RytyReplayNoteFrom", guest.note_from);
+    find(gpu, "RytyReplayNote", guest.note);
     find(gpu, "RytyReplayLastUse", guest.last_use);
-    find(gpu, "RytyReplayBlocks", guest.blocks);
-    find(gpu, "RytyReplayWaited", guest.waited);
+    find(gpu, "RytyReplayLabelsCome", guest.labels_come);
+    find(gpu, "RytyReplayLabelsAnew", guest.labels_anew);
     find(gpu, "RytyReplayMade", guest.made);
     find(gpu, "RytyReplayExpect", guest.expect);
     find(gpu, "RytyReplayThrough", guest.through);
@@ -254,6 +259,9 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayPictures", guest.pictures);
     find(gpu, "RytyReplayRestore", guest.restore);
     find(gpu, "RytyReplayForget", guest.forget);
+    find(gpu, "RytyReplayIsImported", guest.is_imported);
+    find(gpu, "RytyReplayDraws", guest.draws);
+    find(gpu, "RytyReplayImport", guest.import);
     find(gpu, "RytyReplaySections", guest.sections);
     find(kernel, "rTXw65xmLIA", guest.allocate);
     find(kernel, "L-Q3LEjIbgA", guest.map);

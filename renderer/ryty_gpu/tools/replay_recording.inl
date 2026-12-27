@@ -1197,6 +1197,7 @@ int Play(const Options& options) {
             begin_anew();
             Say("all begins anew");
             if (options.flight) {
+                guest.labels_anew(), guest.note(1);
                 g_tape.on = true, g_tape_guest = &guest, in_ring.clear();
                 g_tape.steps.reserve(size_t{pictures} * 400000), g_tape.words.reserve(size_t{pictures} * 6000000); // (or they lie there twice while they grow)
                 for (const auto& [state, number] : scene->queues) g_tape.rings.emplace_back(state.ring, state.ring + u64{state.ring_words} * 4);
@@ -1414,7 +1415,7 @@ int Play(const Options& options) {
     result.close();
     if (options.flight) {
         g_tape.on = false;
-        guest.note_from(0);
+        guest.note(0);
         std::printf("%u jobs got copies of their blocks, %u pages in all, %u had none; %u entries in tables\n", g_blocks.jobs, g_blocks.pages, g_blocks.without, g_blocks.tables);
         std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
         struct Held {
@@ -1436,7 +1437,25 @@ int Play(const Options& options) {
         };
         Held careful{.look = options.look.empty() ? options.look : options.look / "careful"}, flown{.look = options.look.empty() ? options.look : options.look / "flown"};
         hold(careful);
+        // What the careful run's card came to have of the game's memory it has from the beginning now, as in the game: to register it
+        // took the recorder a third of its time.
+        std::vector<Mapped> with_card;
+        const auto note = [&](u64 begin, u64 end) {
+            for (u64 at = begin; at < end; at += 64 << 10) {
+                if (!guest.is_imported(at, 64 << 10)) continue;
+                if (!with_card.empty() && with_card.back().end == at && (at & 0x1fffff) != 0) {
+                    with_card.back().end = at + (64 << 10);
+                } else {
+                    with_card.push_back({at, at + (64 << 10)});
+                }
+            }
+        };
+        for (const auto& [begin, end] : mapped) note(begin, end);
+        note(Blocks::kAt, Blocks::kAt + Blocks::kSize);
         begin_anew();
+        u64 imported = 0;
+        for (const auto& [begin, end] : with_card) guest.import(begin, end - begin), imported += end - begin;
+        std::printf("%.0f MB of the game's memory are with the card already, in %zu pieces\n", double(imported) / (1 << 20), with_card.size());
         for (const auto& [state, number] : first_queues) Word(state.read_pointer) = state.read_value, guest.set_queue(number, state.next);
         MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
         GlobalMemoryStatusEx(&memory);

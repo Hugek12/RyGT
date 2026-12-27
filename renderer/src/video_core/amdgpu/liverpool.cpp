@@ -1901,6 +1901,12 @@ void Liverpool::SyncRecorder(std::string_view reason) {
 void Liverpool::RecordLabelWrite(VAddr address, std::vector<u8> value,
                                  Common::UniqueFunction<void>&& work) {
     RYTY_JOURNAL(Label(u32(curr_qid), address, value.data(), value.size())); // DIAG-SGT-522
+#ifdef RYGT_REPLAY
+    work = [ticket = Vulkan::ReplayRecord::Flight::NewLabel(u32(curr_qid), curr_qid == 0 ? 0 : GuestLane(u32(curr_qid) - 1)), work = std::move(work)]() mutable {
+        const Vulkan::ReplayRecord::Flight::LabelScope label{ticket};
+        work();
+    };
+#endif
     if (waiting_queues != 0) { // PERF-SGT-028: a write over a label a compute queue waits on
         for (size_t slot = 0; slot < waited_labels.size(); ++slot) {
             const VAddr waited = waited_labels[slot];

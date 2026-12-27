@@ -24,6 +24,7 @@
 #include <xmmintrin.h>
 
 #include "common/logging/log.h"
+#include "common/perf_monitor.h"
 #include "core/guest_hash.h"
 #include "core/memory.h"
 #include "ryty_gpu/gt7_late_frames.h"
@@ -358,6 +359,23 @@ __declspec(dllexport) void RytyReplayForget(u64 address, u64 size) {
     }
 }
 
+/// Draws recorded so far.
+__declspec(dllexport) u64 RytyReplayDraws() {
+    return Common::GetWorkCounters().draws.load();
+}
+/// The card has this memory already.
+__declspec(dllexport) int RytyReplayIsImported(u64 address, u64 size) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    auto* const direct = rasterizer ? rasterizer->GetBufferCache().GetDirectMemory() : nullptr;
+    return direct && direct->ReplayIsImported(address, size) ? 1 : 0;
+}
+/// It gets it now: a game's memory has long been with the card when it races.
+__declspec(dllexport) void RytyReplayImport(u64 address, u64 size) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    auto* const direct = rasterizer ? rasterizer->GetBufferCache().GetDirectMemory() : nullptr;
+    if (direct) liverpool->SendCommand<true>([&] { direct->EnsureImported(address, size); });
+}
+
 /// One level of a picture the card had when a series began (File: card-pictures.bin). After RytyReplayDrain, before the first submission.
 __declspec(dllexport) int RytyReplayRestore(const RytyReplay::CardPicture* head, const void* info, const u8* bytes) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
@@ -393,18 +411,17 @@ __declspec(dllexport) void RytyReplayResetProgress() {
     Vulkan::ReplayRecord::ResetProgress();
 }
 
-__declspec(dllexport) void RytyReplayNoteFrom(u32 submission) {
-    Vulkan::ReplayRecord::Flight::NoteFrom(submission);
+__declspec(dllexport) void RytyReplayNote(int on) {
+    Vulkan::ReplayRecord::Flight::Note(on != 0);
 }
-__declspec(dllexport) void RytyReplayLastUse(u64 address, u64 size, u32* use_of) {
-    const auto use = Vulkan::ReplayRecord::Flight::LastUse(address, size);
-    use_of[0] = use.card, use_of[1] = use.made, use_of[2] = use.bits, use_of[3] = use.label;
+__declspec(dllexport) int RytyReplayLastUse(u64 address, u64 size, u32* labels) {
+    return Vulkan::ReplayRecord::Flight::LastUse(address, size, labels) ? 1 : 0;
 }
-__declspec(dllexport) int RytyReplayWaited(u64 address, u64 size) {
-    return Vulkan::ReplayRecord::Flight::Waited(address, size) ? 1 : 0;
+__declspec(dllexport) u32 RytyReplayLabelsCome(u32 queue) {
+    return Vulkan::ReplayRecord::Flight::LabelsCome(queue);
 }
-__declspec(dllexport) void RytyReplayBlocks(u64 begin, u64 end, int flies) {
-    Vulkan::ReplayRecord::Flight::Blocks(begin, end, flies != 0);
+__declspec(dllexport) void RytyReplayLabelsAnew() {
+    Vulkan::ReplayRecord::Flight::Reset();
 }
 __declspec(dllexport) u32 RytyReplayMade() {
     return Vulkan::ReplayRecord::Flight::Made();

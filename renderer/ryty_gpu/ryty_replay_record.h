@@ -43,27 +43,33 @@ bool Ask(u32 most = 1) noexcept;
 u64 Progress(u32 queue) noexcept;
 void ResetProgress() noexcept;
 
-/// A series at full speed (ryty-replay --flight). While it is played carefully, each page of the game's memory notes the last
-/// submission that used it. Then nothing is waited for but, before a page is written, that the card is through with that one.
+/// A series at full speed (ryty-replay --flight). The game writes over memory once the label of the job that used it has come, and when
+/// that comes is the renderer's affair: with the card's work or, for a compute queue's, often before. So while the series is played
+/// carefully each piece of the game's memory notes the label that comes next on the queue that uses it, and in the flight that one is
+/// waited for, no more.
 namespace Flight {
-void NoteFrom(u32 submission) noexcept; ///< what is used from now on is this one's; 0: nothing is noted
-enum class By { Reader, Writer, Label };
-void Used(VAddr address, u64 size, By by = By::Reader) noexcept;
-struct Use {
-    u32 card, made; ///< the submission the card, or only the recorder, has to be through with
-    u32 bits;       ///< the card's was of 1 << so many bytes
-    u32 label;      ///< and that wrote a label into a block: the card has to be through with it only if a queue waits for such a one (Waited)
+void Note(bool on) noexcept;
+void Used(VAddr address, u64 size) noexcept;                   ///< by the job the recorder is at
+void UsedBy(u32 queue, VAddr address, u64 size) noexcept;      ///< by the decoder, for this queue
+/// `labels`: by queue, how many of its labels have to have come (64). False: used by something no label has followed yet.
+bool LastUse(VAddr address, u64 size, u32* labels) noexcept;
+u32 LabelsCome(u32 queue) noexcept;
+void Reset() noexcept;                                         ///< the labels are counted anew. Only while nothing is under way
+struct Ticket {
+    u32 queue = 0, number = 0, lane = 0;
 };
-Use LastUse(VAddr address, u64 size) noexcept;
-/// GT7's jobs take small blocks from here and give them back when they are done. While it was recorded each was done before the next
-/// began, so all took the same block, and here each would wait for the one before. So what is read there is copied when it is
-/// recorded, and (`flies`) the labels there are not written, unless a queue has waited for one at that place.
-void Blocks(VAddr begin, VAddr end, bool flies) noexcept;
-bool CopiesBlock(VAddr address, u64 size) noexcept;
-bool LeavesLabelOut(VAddr address) noexcept;
-void NoteWaited(VAddr address) noexcept;
-bool Waited(VAddr address, u64 size) noexcept;
-/// Once each queue's count (Progress) has come so far, the recorder tells when the card is through with all until there. In order.
+/// Around what the recorder does for a label. It has come at the end of this, unless its signal was put off (PutOff).
+class LabelScope {
+public:
+    explicit LabelScope(const Ticket& ticket) noexcept;
+    ~LabelScope();
+};
+Ticket NewLabel(u32 queue, u32 lane) noexcept; ///< decoded
+Ticket TakeLabel() noexcept;                   ///< the one the recorder is at, once; number 0: none
+void PutOff() noexcept;
+void Come(const Ticket& ticket) noexcept;
+/// Once each queue's count (Progress) has come so far, the recorder tells that it has made all until there, and then when the card is
+/// through with it. In order.
 void Expect(u32 submission, const u64* progress);
 u32 Through() noexcept; ///< the last one the card is through with
 u32 Made() noexcept;    ///< and the recorder
