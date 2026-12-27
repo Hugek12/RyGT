@@ -479,6 +479,21 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         if (number != 0) guest.expect(number, progress.data());
     }
     guest.expect(g_tape.submission, g_tape.before.data());
+    if (const char* const at = std::getenv("RYTY_REPLAY_BLOCKS")) { // what of one picture cannot be written before the drawing of it or of the one before is through
+        const u32 wanted = u32(std::atoi(at));
+        u32 number = 0, last = 0;
+        for (const auto& step : g_tape.steps) {
+            if (step.what == Tape::Do::Picture) ++number;
+            if (step.what == Tape::Do::Submit || step.what == Tape::Do::DingDong) last = step.number;
+            if (step.what != Tape::Do::Write || number != wanted) continue;
+            for (const auto& need : g_tape.needs[step.number]) {
+                u32 of = 0;
+                while (of < g_tape.labels.size() && g_tape.labels[of][need.queue] < need.number) ++of;
+                if (need.queue != 0 || of + 1 < number) continue;
+                std::printf("blocks %#llx %u words, %u pictures ago, from %u, after submission %u, used in %u, may wait for %u\n", g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32, u32(step.count), number - of, step.from, last, need.submission, step.until);
+            }
+        }
+    }
     u64 waits = 0, waits_made = 0, pushed = 0;
     double waited_made = 0, waited = 0, waited_pace = 0;
     std::vector<Clock::time_point> done, recorded, handed_in, first_in; ///< by picture: through, recorded, its last and its first submission handed in

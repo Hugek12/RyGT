@@ -34,6 +34,7 @@
 #include "common/game_title.h"
 #include "common/guest_clock.h"
 #include "common/logging/log.h"
+#include "common/perf_monitor.h"
 #include "common/ryty_config.h"
 #include "common/scm_rev.h"
 #include "common/scope_exit.h"
@@ -55,6 +56,7 @@
 
 #include <windows.h>
 #include <intrin.h>
+#include <tlhelp32.h>
 
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 
@@ -1027,6 +1029,61 @@ u32 Through() noexcept {
 }
 } // namespace Flight
 
+namespace {
+/// What each named thread has worked so far, in milliseconds (one that waits in a loop counts as working). As ryty-replay's.
+std::map<std::wstring, double> ThreadWork() {
+    std::map<std::wstring, double> work;
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry{.dwSize = sizeof(entry)};
+    for (BOOL more = Thread32First(all, &entry); more; more = Thread32Next(all, &entry)) {
+        if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
+        const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+        if (!thread) continue;
+        PWSTR name = nullptr;
+        FILETIME made, ended, kernel, user;
+        if (SUCCEEDED(GetThreadDescription(thread, &name)) && name && *name && GetThreadTimes(thread, &made, &ended, &kernel, &user)) {
+            const auto ms = [](const FILETIME& time) { return double(u64{time.dwHighDateTime} << 32 | time.dwLowDateTime) / 1e4; };
+            work[name] += ms(kernel) + ms(user);
+        }
+        if (name) LocalFree(name);
+        CloseHandle(thread);
+    }
+    CloseHandle(all);
+    return work;
+}
+
+std::atomic<u64> g_pictures{}; ///< of the game, since it began
+
+/// threads.txt beside the recordings: every five seconds what the renderer's threads have worked a picture. A flight of the same
+/// stretch is measured against it.
+void TellThreads(std::stop_token stop) {
+    std::ofstream file{Root() / "threads.txt", std::ios::binary};
+    auto then = Clock::now();
+    auto work = ThreadWork();
+    u64 pictures = g_pictures.load(), draws = Common::GetWorkCounters().draws.load();
+    while (!stop.stop_requested()) {
+        std::this_thread::sleep_for(std::chrono::seconds{5});
+        const auto now = Clock::now();
+        auto work_now = ThreadWork();
+        const u64 pictures_now = g_pictures.load(), draws_now = Common::GetWorkCounters().draws.load();
+        if (const double count = double(pictures_now - pictures); count > 0) {
+            std::vector<std::pair<double, std::wstring>> threads;
+            for (const auto& [name, ms] : work_now) threads.emplace_back((ms - work[name]) / count, name);
+            std::ranges::sort(threads, std::greater{});
+            std::time_t clock = std::time(nullptr);
+            std::tm local{};
+            localtime_s(&local, &clock);
+            file << fmt::format("{:02}:{:02}:{:02} {}{:.2f} ms a picture, {:.0f} draws; work:", local.tm_hour, local.tm_min, local.tm_sec,
+                                g_state.load() == State::Off ? "" : "(recording) ",
+                                std::chrono::duration<double, std::milli>(now - then).count() / count, double(draws_now - draws) / count);
+            for (size_t i = 0; i < std::min<size_t>(threads.size(), 14); ++i) file << fmt::format(" {} {:.2f},", Narrow(threads[i].second), threads[i].first);
+            file << std::endl;
+        }
+        then = now, work = std::move(work_now), pictures = pictures_now, draws = draws_now;
+    }
+}
+} // namespace
+
 double PictureTime() noexcept {
     return g_most > 1 && g_state.load(std::memory_order_acquire) != State::Off ? kPictureTime : 0;
 }
@@ -1118,6 +1175,10 @@ void DingDong(u32 queue, VAddr ring, u32 ring_words, u32 from, u32 to) noexcept 
 }
 
 void SubmitDone(const u32* next_offsets) noexcept {
+    if (g_pictures.fetch_add(1, std::memory_order_relaxed) == 0 && !Root().empty()) {
+        static std::jthread tells{TellThreads};
+        tells.detach();
+    }
     const State state = g_state.load(std::memory_order_acquire);
     if (state == State::Off) return;
     try {
