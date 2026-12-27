@@ -993,6 +993,16 @@ int Play(const Options& options) {
         for (const auto& [state, number] : scene->queues) {
             if (!guest.queue_idle(number)) std::printf("  queue %u is not through\n", number);
         }
+        for (const auto& [event, body] : scene->recorded.events) { // what a queue that stands has been given other than the game had it
+            if (Kind(event.kind) != Kind::CommandBuffer || event.number + 200 < before || event.number >= before || event.queue == 0 || guest.queue_idle(event.queue)) continue;
+            const auto commands = Recorded::As<RytyReplay::Commands>(body);
+            if (event.bytes < sizeof(commands) + u64{commands.words} * 4) continue;
+            for (u32 word = 0, shown = 0; word < commands.words && shown < 12; ++word) {
+                u32 theirs;
+                std::memcpy(&theirs, body + sizeof(commands) + word * 4, 4);
+                if (Word(commands.address + word * 4) != theirs) std::printf("  commands at %#llx, word %u: %#x, in the game %#x\n", commands.address, word, Word(commands.address + word * 4), theirs), ++shown;
+            }
+        }
     };
 
     // What the game wrote for a submission, just before it. Work of the same queue may still have to read what lies there.
@@ -1008,11 +1018,16 @@ int Play(const Options& options) {
     const auto catch_up = [&](u64 number_now) {
         bool behind = false;
         const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
+        auto push = std::chrono::steady_clock::now() + std::chrono::milliseconds{5};
         for (u32 of = 0; of < decoded.size(); ++of) {
             while (guest.progress(of) < decoded[of]) {
                 behind = true;
+                if (const auto now = std::chrono::steady_clock::now(); now > push) { // a label may hang on work that is recorded and not handed in
+                    guest.hand_in();
+                    push = now + std::chrono::milliseconds{5};
+                }
                 if (std::chrono::steady_clock::now() > limit) {
-                    std::printf("loop %u, before event %llu: queue %u is at %llu, in the game it was at %llu\n", loop_now, number_now, of, guest.progress(of), decoded[of]);
+                    std::printf("loop %u, before event %llu: queue %u is at %llu, in the game it was at %llu\n", loop_now, number_now, of, guest.progress(of), decoded[of]); TellThreads();
                     tell_waits(number_now);
                     End(Hangs);
                 }
@@ -1157,14 +1172,14 @@ int Play(const Options& options) {
         void* at = reinterpret_cast<void*>(Blocks::kAt);
         if (IsMapped(mapped, Blocks::kAt, 4096)) Fail("the game has memory where the jobs' copies would lie");
         if (guest.allocate(0, s64{64} << 30, Blocks::kSize, 64 << 10, 3, &place) != 0 || guest.map(&at, Blocks::kSize, 0x33, 0x10, place, 0) != 0 || at != reinterpret_cast<void*>(Blocks::kAt)) Fail("no memory for the jobs' copies");
-        g_blocks.on = true;
+        g_blocks.on = true, g_blocks.mapped = &mapped;
     }
     const auto begin_anew = [&] {
         for (const auto& [begin, end] : mapped) guest.forget(begin, end - begin);
         if (g_blocks.on) { // the tape has only what changes
             guest.forget(Blocks::kAt, Blocks::kSize);
             std::memset(reinterpret_cast<void*>(Blocks::kAt), 0, std::min(Blocks::kSize, u64{g_blocks.jobs} * Blocks::kEach));
-            g_blocks.jobs = 0, g_blocks.entered.clear(), g_blocks.entered_in.clear(), g_blocks.points_to.clear(), g_blocks.entries.clear();
+            g_blocks.jobs = 0, g_blocks.entered.clear(), g_blocks.entered_in.clear(), g_blocks.lows.clear(), g_blocks.points_to.clear(), g_blocks.entries.clear();
         }
         LayMemory(options, mapped, game_pages, true);
         g_versions = {};

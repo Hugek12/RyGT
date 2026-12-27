@@ -54,6 +54,7 @@ struct Blocks {
     /// The game also enters descriptions of buffers in the blocks into tables elsewhere. Those point to a copy, too: by the address of
     /// the word, what the game has there. It is left alone while the game's is the same.
     std::unordered_map<u64, u32> entered;
+    std::set<u64> lows;                ///< the first word of each such address
     std::set<u64> entered_in;          ///< pages
     std::vector<u64> entries;          ///< written since the last submission, or what they point to was
     std::map<u64, std::set<u64>> points_to; ///< by page of the blocks: entries
@@ -64,6 +65,8 @@ struct Blocks {
     static bool Inside(u64 address) { return address >= kBlocks && address < kBlocksEnd; }
     void CopyPage(u64 page, u64 to, const std::set<u64>& reached);
     static void Turn(u32* words, size_t count, u64 to, const std::set<u64>& reached);
+    void Enter(u64 at, u64 to, const std::set<u64>& reached);
+    const std::vector<Mapped>* mapped = nullptr;
     void Tables(); ///< before a submission
     std::array<u32, 2> Theirs(u64 at) const { ///< two words as the game has them
         const auto of = [&](u64 word) { const auto it = entered.find(word); return it == entered.end() ? Word(word) : it->second; };
@@ -82,6 +85,7 @@ struct Blocks {
 Blocks g_blocks;
 const Guest* g_tape_guest = nullptr;
 
+void Put(u64 address, u32 value);
 /// Memory as the game's CPU writes it: only the words that change. `ring`: a queue's, which the decoder alone reads: the submission that
 /// had these words before.
 void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
@@ -115,7 +119,12 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
                 if (at + 4 < bytes) Put(address + at + 4, from + at + 4, bytes - at - 4, ring);
                 return;
             }
-            g_blocks.entered.erase(it);
+            // The other half of the address is the game's again, too, though it may not have changed.
+            const u64 low = g_blocks.lows.contains(address + at) ? address + at : address + at - 4, other = low == address + at ? low + 4 : low;
+            const auto half = g_blocks.entered.find(other);
+            const std::optional<u32> theirs = half == g_blocks.entered.end() ? std::nullopt : std::optional{half->second};
+            g_blocks.lows.erase(low), g_blocks.entered.erase(address + at), g_blocks.entered.erase(other);
+            if (theirs) Put(other, *theirs);
         }
     }
     for (u64 at = 0; at < bytes;) {
@@ -161,27 +170,57 @@ void Put(u64 address, u32 value) {
 
 void Blocks::Move(std::vector<u32>& ring, u64 event) {
     if (!on) return;
-    std::set<u64> reached;
-    std::vector<u64> open;
-    const auto look = [&](const u32* words, size_t count) {
+    std::set<u64> reached, opened, called; ///< pages, those that are pointed to, and command buffers elsewhere, which may lead back into the blocks
+    std::vector<u64> open, there;  ///< (there: words in those that do)
+    std::vector<std::pair<u64, u32>> open_there;
+    const auto look = [&](const auto& word, size_t count, u64 from) {
         for (size_t i = 0; i + 1 < count; ++i) {
-            if (!Points(words + i)) continue;
-            const u64 page = PageOf(words[i]);
-            for (const u64 one : {page, page + 4096}) { // (what begins near a page's end goes on in the next)
-                if (one < kBlocksEnd && reached.insert(one).second && one == page) open.push_back(one);
+            const std::array<u32, 2> two{word(i), word(i + 1)};
+            if (Points(two.data())) {
+                const u64 page = PageOf(two[0]);
+                if (opened.insert(page).second) open.push_back(page);
+                reached.insert(page);
+                if (page + 4096 < kBlocksEnd) reached.insert(page + 4096); // (what begins near a page's end goes on in the next)
+                if (from != 0) there.push_back(from + i * 4);
+            } else if ((two[0] & 0xffffff00) == 0xc0023f00 && i + 3 < count) { // a call
+                const u64 address = two[1] | u64{word(i + 2) & 0xffff} << 32;
+                const u32 words = word(i + 3) & 0xfffff;
+                if (address > 0x100000000 && !Inside(address) && IsMapped(*mapped, address, u64{words} * 4) && called.insert(address).second) open_there.emplace_back(address, words);
             }
         }
     };
-    look(ring.data(), ring.size());
-    if (open.empty()) {
+    look([&](size_t i) { return ring[i]; }, ring.size(), 0);
+    size_t next = 0, next_there = 0;
+    while (next < open.size() || next_there < open_there.size()) {
+        if (next < open.size()) {
+            const auto* const words = reinterpret_cast<const u32*>(open[next++]);
+            look([&](size_t i) { return words[i]; }, 1024, 0);
+        } else {
+            const auto [address, count] = open_there[next_there++];
+            look([&](size_t i) { return Theirs(address + i * 4)[0]; }, count, address);
+        }
+    }
+    if (reached.empty()) {
         ++without;
         return;
     }
-    for (size_t next = 0; next < open.size(); ++next) look(reinterpret_cast<const u32*>(open[next]), 1024);
     const u64 to = kAt + u64{jobs++} * kEach % kSize;
     for (const u64 page : reached) CopyPage(page, to, reached);
     Turn(ring.data(), ring.size(), to, reached);
+    for (const u64 at : there) Enter(at, to, reached);
     copies[event] = {.to = to, .pages = std::move(reached)};
+}
+
+/// A word pair of the game's outside of the blocks points to the copy.
+void Blocks::Enter(u64 at, u64 to, const std::set<u64>& reached) {
+    auto words = Theirs(at);
+    const auto theirs = words;
+    entered.erase(at), entered.erase(at + 4), lows.erase(at);
+    Turn(words.data(), 2, to, reached);
+    Put(at, words.data(), 8);
+    if (!g_tape.on) return; // (warming up: nobody looks after it)
+    entered[at] = theirs[0], entered[at + 4] = theirs[1], lows.insert(at);
+    entered_in.insert(at >> 12), entered_in.insert((at + 4) >> 12);
 }
 
 /// What points into the pages points to their copies.
@@ -221,13 +260,9 @@ void Blocks::Tables() {
     const u64 to = kAt + u64{jobs++} * kEach % kSize;
     for (const u64 page : reached) CopyPage(page, to, reached);
     for (const u64 at : found) {
-        auto words = Theirs(at);
-        const auto theirs = words;
-        entered.erase(at), entered.erase(at + 4);
-        Turn(words.data(), 2, to, reached);
-        Put(at, words.data(), 8);
-        entered[at] = theirs[0], entered[at + 4] = theirs[1], entered_in.insert(at >> 12);
-        points_to[PageOf(theirs[0])].insert(at), points_to[PageOf(theirs[0]) + 4096].insert(at);
+        Enter(at, to, reached);
+        const u64 page = PageOf(Theirs(at)[0]);
+        points_to[page].insert(at), points_to[page + 4096].insert(at);
         ++tables;
     }
     entries.clear();

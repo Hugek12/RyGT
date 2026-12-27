@@ -49,6 +49,7 @@ void RytyReplaySetSignals(bool in_race, bool running, bool on_track, bool idle_d
 
 /// The recorder's: what waits to go back to the game's memory goes now, small pictures included. Then the card finishes.
 void NativeRenderer::ReplayHandIn() {
+    SubmitAsync(); // the compute lanes
     r.scheduler.Flush();
 }
 
