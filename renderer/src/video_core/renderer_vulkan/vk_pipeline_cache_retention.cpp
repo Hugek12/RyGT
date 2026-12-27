@@ -85,7 +85,7 @@ void PipelineCache::TrimUnusedPipelines() {
     bool commit_pressure = false; // FIX-SGT-275
     u64 ram_available = 0;
     u64 commit_available = 0;
-    bool spares_paused = true; // FIX-SGT-524
+    bool spares_race = true; // FIX-SGT-524
 #ifdef _WIN32
     MEMORYSTATUSEX ram{};
     ram.dwLength = sizeof(ram);
@@ -94,7 +94,7 @@ void PipelineCache::TrimUnusedPipelines() {
         commit_available = ram.ullAvailPageFile; // commit left, despite the name
         ram_pressure = SystemRamUnderPressure(ram.ullAvailPhys, ram.ullTotalPhys);
         commit_pressure = SystemCommitUnderPressure(ram.ullAvailPageFile, ram.ullTotalPageFile);
-        spares_paused = !ram_pressure && !SystemCommitNearlyGone(ram.ullAvailPageFile, ram.ullTotalPageFile);
+        spares_race = !ram_pressure && !SystemCommitNearlyGone(ram.ullAvailPageFile, ram.ullTotalPageFile);
     }
 #endif
     // FIX-SGT-275: RAM or commit; both mean the game is about to page or fail an allocation.
@@ -155,10 +155,13 @@ void PipelineCache::TrimUnusedPipelines() {
         const char* env = std::getenv("SHADGT_PIPELINE_IDLE_RAM_S");
         return seconds{env && *env ? std::max<long long>(1, std::strtoll(env, nullptr, 10)) : 10};
     }();
-    const auto idle_now = system_pressure ? std::min(idle, idle_ram) : idle;
-    static PausedRace paused_race; // FIX-SGT-524 (this function's thread only)
-    const auto spared = paused_race.Cutoff(now, idle_now, RytyGtsInRace(), RytyRaceRunning() || !RytyRaceStartSignal());
-    auto cutoff = spares_paused ? spared : now - idle_now;
+    // FIX-SGT-524: not in a race, while memory is not nearly gone. With 3.7 GB of commit left GT7 lost 2,000 pipelines at once,
+    // 1,500 of them gave back 165 MB, and 646 were built again within two minutes, their draws skipped meanwhile. What the race
+    // has used stays then; under video memory pressure the 120 s hold as before, without the time the race is paused.
+    static PausedRace race; // (this function's thread only)
+    const auto in_race_cutoff = race.Cutoff(now, idle, RytyGtsInRace(), RytyRaceRunning() || !RytyRaceStartSignal());
+    auto cutoff = now - (system_pressure ? std::min(idle, idle_ram) : idle);
+    if (spares_race && RytyGtsInRace()) cutoff = vram_pressure ? in_race_cutoff : race.SinceRace(in_race_cutoff);
     if (tour_step != 0) { // FEAT-SGT-392
         cutoff = std::max(cutoff, steady_clock::time_point{steady_clock::duration{tour_step}} - seconds{2});
     }
