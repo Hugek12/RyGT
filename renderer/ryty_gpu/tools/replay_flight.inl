@@ -805,8 +805,9 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     u32 drawing_before = 0;
     u64 not_waited = 0;
     // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: no job does.
-    // 1 unless it is given: a job that goes on from what it wrote last would find it written already, and go on from there.
-    const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 1u; }();
+    // 9 unless it is given. 1: a job that goes on from what it wrote last would find it written already, and go on from there. 8: the
+    // game hands in many of its jobs without waiting; were each to wait for all before it, a picture took 20 ms.
+    const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 9u; }();
     const auto not_known = [&](const Tape::Step& step, const Tape::Need& need) {
         if (strict & 2) return false;
         // Only there: of other things the game has a single copy, and waits for the label behind what draws with it (0x10a9d32d00: the trees).
