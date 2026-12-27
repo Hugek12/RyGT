@@ -934,7 +934,7 @@ int Play(const Options& options) {
                 continue;
             }
             const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{options.limit_ms};
-            while (std::memcmp(reinterpret_cast<const void*>(address), label->value, label->bytes) != 0) {
+            while (std::memcmp(reinterpret_cast<const void*>(g_blocks.There(address, label->number)), label->value, label->bytes) != 0) {
                 if (std::chrono::steady_clock::now() > limit) {
                     std::printf("a label at %#llx does not come before its memory is written over\n", address);
                     End(Hangs);
@@ -1063,7 +1063,7 @@ int Play(const Options& options) {
                         if (!last || !last->tells || came.contains(last->number)) continue;
                         const u32 size = u32(std::min<u64>(last->bytes, at + 4096 - address)), word = u32(address - at) / 4;
                         const auto* const captured = reinterpret_cast<const std::uint8_t*>(wanted.data()) + (address - at);
-                        const auto* const there = reinterpret_cast<const void*>(address);
+                        const auto* const there = reinterpret_cast<const void*>(g_blocks.There(address, last->number));
                         const auto set = [&](bool to) { for (u32 one = 0; one < (size + 3) / 4 && word + one < 1024; ++one) changed[word + one] = to; };
                         const bool is_label = std::memcmp(captured, last->value, size) == 0;
                         const bool moved = changed[word] || (size > 4 && word + 1 < 1024 && changed[word + 1]);
@@ -1079,7 +1079,7 @@ int Play(const Options& options) {
                             return std::ranges::any_of(labels_here->second, [&](u32 number) {
                                 const LabelCame& later = scene->labels[number];
                                 return later.address == address && later.number > last->number && later.bytes >= size && std::memcmp(later.value, last->value, size) != 0 &&
-                                       std::memcmp(there, later.value, size) == 0;
+                                       std::memcmp(reinterpret_cast<const void*>(g_blocks.There(address, later.number)), later.value, size) == 0;
                             });
                         };
                         while (!(here = std::memcmp(there, last->value, size) == 0) && !(past = gone_on()) && std::chrono::steady_clock::now() < limit) YieldProcessor();
@@ -1095,6 +1095,7 @@ int Play(const Options& options) {
                             End(Hangs);
                         }
                         if (here) came.insert(last->number);
+                        if (here && there != reinterpret_cast<const void*>(address)) Put(address, last->value, size & ~3u); // where the game has it
                         late += maybe && !here;
                         set(here && !is_label);
                     }
@@ -1151,9 +1152,20 @@ int Play(const Options& options) {
     u32 rings_moved = 0; ///< (--flight) queues that did not go on where they were
     const u32 warm = goes_on ? std::min(options.warm, loops) : 0;
     if (options.flight && warm == 0) Fail("--flight is for a series that is warmed up");
-    if (options.flight) guest.blocks(kBlocks, kBlocksEnd, 0);
+    if (options.flight) {
+        s64 place = -1;
+        void* at = reinterpret_cast<void*>(Blocks::kAt);
+        if (IsMapped(mapped, Blocks::kAt, 4096)) Fail("the game has memory where the jobs' copies would lie");
+        if (guest.allocate(0, s64{64} << 30, Blocks::kSize, 64 << 10, 3, &place) != 0 || guest.map(&at, Blocks::kSize, 0x33, 0x10, place, 0) != 0 || at != reinterpret_cast<void*>(Blocks::kAt)) Fail("no memory for the jobs' copies");
+        g_blocks.on = true;
+    }
     const auto begin_anew = [&] {
         for (const auto& [begin, end] : mapped) guest.forget(begin, end - begin);
+        if (g_blocks.on) { // the tape has only what changes
+            guest.forget(Blocks::kAt, Blocks::kSize);
+            std::memset(reinterpret_cast<void*>(Blocks::kAt), 0, std::min(Blocks::kSize, u64{g_blocks.jobs} * Blocks::kEach));
+            g_blocks.jobs = 0, g_blocks.entered.clear(), g_blocks.entered_in.clear(), g_blocks.points_to.clear(), g_blocks.entries.clear();
+        }
         LayMemory(options, mapped, game_pages, true);
         g_versions = {};
         for (const auto& [event, body] : next->recorded.events) {
@@ -1161,6 +1173,7 @@ int Play(const Options& options) {
         }
         pictures_back();
     };
+    std::map<u32, std::deque<std::pair<u32, u32>>> in_ring; ///< (--flight) by queue: submissions and their words
     std::vector<Queue> first_queues; ///< (--flight) of the first picture on the tape
     for (u32 turn = 0; turn < loops + warm; ++turn) {
         const bool warming = turn < warm;
@@ -1169,7 +1182,8 @@ int Play(const Options& options) {
             begin_anew();
             Say("all begins anew");
             if (options.flight) {
-                g_tape.on = true, g_tape_guest = &guest;
+                g_tape.on = true, g_tape_guest = &guest, in_ring.clear();
+                for (const auto& [state, number] : scene->queues) g_tape.rings.emplace_back(state.ring, state.ring + u64{state.ring_words} * 4);
                 TapeSubmission(guest);
                 g_tape.through.clear(); // (nothing is before the first)
             }
@@ -1211,6 +1225,16 @@ int Play(const Options& options) {
                 guest.disturb(disturb.address, disturb.size, disturb.kind);
             }};
         }
+        g_blocks.copies.clear(), g_blocks.job_of.clear();
+        std::map<u32, std::vector<u64>> jobs_in; ///< by queue
+        std::map<u32, size_t> begun;
+        for (std::map<u32, u64> job; const auto& [event, body] : scene->recorded.events) { // a queue may get the next one while it stands at a wait
+            if (Kind(event.kind) == Kind::DingDong) jobs_in[event.queue].push_back(event.number);
+            if (Kind(event.kind) == Kind::CommandBuffer && event.queue != 0 && !(Recorded::As<RytyReplay::Commands>(body).flags & RytyReplay::Nested)) {
+                if (const size_t number = begun[event.queue]++; number < jobs_in[event.queue].size()) job[event.queue] = jobs_in[event.queue][number];
+            }
+            if (Kind(event.kind) == Kind::Label && job.contains(event.queue)) g_blocks.job_of[event.number] = job[event.queue];
+        }
         for (const auto& [event, body] : scene->recorded.events) {
             switch (Kind(event.kind)) {
             case Kind::Signals: tape_signals(Recorded::As<RytyReplay::SignalState>(body)); break;
@@ -1223,6 +1247,7 @@ int Play(const Options& options) {
                 write_memory(event.number, 0);
                 const auto head = Recorded::As<RytyReplay::SubmitHead>(body);
                 if (g_tape.on) {
+                    g_blocks.Tables();
                     catch_up(event.number), TapeSubmission(guest);
                     g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
                 }
@@ -1241,11 +1266,23 @@ int Play(const Options& options) {
                 const auto queue = std::ranges::find(scene->queues, event.queue, &Queue::number);
                 if (queue == scene->queues.end()) Fail("a compute queue that is not known");
                 const auto* const words = reinterpret_cast<const u32*>(body + sizeof(head));
-                for (u32 i = 0; i < head.words; ++i) {
-                    Put(reinterpret_cast<u64>(reinterpret_cast<u32*>(queue->state.ring) + (head.from + i) % queue->state.ring_words), &words[i], 4, false);
-                }
                 write_memory(event.number, event.queue);
                 give_words(give_words, event.number, event.queue, words, head.words);
+                std::vector<u32> ring(words, words + head.words);
+                g_blocks.Tables();
+                g_blocks.Move(ring, event.number);
+                auto& earlier = in_ring[event.queue]; // the last first
+                u32 before = 0, words_since = head.words;
+                for (const auto& [submission, words_then] : earlier) {
+                    if ((words_since += words_then) + 16 <= queue->state.ring_words) continue;
+                    before = submission;
+                    break;
+                }
+                for (u32 i = 0; i < head.words; ++i) {
+                    Put(reinterpret_cast<u64>(reinterpret_cast<u32*>(queue->state.ring) + (head.from + i) % queue->state.ring_words), &ring[i], 4, &before);
+                }
+                earlier.push_front({g_tape.submission + 1, head.words});
+                if (earlier.size() > 256) earlier.pop_back();
                 if (g_tape.on) {
                     catch_up(event.number), TapeSubmission(guest);
                     g_tape.steps.push_back({.what = Tape::Do::DingDong, .queue = event.queue, .number = g_tape.submission, .count = head.to});
@@ -1362,6 +1399,7 @@ int Play(const Options& options) {
     if (options.flight) {
         g_tape.on = false;
         guest.note_from(0);
+        std::printf("%u jobs got copies of their blocks, %u pages in all, %u had none; %u entries in tables\n", g_blocks.jobs, g_blocks.pages, g_blocks.without, g_blocks.tables);
         std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
         struct Held {
             std::map<std::string, u64> pictures;
@@ -1384,7 +1422,6 @@ int Play(const Options& options) {
         hold(careful);
         begin_anew();
         for (const auto& [state, number] : first_queues) Word(state.read_pointer) = state.read_value, guest.set_queue(number, state.next);
-        guest.blocks(kBlocks, kBlocksEnd, 1);
         Say("the flight begins");
         std::vector<double> flown_times = Fly(guest, options, set);
         if (guest.drain(options.limit_ms) != 0) Fail("the flight does not end");

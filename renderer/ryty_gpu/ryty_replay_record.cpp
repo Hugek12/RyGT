@@ -783,8 +783,11 @@ void CameTo() {
     g_expects.store(false, std::memory_order_release);
 }
 
+std::array<VAddr, 64> g_waits_at{}; ///< by queue, the decoder's alone: it has looked at this label until its next event
+
 void Count(u32 queue) {
     g_progress[queue & 63].fetch_add(1, std::memory_order_release);
+    if (const VAddr label = std::exchange(g_waits_at[queue & 63], 0)) [[unlikely]] Flight::Used(label, 8, Flight::By::Writer);
     if (g_expects.load(std::memory_order_acquire)) [[unlikely]] CameTo();
 }
 
@@ -1005,7 +1008,7 @@ void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
 void CommandBuffer(u32 queue, const u32* words, u64 count, bool nested, bool constants) noexcept {
     Count(queue);
     const auto address = reinterpret_cast<VAddr>(words);
-    NativeRenderer::ReplayMarkRead(address, count * 4);
+    NativeRenderer::ReplayMarkRead(address, count * 4, nested || queue == 0); // (a ring is the decoder's alone)
     if (!g_on.load(std::memory_order_acquire)) return;
     const bool games = count != 0 && Core::RytyMemory::IsGuestReadable(address, count * 4);
     const bool held = games && nested && queue != 0;
@@ -1035,6 +1038,7 @@ void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept {
         if (Flight::LeavesLabelOut(label)) LOG_ERROR(Render, "DIAG-SGT-522: queue {} waits for a label that is left out: {:#x}", queue, label);
         Flight::Used(label, 8, Flight::By::Writer); // it is read again when the recorder comes to it
         Flight::NoteWaited(label);
+        g_waits_at[queue & 63] = label;
     }
     if (!g_on.load(std::memory_order_acquire)) return;
     const bool memory = wait.mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory;

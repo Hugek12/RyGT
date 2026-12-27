@@ -23,6 +23,7 @@ struct Tape {
     std::array<u64, 64> before{}; ///< in the pictures before this one
     u32 submission = 0;
     u64 next = 0; ///< where the last write ends
+    std::vector<std::pair<u64, u64>> rings; ///< written with their jobs alone: what the game had there points to where the jobs were
     bool on = false;
 
     u64 Keep(const void* data, u64 count) {
@@ -33,17 +34,89 @@ struct Tape {
     }
 };
 Tape g_tape;
-constexpr u64 kBlocks = 0x10201e0000, kBlocksEnd = 0x1020200000; ///< (ReplayRecord::Flight::Blocks)
+
+/// GT7's jobs take blocks of 4 KB from here, with a job's commands, constants and labels, and give them back when it is done. While the
+/// game was recorded each job was done before the next began, so all took the same few, and at full speed each would wait for the one
+/// before. So every job gets a copy of its blocks elsewhere (with --flight, in the careful run, too): the blocks lie to one another as
+/// they did, and what points into them is moved along. No job waits for a label of another there; one page holds the last labels of many
+/// jobs side by side, so a label is looked for in the copy of its own job.
+constexpr u64 kBlocks = 0x10201e0000, kBlocksEnd = 0x1020200000;
+struct Blocks {
+    static constexpr u64 kAt = 0x1100000000, kSize = u64{512} << 20, kEach = kBlocksEnd - kBlocks;
+    struct Copy {
+        u64 to = 0;
+        std::set<u64> pages;
+    };
+    std::map<u64, Copy> copies;     ///< of this picture, by the event that handed the job in
+    std::map<u64, u64> job_of;      ///< by a label's event
+    u32 jobs = 0, pages = 0, without = 0, tables = 0;
+    bool on = false;
+    /// The game also enters descriptions of buffers in the blocks into tables elsewhere. Those point to a copy, too: by the address of
+    /// the word, what the game has there. It is left alone while the game's is the same.
+    std::unordered_map<u64, u32> entered;
+    std::set<u64> entered_in;          ///< pages
+    std::vector<u64> entries;          ///< written since the last submission, or what they point to was
+    std::map<u64, std::set<u64>> points_to; ///< by page of the blocks: entries
+
+    static bool Points(const u32* words) { // an address, or a buffer's description with its stride
+        return words[0] >= u32(kBlocks) && words[0] < u32(kBlocksEnd - 1) && (words[1] & 0xffff) == u32(kBlocks >> 32);
+    }
+    static bool Inside(u64 address) { return address >= kBlocks && address < kBlocksEnd; }
+    void CopyPage(u64 page, u64 to, const std::set<u64>& reached);
+    static void Turn(u32* words, size_t count, u64 to, const std::set<u64>& reached);
+    void Tables(); ///< before a submission
+    std::array<u32, 2> Theirs(u64 at) const { ///< two words as the game has them
+        const auto of = [&](u64 word) { const auto it = entered.find(word); return it == entered.end() ? Word(word) : it->second; };
+        return {of(at), of(at + 4)};
+    }
+    static u64 PageOf(u32 low) { return (kBlocks & ~u64{0xffffffff}) | (low & ~4095u); }
+    /// Where the label of that event is written.
+    u64 There(u64 address, u64 label) const {
+        const auto job = job_of.find(label);
+        const auto copy = job == job_of.end() ? copies.end() : copies.find(job->second);
+        return copy == copies.end() || !copy->second.pages.contains(address & ~u64{4095}) ? address : copy->second.to + (address - kBlocks);
+    }
+    /// The job's words in its queue's ring, changed to where its copy is.
+    void Move(std::vector<u32>& ring, u64 event);
+};
+Blocks g_blocks;
 const Guest* g_tape_guest = nullptr;
 
-/// Memory as the game's CPU writes it: only the words that change. `waits`: not a ring's, which the decoder alone reads.
-void Put(u64 address, const void* data, u64 bytes, bool waits = true) {
+/// Memory as the game's CPU writes it: only the words that change. `ring`: a queue's, which the decoder alone reads: the submission that
+/// had these words before.
+void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
     const auto* const from = static_cast<const std::uint8_t*>(data);
     const auto word = [&](u64 at) { u32 value; std::memcpy(&value, from + at, 4); return value; };
     if (!g_tape.on || (address & 3) != 0 || (bytes & 3) != 0) {
         if (g_tape.on) Fail("a write that is not of whole words");
         std::memcpy(reinterpret_cast<void*>(address), data, bytes);
         return;
+    }
+    if (!ring) {
+        for (const auto& [begin, end] : g_tape.rings) {
+            if (address >= end || begin >= address + bytes) continue;
+            if (address < begin) Put(address, data, begin - address);
+            if (address + bytes > end) Put(end, from + (end - address), address + bytes - end);
+            return;
+        }
+    }
+    const bool tables = g_blocks.on && [&] {
+        for (u64 page = address >> 12; page <= (address + bytes - 1) >> 12; ++page) {
+            if (g_blocks.entered_in.contains(page)) return true;
+        }
+        return false;
+    }();
+    if (tables) { // word by word: what the game has there still is left as it is
+        for (u64 at = 0; at < bytes; at += 4) {
+            const auto it = g_blocks.entered.find(address + at);
+            if (it == g_blocks.entered.end()) continue;
+            if (it->second == word(at)) {
+                if (at != 0) Put(address, data, at, ring);
+                if (at + 4 < bytes) Put(address + at + 4, from + at + 4, bytes - at - 4, ring);
+                return;
+            }
+            g_blocks.entered.erase(it);
+        }
     }
     for (u64 at = 0; at < bytes;) {
         if (Word(address + at) == word(at)) {
@@ -54,7 +127,11 @@ void Put(u64 address, const void* data, u64 bytes, bool waits = true) {
         while (at < bytes && Word(address + at) != word(at)) at += 4;
         const u64 count = (at - first) / 4;
         std::array<u32, 4> use{}; ///< card, recorder, bits, label
-        if (waits) g_tape_guest->last_use(address + first, count * 4, use.data());
+        if (ring) {
+            use[1] = *ring;
+        } else {
+            g_tape_guest->last_use(address + first, count * 4, use.data());
+        }
         Tape::Step* const before = g_tape.steps.empty() ? nullptr : &g_tape.steps.back();
         if (before && before->what == Tape::Do::Write && before->number == use[0] && before->made == use[1] && before->label == use[3] && g_tape.next == address + first) { // it goes on
             g_tape.Keep(from + first, count);
@@ -66,10 +143,94 @@ void Put(u64 address, const void* data, u64 bytes, bool waits = true) {
         }
         g_tape.next = address + at;
         for (u64 of = first; of < at; of += 4) Word(address + of) = word(of);
+        if (g_blocks.on && Blocks::Inside(address)) {
+            for (u64 page = (address + first) & ~u64{4095}; page < address + at; page += 4096) {
+                if (const auto it = g_blocks.points_to.find(page); it != g_blocks.points_to.end()) g_blocks.entries.insert(g_blocks.entries.end(), it->second.begin(), it->second.end()), g_blocks.points_to.erase(it);
+            }
+        } else if (g_blocks.on && (address < Blocks::kAt || address >= Blocks::kAt + Blocks::kSize)) {
+            for (u64 of = first; of < at; of += 4) {
+                if (word(of) >= u32(kBlocks) && word(of) < u32(kBlocksEnd - 1)) g_blocks.entries.push_back(address + of);
+                if ((word(of) & 0xffff) == u32(kBlocks >> 32) && ((address + of) & 4095) != 0) g_blocks.entries.push_back(address + of - 4);
+            }
+        }
     }
 }
 void Put(u64 address, u32 value) {
     Put(address, &value, 4);
+}
+
+void Blocks::Move(std::vector<u32>& ring, u64 event) {
+    if (!on) return;
+    std::set<u64> reached;
+    std::vector<u64> open;
+    const auto look = [&](const u32* words, size_t count) {
+        for (size_t i = 0; i + 1 < count; ++i) {
+            if (!Points(words + i)) continue;
+            const u64 page = PageOf(words[i]);
+            for (const u64 one : {page, page + 4096}) { // (what begins near a page's end goes on in the next)
+                if (one < kBlocksEnd && reached.insert(one).second && one == page) open.push_back(one);
+            }
+        }
+    };
+    look(ring.data(), ring.size());
+    if (open.empty()) {
+        ++without;
+        return;
+    }
+    for (size_t next = 0; next < open.size(); ++next) look(reinterpret_cast<const u32*>(open[next]), 1024);
+    const u64 to = kAt + u64{jobs++} * kEach % kSize;
+    for (const u64 page : reached) CopyPage(page, to, reached);
+    Turn(ring.data(), ring.size(), to, reached);
+    copies[event] = {.to = to, .pages = std::move(reached)};
+}
+
+/// What points into the pages points to their copies.
+void Blocks::Turn(u32* words, size_t count, u64 to, const std::set<u64>& reached) {
+    for (size_t i = 0; i + 1 < count; ++i) {
+        if (!Points(words + i) || !reached.contains(PageOf(words[i]))) continue;
+        const u64 now = to + ((kBlocks & ~u64{0xffffffff} | words[i]) - kBlocks);
+        words[i] = u32(now), words[i + 1] = (words[i + 1] & ~0xffffu) | u32(now >> 32);
+    }
+}
+
+void Blocks::CopyPage(u64 page, u64 to, const std::set<u64>& reached) {
+    alignas(64) std::array<u32, 1024> copy;
+    std::memcpy(copy.data(), reinterpret_cast<const void*>(page), sizeof(copy));
+    Turn(copy.data(), copy.size(), to, reached);
+    Put(to + (page - kBlocks), copy.data(), sizeof(copy));
+    ++pages;
+}
+
+void Blocks::Tables() {
+    if (!on) return;
+    std::ranges::sort(entries);
+    const auto [first, last] = std::ranges::unique(entries);
+    entries.erase(first, last);
+    std::set<u64> reached;
+    std::vector<u64> found;
+    for (const u64 at : std::exchange(entries, {})) {
+        if ((at & 4095) == 4092) continue;
+        const auto words = Theirs(at);
+        if (!Points(words.data()) || words[1] >> 16 == 0) continue; // (without a stride: the game's own books)
+        found.push_back(at);
+        for (const u64 page : {PageOf(words[0]), PageOf(words[0]) + 4096}) {
+            if (page < kBlocksEnd) reached.insert(page);
+        }
+    }
+    if (found.empty()) return;
+    const u64 to = kAt + u64{jobs++} * kEach % kSize;
+    for (const u64 page : reached) CopyPage(page, to, reached);
+    for (const u64 at : found) {
+        auto words = Theirs(at);
+        const auto theirs = words;
+        entered.erase(at), entered.erase(at + 4);
+        Turn(words.data(), 2, to, reached);
+        Put(at, words.data(), 8);
+        entered[at] = theirs[0], entered[at + 4] = theirs[1], entered_in.insert(at >> 12);
+        points_to[PageOf(theirs[0])].insert(at), points_to[PageOf(theirs[0]) + 4096].insert(at);
+        ++tables;
+    }
+    entries.clear();
 }
 
 /// Where the renderer's threads stand: module and place in it, for llvm-symbolizer.
