@@ -1320,6 +1320,8 @@ int Play(const Options& options) {
                 if (g_tape.on) {
                     catch_up(event.number), TapeSubmission(guest);
                     guest.submission(g_tape.submission);
+                    auto& jobs = g_tape.before_drawing[g_tape.submission];
+                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue);
                     g_tape.steps.push_back({.what = Tape::Do::DingDong, .queue = event.queue, .number = g_tape.submission, .count = head.to});
                 }
                 guest.ding_dong(event.queue, head.to);

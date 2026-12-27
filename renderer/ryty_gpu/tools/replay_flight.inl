@@ -740,7 +740,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     const auto began = Clock::now();
     std::map<std::string, double> work_before;
     std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
-    double waited_jobs = 0;
+    double waited_jobs = 0, waited_flips = 0;
     u64 held_up = 0;
     // The game has more than ten threads that write; here a second one does what goes to the side, once it may be written.
     std::atomic<u64> came_to{0};  ///< the player is at this step
@@ -804,7 +804,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     bool drawn = false; ///< this picture's drawing is handed in
     u32 drawing_before = 0;
     u64 not_waited = 0;
-    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it.
+    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: no job does.
     // 1 unless it is given: a job that goes on from what it wrote last would find it written already, and go on from there.
     const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 1u; }();
     const auto not_known = [&](const Tape::Step& step, const Tape::Need& need) {
@@ -816,6 +816,15 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const u32 before = picture < back ? 0 : g_tape.labels[picture - back][0];
         const u32 from = step.from & 7;
         return need.queue == 0 && need.number > before && (from == 1 || step.until == 0);
+    };
+    const auto wait_jobs = [&](u32 submission, u32 unless) {
+        const auto jobs = g_tape.before_drawing.find(submission);
+        if (jobs == g_tape.before_drawing.end() || (strict & unless)) return;
+        const double before = waited;
+        for (u32 queue = 1; queue < 64; ++queue) {
+            if (jobs->second[queue] != 0) wait_label({queue, jobs->second[queue], ~0u});
+        }
+        waited_jobs += waited - before;
     };
     auto last_at = Clock::now();
     u32 last_kind = 0;
@@ -861,14 +870,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         case Tape::Do::Submit: {
             if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
-            look(), bring_in(step.number, index);
-            if (const auto jobs = g_tape.before_drawing.find(step.number); jobs != g_tape.before_drawing.end() && !(strict & 4)) {
-                const double before = waited;
-                for (u32 queue = 1; queue < 64; ++queue) {
-                    if (jobs->second[queue] != 0) wait_label({queue, jobs->second[queue], ~0u});
-                }
-                waited_jobs += waited - before;
-            }
+            look(), bring_in(step.number, index), wait_jobs(step.number, 4);
             tell("the drawing, submission %u; the card is at %u, the recorder at %u", step.number, guest.through(), guest.made());
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
@@ -888,9 +890,17 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             wait_for(std::exchange(drawing_before, step.number), waited_pace, guest.through);
             break;
         }
-        case Tape::Do::DingDong: bring_in(step.number, index), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
-        case Tape::Do::Flip: guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
+        case Tape::Do::Flip:
+            // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
+            // (Gt7LateFrames::EndsAtDecode). Shown before, the last of it was missing: the display with the speed and the map.
+            if (const auto drawn_to = std::ranges::find(g_tape.through, drawing_before, [](const auto& entry) { return entry.first; }); drawing_before != 0 && drawn_to != g_tape.through.end()) {
+                const auto from = Clock::now();
+                while (guest.progress(0) < drawn_to->second[0] && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
+                waited_flips += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+            }
+            guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
             drawn = false;
             ends.push_back(last), handed_in.push_back(Clock::now());
@@ -916,7 +926,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const auto& [ms, place] = longest[i];
         std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago, from %llu\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2], place[3]);
     }
-    std::printf("the drawings waited %.2f ms a picture for their jobs\n", waited_jobs / picture);
+    std::printf("showing a picture waited %.2f ms for its end\n", waited_flips / picture);
+    std::printf("drawings and jobs waited %.2f ms a picture for the jobs before them\n", waited_jobs / picture);
     for (const auto& line : diary) std::printf("%s\n", line.c_str());
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
