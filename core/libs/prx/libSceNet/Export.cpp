@@ -2315,11 +2315,34 @@ __attribute__((sysv_abi)) void* probe_delete(void* request, void* callback, void
     return g_delete(request, callback, c, d, e, f);
 }
 
+// FIX-GT7-915: GT7 keeps liveries, helmets, suits and profile photos in folders for downloads (APP_DATA/style,
+// helmetLiverySet, avatar, ...). While it starts it compares the account in APP_DATA/CacheInfo.json with its own
+// and empties them all when that differs, to download everything again. 1.71 without RyGT online writes an empty
+// name there, 1.71 with it and 1.73 the hash of one. So the first start of 1.73 with a save of 1.71, and in 1.71
+// each change between offline and online, deleted these files, and neither has a service that still holds them.
+// The call that empties them ("call rel32") is taken out here, in 1.71 and 1.73.
+bool keep_local_folders() {
+    static const unsigned char call[] = {0xe8, 0x4a, 0x01, 0x00, 0x00, 0xe9, 0x78, 0xff, 0xff, 0xff};
+    static const unsigned char nothing[] = {0x0f, 0x1f, 0x44, 0x00, 0x00};
+    for (const std::uintptr_t offset : {std::uintptr_t{0x3b8cf11}, std::uintptr_t{0x3dd3e81}}) {  // 1.71, 1.73
+        auto* const code = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000 + offset;
+        if (!readable_code(code, sizeof(call)) || std::memcmp(code, call, sizeof(call)) != 0) continue;
+        DWORD old = 0;
+        if (!VirtualProtect(code, sizeof(nothing), PAGE_EXECUTE_READWRITE, &old)) return false;
+        std::memcpy(code, nothing, sizeof(nothing));
+        VirtualProtect(code, sizeof(nothing), old, &old);
+        FlushInstructionCache(GetCurrentProcess(), code, sizeof(nothing));
+        return true;
+    }
+    return false;
+}
+
 void install_offline_items() {
     static std::once_flag once;
     std::call_once(once, [] {
         const char* off = std::getenv("RYGT_GT7_OFFLINE_ITEMS");
         if (off && off[0] == '0') return;
+        if (keep_local_folders()) std::fprintf(stderr, "[items] FIX-GT7-915: the folders of liveries and photos are not emptied\n");
         // The first bytes of each function used, as 1.73 has them (without addresses).
         struct Start { std::uintptr_t offset; std::vector<unsigned char> bytes; };
         const Start starts[] = {
