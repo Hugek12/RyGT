@@ -202,6 +202,7 @@ struct Guest {
     int (*last_use)(u64, u64, u32*){};
     int (*card_wrote)(u64){};
     int (*card_wrote_now)(u64){};
+    void (*waits_for)(u32, u32*){};
     void (*next_picture)(){};
     void (*submission)(u32){};
     u32 (*labels_come)(u32){};
@@ -253,6 +254,7 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayLastUse", guest.last_use);
     find(gpu, "RytyReplayCardWrote", guest.card_wrote);
     find(gpu, "RytyReplayCardWroteNow", guest.card_wrote_now);
+    find(gpu, "RytyReplayWaitsFor", guest.waits_for);
     find(gpu, "RytyReplayNextPicture", guest.next_picture);
     find(gpu, "RytyReplaySubmission", guest.submission);
     find(gpu, "RytyReplayLabelsCome", guest.labels_come);

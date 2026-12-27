@@ -601,6 +601,13 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     using Clock = std::chrono::steady_clock;
     for (const auto& [kind, count] : g_tape.sums) std::printf("taped from %u%s%s: %.1f KB a picture\n", kind[0] & 7, kind[0] & 8 ? ", the card wrote last" : "", kind[1] ? ", used in this picture" : "", double(count) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
     std::printf("%zu kinds of labels to wait for; %llu writes over what no label has followed\n", g_tape.needs.size() - 1, g_tape.not_followed);
+    std::vector<std::array<u32, 64>> needed(g_tape.submission + 1); ///< by submission; before the labels are counted anew
+    u64 needs_known = 0;
+    for (u32 submission = 1; submission <= g_tape.submission; ++submission) {
+        guest.waits_for(submission, needed[submission].data());
+        needs_known += std::ranges::count_if(needed[submission], [](u32 number) { return number != 0; });
+    }
+    std::printf("%llu labels of other queues' jobs are needed by the results used, %.1f a picture\n", needs_known, double(needs_known) / std::max<size_t>(g_tape.labels.size(), 1));
     guest.labels_anew();
     guest.reset_progress();
     const u32 base = guest.through(); // (0 at the first flight)
@@ -804,7 +811,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     bool drawn = false; ///< this picture's drawing is handed in
     u32 drawing_before = 0;
     u64 not_waited = 0;
-    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: no job does.
+    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: a job waits only for those whose results it uses.
     // 9 unless it is given. 1: a job that goes on from what it wrote last would find it written already, and go on from there. 8: the
     // game hands in many of its jobs without waiting; were each to wait for all before it, a picture took 20 ms.
     const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 9u; }();
@@ -820,10 +827,12 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     };
     const auto wait_jobs = [&](u32 submission, u32 unless) {
         const auto jobs = g_tape.before_drawing.find(submission);
-        if (jobs == g_tape.before_drawing.end() || (strict & unless)) return;
+        if (jobs == g_tape.before_drawing.end()) return;
         const double before = waited;
+        // A drawing for all jobs before it, a job for those whose results it uses.
+        const auto& its = strict & unless ? needed[submission] : jobs->second;
         for (u32 queue = 1; queue < 64; ++queue) {
-            if (jobs->second[queue] != 0) wait_label({queue, jobs->second[queue], ~0u});
+            if (const u32 number = std::min(its[queue], jobs->second[queue]); number != 0) wait_label({queue, number, ~0u});
         }
         waited_jobs += waited - before;
     };

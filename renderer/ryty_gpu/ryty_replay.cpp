@@ -465,6 +465,9 @@ __declspec(dllexport) int RytyReplayLastUse(u64 address, u64 size, u32* labels) 
 __declspec(dllexport) u32 RytyReplayLabelsCome(u32 queue) {
     return Vulkan::ReplayRecord::Flight::LabelsCome(queue);
 }
+__declspec(dllexport) void RytyReplayWaitsFor(u32 submission, u32* labels) {
+    Vulkan::ReplayRecord::Flight::WaitsFor(submission, labels);
+}
 __declspec(dllexport) void RytyReplayLabelsAnew() {
     Vulkan::ReplayRecord::Flight::Reset();
 }

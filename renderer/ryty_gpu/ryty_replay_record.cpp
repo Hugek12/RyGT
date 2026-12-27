@@ -855,6 +855,10 @@ struct LastUses {
 std::array<LastUses, 2> g_uses{};
 std::array<LastUses, 2> g_used_in{};     ///< of the same uses the submission they were in
 std::atomic<u32> g_submission_now{};
+LastUses g_writer{};     ///< by which compute lane it was written last, as g_uses
+std::atomic<u32>* g_writer_near{}; ///< the same by 4 KB, for what reads much
+std::mutex g_waits_mutex;
+std::map<u32, std::set<u32>> g_waits_for; ///< by submission: such places
 LastUses g_card_wrote{};                ///< not a use but the picture in which the card wrote there last
 std::atomic<u32> g_picture_now{1};
 constexpr u64 kFine = 8_KB, kLargest = 1_MB;
@@ -906,13 +910,14 @@ void Count(u32 queue) {
 
 namespace Flight {
 void Note(bool on) noexcept {
-    for (auto* const one : {&g_uses[0], &g_uses[1], &g_used_in[0], &g_used_in[1], &g_card_wrote}) {
+    if (on && !g_writer_near) g_writer_near = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    for (auto* const one : {&g_uses[0], &g_uses[1], &g_used_in[0], &g_used_in[1], &g_card_wrote, &g_writer}) {
         auto& uses = *one;
         if (!on || uses.pages) continue;
         uses.fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> kLine) * 4, MEM_RESERVE, PAGE_NOACCESS));
         uses.pages = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     }
-    g_noting.store(on && g_uses[1].pages && g_uses[1].fine && g_uses[0].fine && g_uses[0].pages && g_card_wrote.fine && g_card_wrote.pages, std::memory_order_seq_cst);
+    g_noting.store(on && g_uses[1].pages && g_uses[1].fine && g_uses[0].fine && g_uses[0].pages && g_card_wrote.fine && g_card_wrote.pages && g_writer.fine && g_writer.pages && g_writer_near, std::memory_order_seq_cst);
 }
 
 /// A larger range than kLargest is what a shader could reach, not what it reads: the game writes elsewhere in it all the time. What
@@ -934,9 +939,31 @@ static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now, u64 larges
     for (u64 at = address >> kLine; at <= (address + size - 1) >> kLine; ++at) uses.fine[at].store(now, std::memory_order_relaxed);
 }
 
+/// Whose results lie there: other compute lanes' are to be waited for before this job is handed in. The game waits for them on the
+/// processor, or a wait in the job's commands does; the first of the two leaves no trace in a recording.
+static void NoteNeeds(VAddr address, u64 size, u32 lane) noexcept {
+    if (size == 0 || address >= kUsedEnd || size > kUsedEnd - address || size > 64_MB) return;
+    u32 before = 0;
+    const auto look = [&](u32 writer) {
+        if (writer == 0 || writer == before || (writer >> 26) == lane) return;
+        before = writer;
+        std::scoped_lock lock{g_waits_mutex};
+        g_waits_for[g_submission_now.load(std::memory_order_relaxed)].insert(writer);
+    };
+    if (size > kFine) {
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) look(g_writer_near[page].load(std::memory_order_relaxed));
+        return;
+    }
+    for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) look(g_writer.pages[page].load(std::memory_order_relaxed));
+    for (u64 at = address >> kLine; at <= (address + size - 1) >> kLine; ++at) {
+        if (g_writer.there[at >> (20 - kLine)].load(std::memory_order_acquire)) look(g_writer.fine[at].load(std::memory_order_relaxed));
+    }
+}
+
 void Used(VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    if (lane != 0) NoteNeeds(address, size, lane);
     NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1));
     NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
 }
@@ -945,8 +972,13 @@ void CardWrites(VAddr address, u64 size) noexcept {
     // What a job has bound for writing counts however large it is: what is laid there after it would be under its results otherwise.
     constexpr u64 kLargestOutput = 64_MB;
     NoteUse(g_card_wrote, address, size, g_picture_now.load(std::memory_order_relaxed), kLargestOutput);
-    if (size <= kLargest) return; // (Used has it)
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    if (lane != 0 && size != 0 && size <= kLargestOutput && address < kUsedEnd && size <= kUsedEnd - address) {
+        const u32 now = lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1);
+        NoteUse(g_writer, address, size, now, kLargestOutput);
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) g_writer_near[page].store(now, std::memory_order_relaxed);
+    }
+    if (size <= kLargest) return; // (Used has it)
     NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1), kLargestOutput);
     NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed), kLargestOutput);
 }
@@ -1040,6 +1072,19 @@ void Come(const Ticket& ticket) noexcept {
 }
 u32 LabelsCome(u32 queue) noexcept {
     return g_labels_come[queue & 63].load(std::memory_order_acquire);
+}
+void WaitsFor(u32 submission, u32* labels) noexcept {
+    std::fill_n(labels, 64, 0);
+    std::scoped_lock lock{g_waits_mutex, g_labels_mutex};
+    const auto its = g_waits_for.find(submission);
+    if (its == g_waits_for.end()) return;
+    for (const u32 writer : its->second) {
+        const auto& lane = g_lanes[writer >> 26].labels;
+        const u32 number = writer & 0x3ffffff;
+        if (number == 0 || number > lane.size()) continue; // no label came after it
+        const auto [queue, of_queue] = lane[number - 1];
+        labels[queue & 63] = std::max(labels[queue & 63], of_queue);
+    }
 }
 static std::atomic<u32> g_runs{};
 Place Here() noexcept {
