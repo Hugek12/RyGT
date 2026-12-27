@@ -56,8 +56,13 @@ namespace Flight {
 void Note(bool on) noexcept;
 void Used(VAddr address, u64 size) noexcept;                   ///< by the job the recorder is at
 void UsedBy(u32 queue, VAddr address, u64 size) noexcept;      ///< by the decoder, for this queue
-/// `labels`: by queue, how many of its labels have to have come (64). False: used by something no label has followed yet.
+/// `labels`: by queue, how many of its labels have to have come (64), and behind them the last submission that used it on the graphics queue and on any other. False: used by something no label has followed yet.
 bool LastUse(VAddr address, u64 size, u32* labels) noexcept;
+void CardWrites(VAddr address, u64 size) noexcept; ///< a job of the card writes that range
+void NextPicture() noexcept;
+void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
+bool CardWroteNow(VAddr address) noexcept; ///< in this picture, by 64 bytes
+
 u32 LabelsCome(u32 queue) noexcept;
 void Reset() noexcept;                                         ///< the labels are counted anew. Only while nothing is under way
 struct Ticket {

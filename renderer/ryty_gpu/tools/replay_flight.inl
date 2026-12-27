@@ -14,10 +14,18 @@ struct Tape {
         u32 number = 0; ///< a submission's; of Write: which of `needs` have to have come
         u32 made = 0;   ///< of Write: the submission the recorder must be through with
         u64 at = 0, count = 0; ///< in `words`
+        u32 from = 0; ///< of Write: Tape::from then
+        u32 made_in = 0; ///< of such a one: the last submission before it
+        u32 until = 0; ///< of Write over what was used in the same picture: the submission that uses it next, or 0
     };
     std::vector<Step> steps;
     std::vector<u32> words;
-    using Labels = std::vector<std::pair<u32, u32>>; ///< queue, and how many of its labels
+    struct Need {
+        u32 queue, number; ///< so many of the queue's labels have come,
+        u32 submission;    ///< or the card is through with this one
+        auto operator<=>(const Need&) const = default;
+    };
+    using Labels = std::vector<Need>;
     std::vector<Labels> needs{Labels{}};
     std::map<Labels, u32> needs_at{{Labels{}, 0}};
     std::vector<std::array<u32, 64>> labels; ///< by picture: how many labels each queue had come to at its end
@@ -25,9 +33,17 @@ struct Tape {
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
     std::array<u64, 64> before{}; ///< in the pictures before this one
     u32 submission = 0;
+    u32 picture_before = 0, picture_end = 0; ///< the last submission of the picture before the last, and of the last
     u64 next = 0; ///< where the last write ends
     std::vector<std::pair<u64, u64>> rings; ///< written with their jobs alone: what the game had there points to where the jobs were
     bool on = false;
+    /// Whose the writes are: 1 a note, 2 a note of a page the card writes, 3 changes after a picture, 4 before one, 0 else; and 8 the card has written there last.
+    u32 from = 0;
+    /// Writes over what the same picture has used. In the game another thread does them on the side, once a label has come: here they are
+    /// put aside for that, until the submission that uses them. These are not known to be used again yet.
+    std::vector<u64> to_use;
+    void LookForUses(const Guest& guest);
+    std::map<std::array<u32, 2>, u64> sums; ///< words by that, and whether the card used them in this picture
 
     u64 Keep(const void* data, u64 count) {
         const u64 at = words.size();
@@ -138,26 +154,38 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
         const u64 first = at;
         while (at < bytes && Word(address + at) != word(at)) at += 4;
         const u64 count = (at - first) / 4;
-        u32 need = 0;
+        u32 need = 0, its = 0;
+        bool same_picture = false;
         if (!ring) {
-            static std::array<u32, 64> labels;
+            static std::array<u32, 66> labels;
             g_tape.not_followed += !g_tape_guest->last_use(address + first, count * 4, labels.data());
             Tape::Labels wanted;
-            for (u32 queue = 0; queue < labels.size(); ++queue) {
-                if (labels[queue]) wanted.emplace_back(queue, labels[queue]);
+            for (u32 queue = 0; queue < 64; ++queue) {
+                if (labels[queue] == 0) continue;
+                // All that was handed in is done here. A label that has not come is still to be handed in, and the game cannot have waited for
+                // it: what used the memory was through.
+                const bool to_come = labels[queue] > g_tape_guest->labels_come(queue);
+                wanted.push_back({queue, to_come ? ~0u : labels[queue], std::max(labels[64 + (queue != 0)], 1u)});
             }
             const auto [place, fresh] = g_tape.needs_at.try_emplace(wanted, u32(g_tape.needs.size()));
             if (fresh) g_tape.needs.push_back(wanted);
             need = place->second;
+            its = g_tape.from | (g_tape_guest->card_wrote((address + first) & ~u64{4095}) ? 8 : 0);
+            const bool now = !g_tape.labels.empty() && std::ranges::any_of(wanted, [](const auto& one) { return one.number > g_tape.labels.back()[one.queue]; });
+            g_tape.sums[{its, now}] += count;
+            same_picture = now || std::ranges::any_of(wanted, [](const auto& one) { return one.submission > g_tape.picture_before; });
         }
         const u32 made = ring ? *ring : 0;
         Tape::Step* const before = g_tape.steps.empty() ? nullptr : &g_tape.steps.back();
-        if (before && before->what == Tape::Do::Write && before->number == need && before->made == made && g_tape.next == address + first) { // it goes on
+        if (before && before->what == Tape::Do::Write && before->number == need && before->made == made && before->from == its && g_tape.next == address + first) { // it goes on
             g_tape.Keep(from + first, count);
             before->count += count;
         } else {
             const std::array<u32, 2> place{u32(address + first), u32((address + first) >> 32)};
-            g_tape.steps.push_back({.what = Tape::Do::Write, .number = need, .made = made, .at = g_tape.Keep(place.data(), 2), .count = count});
+            g_tape.steps.push_back({.what = Tape::Do::Write, .number = need, .made = made, .at = g_tape.Keep(place.data(), 2), .count = count, .from = its, .made_in = g_tape.submission});
+            // Only what waits for the drawing alone. With what jobs use, too, a flight had draws without end (the card stood for a second).
+            const bool for_drawing = std::ranges::all_of(g_tape.needs[need], [](const auto& one) { return one.queue == 0; });
+            if (same_picture && for_drawing) g_tape.to_use.push_back(g_tape.steps.size() - 1);
             g_tape.Keep(from + first, count);
         }
         g_tape.next = address + at;
@@ -405,11 +433,26 @@ private:
     std::jthread worker;
 };
 
+void Tape::LookForUses(const Guest& guest) {
+    std::erase_if(to_use, [&](u64 index) {
+        Step& step = steps[index];
+        const u64 address = words[step.at] | u64{words[step.at + 1]} << 32;
+        std::array<u32, 66> labels;
+        guest.last_use(address, step.count * 4, labels.data());
+        const Labels& then = needs[step.number];
+        const auto newest = [&](bool graphics) { u32 last = 0; for (const Need& need : then) if ((need.queue == 0) == graphics) last = need.submission; return last; };
+        const bool again = labels[64] > std::max(newest(true), step.made_in) || labels[65] > std::max(newest(false), step.made_in);
+        if (again) step.until = submission;
+        return again;
+    });
+}
+
 /// Before each submission of the careful run, once the recorder has made all before it.
 void TapeSubmission(const Guest& guest) {
     if (!g_tape.on) return;
-    const u32 last = g_tape.submission++;
     guest.recorded();
+    g_tape.LookForUses(guest); // by the submission before this one
+    const u32 last = g_tape.submission++;
     auto& [number, progress] = g_tape.through.emplace_back();
     number = last;
     for (u32 of = 0; of < progress.size(); ++of) progress[of] = g_tape.before[of] + guest.progress(of);
@@ -418,6 +461,7 @@ void TapeSubmission(const Guest& guest) {
 void TapePicture(const Guest& guest) {
     if (!g_tape.on) return;
     for (u32 of = 0; of < g_tape.before.size(); ++of) g_tape.before[of] += guest.progress(of);
+    g_tape.picture_before = std::exchange(g_tape.picture_end, g_tape.submission);
     auto& labels = g_tape.labels.emplace_back();
     for (u32 of = 0; of < labels.size(); ++of) labels[of] = guest.labels_come(of);
 }
@@ -425,6 +469,7 @@ void TapePicture(const Guest& guest) {
 /// Everything is as it was when the tape began. Returns how long each picture took, from when it was through to when the next was.
 std::vector<double> Fly(const Guest& guest, const Options& options, const auto& set_signals) {
     using Clock = std::chrono::steady_clock;
+    for (const auto& [kind, count] : g_tape.sums) std::printf("taped from %u%s%s: %.1f KB a picture\n", kind[0] & 7, kind[0] & 8 ? ", the card wrote last" : "", kind[1] ? ", used in this picture" : "", double(count) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
     std::printf("%zu kinds of labels to wait for; %llu writes over what no label has followed\n", g_tape.needs.size() - 1, g_tape.not_followed);
     guest.labels_anew();
     guest.reset_progress();
@@ -470,18 +515,19 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     };
     u32 last_need = 0;
     // As the game waits: nothing but the renderer hands in what the label hangs on. (If it never does, that is said, and done here.)
-    const auto wait_label = [&](u32 queue, u32 number) {
-        if (guest.labels_come(queue) >= number) return;
+    const auto come = [&](const Tape::Need& need) { return guest.labels_come(need.queue) >= need.number || guest.through() >= need.submission; };
+    const auto wait_label = [&](const Tape::Need& need) {
+        if (come(need)) return;
         const auto from = Clock::now();
         const auto limit = from + std::chrono::milliseconds{options.limit_ms};
-        auto push = from + std::chrono::milliseconds{100};
+        auto push = from + std::chrono::microseconds{500};
         ++waits;
-        while (guest.labels_come(queue) < number) {
+        while (!come(need)) {
             look();
             const auto now = Clock::now();
-            if (now > push) guest.hand_in(), ++pushed, push = now + std::chrono::milliseconds{10};
+            if (now > push) guest.hand_in(), ++pushed, push = now + std::chrono::milliseconds{1};
             if (now > limit) {
-                std::printf("HANGS: label %u of queue %u does not come, %u have; handed in %u\n", number, queue, guest.labels_come(queue), last);
+                std::printf("HANGS: label %u of queue %u does not come, %u have; handed in %u\n", need.number, need.queue, guest.labels_come(need.queue), last);
                 std::fflush(stdout), guest.drain(1000), TellThreads();
                 End(Hangs);
             }
@@ -494,21 +540,86 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     u32 picture = 0;
     const auto began = Clock::now();
     std::map<std::string, double> work_before;
-    std::map<std::array<u64, 3>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
+    std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
+    std::vector<const Tape::Step*> aside; ///< in their order
+    std::map<u64, u32> aside_in;          ///< pages of them
+    u64 put_aside = 0, held_up = 0;
+    const auto pages_of = [&](const Tape::Step& step, const auto& each) {
+        const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
+        for (u64 page = address >> 12; page <= (address + step.count * 4 - 1) >> 12; ++page) each(page);
+    };
+    const auto has_come = [&](const Tape::Step& step) {
+        return std::ranges::all_of(g_tape.needs[step.number], [&](const auto& need) { return come(need); });
+    };
+    /// Writes what may be written by now; what submission `next` uses, or lies in page `now`, has to be.
+    const auto bring_in = [&](u32 next, u64 now = 0) {
+        if (aside.empty()) return;
+        std::set<u64> stay; // pages of an earlier one that waits still
+        size_t must = 0;
+        for (size_t i = 0; i < aside.size(); ++i) {
+            bool has_to = aside[i]->until <= next;
+            if (now) pages_of(*aside[i], [&](u64 page) { has_to |= page == now; });
+            if (has_to) must = i + 1;
+        }
+        std::erase_if(aside, [&, i = size_t{0}](const Tape::Step* one) mutable {
+            const bool has_to = i++ < must && (one->until <= next || now != 0);
+            bool behind = false;
+            pages_of(*one, [&](u64 page) { behind |= stay.contains(page); });
+            if (!has_to && (behind || !has_come(*one))) {
+                pages_of(*one, [&](u64 page) { stay.insert(page); });
+                return false;
+            }
+            if (!has_come(*one)) {
+                ++held_up;
+                const u64 address = g_tape.words[one->at] | u64{g_tape.words[one->at + 1]} << 32;
+                for (const auto& need : g_tape.needs[one->number]) {
+                    const double before = waited;
+                    wait_label(need);
+                    if (waited == before) continue;
+                    auto& [ms, times_here] = who[{address >> 12, need.queue, 0, one->from | 16}];
+                    ms += waited - before, ++times_here;
+                }
+            }
+            const u32* const its = g_tape.words.data() + one->at;
+            const u64 address = its[0] | u64{its[1]} << 32;
+            for (u64 i = 0; i < one->count; ++i) Word(address + i * 4) = its[2 + i];
+            pages_of(*one, [&](u64 page) { if (--aside_in[page] == 0) aside_in.erase(page); });
+            return true;
+        });
+    };
+    std::array<double, 7> spent{}; ///< by Tape::Do, from the 20th picture on
+    double waited_then = 0, made_then = 0;
+    auto last_at = Clock::now();
+    u32 last_kind = 0;
     for (const auto& step : g_tape.steps) {
         const u32* const words = g_tape.words.data() + step.at;
+        if (u32(step.what) != last_kind) {
+            const auto now = Clock::now();
+            spent[last_kind] += std::chrono::duration<double, std::milli>(now - last_at).count(), last_at = now, last_kind = u32(step.what);
+        }
         switch (step.what) {
         case Tape::Do::Write: {
             const u64 address = words[0] | u64{words[1]} << 32;
             wait_for(step.made, waited_made, guest.made);
+            if (step.until != 0) {
+                bool behind = false;
+                pages_of(step, [&](u64 page) { behind |= aside_in.contains(page); });
+                if (behind || !has_come(step)) {
+                    aside.push_back(&step), ++put_aside;
+                    pages_of(step, [&](u64 page) { ++aside_in[page]; });
+                    break;
+                }
+            } else if (!aside_in.empty()) { // nothing overtakes one in the same page
+                pages_of(step, [&](u64 page) { if (aside_in.contains(page)) bring_in(0, page); });
+            }
             if (step.number != 0 && step.number != last_need) {
-                for (const auto& [queue, number] : g_tape.needs[step.number]) {
+                for (const auto& need : g_tape.needs[step.number]) {
                     const double before = waited;
-                    wait_label(queue, number);
+                    wait_label(need);
                     if (waited == before) continue;
                     u32 of = 0; // the picture the label is in
-                    while (of < g_tape.labels.size() && g_tape.labels[of][queue] < number) ++of;
-                    auto& [ms, times_here] = who[{address >> 12, queue, picture - std::min(of, picture)}];
+                    while (of < g_tape.labels.size() && g_tape.labels[of][need.queue] < need.number) ++of;
+                    auto& [ms, times_here] = who[{address >> 12, need.queue, picture - std::min(of, picture), step.from}];
                     ms += waited - before, ++times_here;
                 }
                 last_need = step.number;
@@ -524,7 +635,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         case Tape::Do::Submit: {
             if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
-            look();
+            look(), bring_in(step.number);
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
             std::vector<u32> draw_bytes(count), constant_bytes(count);
@@ -538,7 +649,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             last = step.number;
             break;
         }
-        case Tape::Do::DingDong: guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: bring_in(step.number), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip: guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
@@ -546,27 +657,32 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
-            if (++picture == 20) work_before = ThreadWork(), sampler.Begin(), who.clear(); // (what the first ones wait for is their own)
+            if (++picture == 20) work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
             break;
         }
     }
+    bring_in(~0u);
+    std::printf("%llu writes were put aside, %llu of them held a submission up\n", put_aside, held_up);
     const auto handed = Clock::now();
     wait_for(g_tape.submission, waited_pace, guest.through), look();
     const double all = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
     for (size_t i = 1; i < done.size(); ++i) times.push_back(std::chrono::duration<double, std::milli>(done[i] - done[i - 1]).count());
     std::printf("flight: %u pictures in %.0f ms, %.2f ms a picture; %llu waits, %.2f ms a picture for memory in use, %.2f ms for the picture %u before; handed in %llu times; the last left %.1f ms before the end\n",
                 picture, all, all / picture, waits, waited / picture, waited_pace / picture, options.flight, pushed, std::chrono::duration<double, std::milli>(began + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(all)) - handed).count());
-    std::vector<std::pair<double, std::array<u64, 3>>> longest;
+    std::vector<std::pair<double, std::array<u64, 4>>> longest;
     for (const auto& [place, sum] : who) longest.emplace_back(sum.first, place);
     std::ranges::sort(longest, std::greater{});
     for (size_t i = 0; i < std::min<size_t>(longest.size(), 24); ++i) {
         const auto& [ms, place] = longest[i];
-        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2]);
+        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago, from %llu\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2], place[3]);
     }
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
     // Each picture's way: where a flight is slower than the game it shows which part of it is.
     if (picture > 24) {
+        const double of = picture - 20;
+        std::printf("way of the game's part, ms a picture: writes %.2f (of it waiting for the card %.2f, for the recorder %.2f), graphics handed in %.2f, jobs %.2f, submit done %.2f, flip %.2f\n", spent[0] / of,
+                    (waited - waited_then) / of, (waited_made - made_then) / of, spent[2] / of, spent[3] / of, spent[4] / of, spent[5] / of);
         const auto ms = [&](Clock::time_point at) { return std::chrono::duration<double, std::milli>(at - began).count(); };
         std::array<std::vector<double>, 4> parts;
         std::printf("way of a picture (ms): first submission | the last after it | recorded after that | the card through after that | since the one before was through\n");

@@ -717,7 +717,7 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
                 }
                 auto* const now = reinterpret_cast<u32*>(bytes.data() + page);
                 for (u32 word = 0; word < 1024; ++word) {
-                    if (now[word] == before[word]) now[word] = Word(at + word * 4);
+                    if (now[word] == before[word] || (end && guest.card_wrote(at) && guest.card_wrote_now(at + word * 4))) now[word] = Word(at + word * 4);
                 }
             }
             (LayPage(guest, to + page, bytes.data() + page, part) ? laid : same) += part;
@@ -1140,9 +1140,11 @@ int Play(const Options& options) {
                     if (!card_done && as_before()) guest.card_done(), card_done = true, ++times_card;
                     for (u32 word = 0; word < 1024; ++word) changed[word] = changed[word] && Word(at + word * 4) == before[word];
                 }
+                g_tape.from = cards ? 2 : 1;
                 for (u32 word = 0; word < 1024; ++word) { // word by word: the card may write a label into this page at this moment
                     if (changed[word] && Word(at + word * 4) != wanted[word]) Put(at + word * 4, wanted[word]);
                 }
+                g_tape.from = 0;
                 settled[at >> 12] = number_now;
                 ++pages_written;
             }
@@ -1196,8 +1198,8 @@ int Play(const Options& options) {
         if (turn == warm && warm != 0) {
             begin_anew();
             Say("all begins anew");
+            if (goes_on) guest.labels_anew(), guest.note(1);
             if (options.flight) {
-                guest.labels_anew(), guest.note(1);
                 g_tape.on = true, g_tape_guest = &guest, in_ring.clear();
                 g_tape.steps.reserve(size_t{pictures} * 400000), g_tape.words.reserve(size_t{pictures} * 6000000); // (or they lie there twice while they grow)
                 for (const auto& [state, number] : scene->queues) g_tape.rings.emplace_back(state.ring, state.ring + u64{state.ring_words} * 4);
@@ -1207,10 +1209,13 @@ int Play(const Options& options) {
         }
         if (loop >= options.loops) {
             const u32 number = start + loop - options.loops + 1;
+            g_tape.from = 3;
             if (number > start + 1) LayChanges(guest, options.recording, number - 1, mapped, scene->written, scene->later, true, noted);
             scene.reset(); // (not two of them)
             scene = std::make_unique<Scene>(ReadPicture(options.recording, number));
+            g_tape.from = 4;
             LayChanges(guest, options.recording, number, mapped, scene->written, scene->later, false, noted);
+            g_tape.from = 0;
             LookAtHeap(options, loop, "the changes were laid");
             labels_back(ReadLooked(options.recording, number));
             look_at_commands();
@@ -1226,6 +1231,7 @@ int Play(const Options& options) {
         }
         LookAtHeap(options, loop, "the labels were put back");
         noted.pages.clear(), noted.cards.clear();
+        guest.next_picture();
         for (const u64 page : scene->written) std::memcpy(noted.pages[page].data(), reinterpret_cast<const void*>(page), 4096);
         loop_now = loop;
         used.clear(), read.clear(), came.clear(), writes.clear(), busy.clear(), settled.clear();
@@ -1266,6 +1272,7 @@ int Play(const Options& options) {
                 if (g_tape.on) {
                     g_blocks.Tables();
                     catch_up(event.number), TapeSubmission(guest);
+                    guest.submission(g_tape.submission);
                     g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
                 }
                 std::vector<const u32*> draws(head.count), constants(head.count);
@@ -1302,6 +1309,7 @@ int Play(const Options& options) {
                 if (earlier.size() > 256) earlier.pop_back();
                 if (g_tape.on) {
                     catch_up(event.number), TapeSubmission(guest);
+                    guest.submission(g_tape.submission);
                     g_tape.steps.push_back({.what = Tape::Do::DingDong, .queue = event.queue, .number = g_tape.submission, .count = head.to});
                 }
                 guest.ding_dong(event.queue, head.to);

@@ -414,6 +414,19 @@ __declspec(dllexport) void RytyReplayResetProgress() {
 __declspec(dllexport) void RytyReplayNote(int on) {
     Vulkan::ReplayRecord::Flight::Note(on != 0);
 }
+/// Whether the card has written in that page since the game did.
+__declspec(dllexport) int RytyReplayCardWrote(u64 page) {
+    return Vulkan::NativeRenderer::ReplayCardWrote(page) ? 1 : 0;
+}
+__declspec(dllexport) int RytyReplayCardWroteNow(u64 address) {
+    return Vulkan::ReplayRecord::Flight::CardWroteNow(address) ? 1 : 0;
+}
+__declspec(dllexport) void RytyReplayNextPicture() {
+    Vulkan::ReplayRecord::Flight::NextPicture();
+}
+__declspec(dllexport) void RytyReplaySubmission(u32 number) {
+    Vulkan::ReplayRecord::Flight::Submission(number);
+}
 __declspec(dllexport) int RytyReplayLastUse(u64 address, u64 size, u32* labels) {
     return Vulkan::ReplayRecord::Flight::LastUse(address, size, labels) ? 1 : 0;
 }

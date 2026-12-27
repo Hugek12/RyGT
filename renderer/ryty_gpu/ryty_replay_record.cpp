@@ -814,16 +814,20 @@ bool End() {
 std::array<std::atomic<u64>, 64> g_progress{};
 
 // (Flight)
-constexpr u64 kUsedEnd = 0xfc00000000;
+constexpr u64 kUsedEnd = 0xfc00000000, kLine = 5; ///< 32 bytes: GT7's two copies of its rain meet in the middle of 64
 std::atomic<bool> g_noting{};
 /// The last use, one of the graphics queue's and one of a compute queue's: bit 31: by the decoder, 5 bits: its queue, or else the lane the
 /// recorder was at; the rest: the label that comes next there.
 struct LastUses {
     std::atomic<u32>* pages{}; ///< by 4 KB: uses of more than kFine
-    std::atomic<u32>* fine{};  ///< by 64 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
+    std::atomic<u32>* fine{};  ///< by 32 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
     std::array<std::atomic<bool>, (kUsedEnd >> 20)> there{};
 };
 std::array<LastUses, 2> g_uses{};
+std::array<LastUses, 2> g_used_in{};     ///< of the same uses the submission they were in
+std::atomic<u32> g_submission_now{};
+LastUses g_card_wrote{};                ///< not a use but the picture in which the card wrote there last
+std::atomic<u32> g_picture_now{1};
 constexpr u64 kFine = 64_KB, kLargest = 1_MB;
 struct LaneLabels {
     std::atomic<u32> count{};
@@ -873,12 +877,13 @@ void Count(u32 queue) {
 
 namespace Flight {
 void Note(bool on) noexcept {
-    for (auto& uses : g_uses) {
+    for (auto* const one : {&g_uses[0], &g_uses[1], &g_used_in[0], &g_used_in[1], &g_card_wrote}) {
+        auto& uses = *one;
         if (!on || uses.pages) continue;
-        uses.fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 6) * 4, MEM_RESERVE, PAGE_NOACCESS));
+        uses.fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> kLine) * 4, MEM_RESERVE, PAGE_NOACCESS));
         uses.pages = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     }
-    g_noting.store(on && g_uses[1].pages && g_uses[1].fine && g_uses[0].fine && g_uses[0].pages, std::memory_order_seq_cst);
+    g_noting.store(on && g_uses[1].pages && g_uses[1].fine && g_uses[0].fine && g_uses[0].pages && g_card_wrote.fine && g_card_wrote.pages, std::memory_order_seq_cst);
 }
 
 /// A larger range than kLargest is what a shader could reach, not what it reads: the game writes elsewhere in it all the time. What
@@ -894,24 +899,38 @@ static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now) noexcept {
     }
     for (u64 part = address >> 20; part <= (address + size - 1) >> 20; ++part) {
         if (uses.there[part].load(std::memory_order_acquire)) continue;
-        if (!VirtualAlloc(uses.fine + (part << 14), 64_KB, MEM_COMMIT, PAGE_READWRITE)) return; // (twice at once does no harm)
+        if (!VirtualAlloc(uses.fine + (part << (20 - kLine)), 4_MB >> kLine, MEM_COMMIT, PAGE_READWRITE)) return; // (twice at once does no harm)
         uses.there[part].store(true, std::memory_order_release);
     }
-    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) uses.fine[at].store(now, std::memory_order_relaxed);
+    for (u64 at = address >> kLine; at <= (address + size - 1) >> kLine; ++at) uses.fine[at].store(now, std::memory_order_relaxed);
 }
 
 void Used(VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1));
+    NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
+}
+void CardWrites(VAddr address, u64 size) noexcept {
+    if (g_noting.load(std::memory_order_relaxed)) NoteUse(g_card_wrote, address, size, g_picture_now.load(std::memory_order_relaxed));
+}
+void NextPicture() noexcept {
+    g_picture_now.fetch_add(1);
+}
+bool CardWroteNow(VAddr address) noexcept {
+    if (!g_card_wrote.pages || address >= kUsedEnd) return false;
+    const u32 now = g_picture_now.load(std::memory_order_relaxed);
+    return g_card_wrote.pages[address >> 12].load(std::memory_order_relaxed) == now ||
+           (g_card_wrote.there[address >> 20].load(std::memory_order_acquire) && g_card_wrote.fine[address >> kLine].load(std::memory_order_relaxed) == now);
 }
 void UsedBy(u32 queue, VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
     NoteUse(g_uses[queue != 0], address, size, 1u << 31 | (queue & 31) << 26 | (g_labels_decoded[queue & 63].load(std::memory_order_relaxed) + 1));
+    NoteUse(g_used_in[queue != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
 }
 
 bool LastUse(VAddr address, u64 size, u32* labels) noexcept {
-    std::fill_n(labels, 64, 0);
+    std::fill_n(labels, 66, 0);
     if (!g_uses[0].pages || size == 0 || address >= kUsedEnd || size > kUsedEnd - address) return true;
     bool followed = true;
     u32 before = 0;
@@ -927,6 +946,7 @@ bool LastUse(VAddr address, u64 size, u32* labels) noexcept {
         std::scoped_lock lock{g_labels_mutex};
         if (number > g_lanes[id].labels.size()) {
             followed = false;
+            labels[id == 0 ? 0 : 63] = ~0u;
             return;
         }
         const auto [queue, of_queue] = g_lanes[id].labels[number - 1];
@@ -934,11 +954,22 @@ bool LastUse(VAddr address, u64 size, u32* labels) noexcept {
     };
     for (const auto& uses : g_uses) {
         for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) note(uses.pages[page].load(std::memory_order_relaxed));
-        for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) {
-            if (uses.there[at >> 14].load(std::memory_order_acquire)) note(uses.fine[at].load(std::memory_order_relaxed));
+        for (u64 at = address >> kLine; at <= (address + size - 1) >> kLine; ++at) {
+            if (uses.there[at >> (20 - kLine)].load(std::memory_order_acquire)) note(uses.fine[at].load(std::memory_order_relaxed));
+        }
+    }
+    for (size_t of = 0; of < g_used_in.size(); ++of) {
+        const auto& uses = g_used_in[of];
+        u32& newest = labels[64 + of];
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) newest = std::max(newest, uses.pages[page].load(std::memory_order_relaxed));
+        for (u64 at = address >> kLine; at <= (address + size - 1) >> kLine; ++at) {
+            if (uses.there[at >> (20 - kLine)].load(std::memory_order_acquire)) newest = std::max(newest, uses.fine[at].load(std::memory_order_relaxed));
         }
     }
     return followed;
+}
+void Submission(u32 number) noexcept {
+    g_submission_now.store(number);
 }
 
 Ticket NewLabel(u32 queue, u32 lane) noexcept {

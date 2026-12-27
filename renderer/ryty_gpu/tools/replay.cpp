@@ -199,6 +199,10 @@ struct Guest {
     void (*card_done)(){};
     void (*note)(int){}; ///< (these: ReplayRecord::Flight)
     int (*last_use)(u64, u64, u32*){};
+    int (*card_wrote)(u64){};
+    int (*card_wrote_now)(u64){};
+    void (*next_picture)(){};
+    void (*submission)(u32){};
     u32 (*labels_come)(u32){};
     void (*labels_anew)(){};
     u32 (*made)(){};
@@ -246,6 +250,10 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayCardDone", guest.card_done);
     find(gpu, "RytyReplayNote", guest.note);
     find(gpu, "RytyReplayLastUse", guest.last_use);
+    find(gpu, "RytyReplayCardWrote", guest.card_wrote);
+    find(gpu, "RytyReplayCardWroteNow", guest.card_wrote_now);
+    find(gpu, "RytyReplayNextPicture", guest.next_picture);
+    find(gpu, "RytyReplaySubmission", guest.submission);
     find(gpu, "RytyReplayLabelsCome", guest.labels_come);
     find(gpu, "RytyReplayLabelsAnew", guest.labels_anew);
     find(gpu, "RytyReplayMade", guest.made);
