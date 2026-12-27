@@ -44,6 +44,7 @@ struct Tape {
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
     std::array<u64, 64> before{}; ///< in the pictures before this one
     u32 submission = 0;
+    u32 drawing = 0; ///< the last one that was
     u32 picture_before = 0, picture_end = 0; ///< the last submission of the picture before the last, and of the last
     u64 next = 0; ///< where the last write ends
     std::vector<std::pair<u64, u64>> rings; ///< written with their jobs alone: what the game had there points to where the jobs were
@@ -513,7 +514,8 @@ void Tape::LookForUses(const Guest& guest) {
         const Labels& then = needs[step.number];
         const auto newest = [&](bool graphics) { u32 last = 0; for (const Need& need : then) if ((need.queue == 0) == graphics) last = need.submission; return last; };
         const bool again = labels[64] > std::max(newest(true), step.made_in) || labels[65] > std::max(newest(false), step.made_in);
-        if (again) step.until = submission, Lines(step, false);
+        // A drawing is still being read when the next submissions are handed in, and what it uses was then said to be used by those.
+        if (again) step.until = labels[65] <= std::max(newest(false), step.made_in) && drawing > step.made_in ? drawing : submission, Lines(step, false);
         return again;
     });
 }
@@ -657,25 +659,40 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     // their order: one before another is wanted no later than that one, and one that would overtake goes to the side, too.
     std::vector<u32> side; ///< places in `steps`
     {
-        std::unordered_map<u64, u32> wanted; ///< by 32 bytes
+        std::unordered_map<u64, std::array<u32, 8>> wanted; ///< by 32 bytes, of each word
+        /// `each` gets the 32 bytes and which of their words are the step's.
         const auto lines_of = [&](const Tape::Step& step, const auto& each) {
-            const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
-            for (u64 line = address >> Tape::kLine; line <= (address + step.count * 4 - 1) >> Tape::kLine; ++line) each(line);
+            const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32, end = address + step.count * 4;
+            for (u64 line = address >> Tape::kLine; line <= (end - 1) >> Tape::kLine; ++line) {
+                const u64 begin = line << Tape::kLine;
+                each(line, u32(std::max(address, begin) - begin) / 4, u32(std::min(end, begin + 32) - begin + 3) / 4);
+            }
         };
         for (auto& step : g_tape.steps) {
             if (step.what != Tape::Do::Write || step.made_in == 0) continue;
             if (step.until == 0 && !wanted.empty()) {
                 bool behind = false;
-                lines_of(step, [&](u64 line) { const auto it = wanted.find(line); behind |= it != wanted.end() && it->second > step.made_in; });
+                lines_of(step, [&](u64 line, u32 first, u32 last) {
+                    const auto it = wanted.find(line);
+                    for (u32 word = first; it != wanted.end() && word < last; ++word) behind |= it->second[word] > step.made_in;
+                });
                 if (behind) step.until = step.made_in + 1;
             }
-            if (step.until != 0) lines_of(step, [&](u64 line) { u32& until = wanted[line]; until = std::max(until, step.until); });
+            if (step.until != 0) lines_of(step, [&](u64 line, u32 first, u32 last) {
+                auto& until = wanted[line];
+                for (u32 word = first; word < last; ++word) until[word] = std::max(until[word], step.until);
+            });
         }
         wanted.clear();
         for (auto step = g_tape.steps.rbegin(); step != g_tape.steps.rend(); ++step) {
             if (step->what != Tape::Do::Write || step->until == 0) continue;
-            lines_of(*step, [&](u64 line) { if (const auto it = wanted.find(line); it != wanted.end()) step->until = std::min(step->until, it->second); });
-            lines_of(*step, [&](u64 line) { wanted[line] = step->until; });
+            lines_of(*step, [&](u64 line, u32 first, u32 last) {
+                const auto it = wanted.find(line);
+                for (u32 word = first; it != wanted.end() && word < last; ++word) {
+                    if (it->second[word] != 0) step->until = std::min(step->until, it->second[word]);
+                }
+            });
+            lines_of(*step, [&](u64 line, u32 first, u32 last) { std::fill(wanted[line].begin() + first, wanted[line].begin() + last, step->until); });
         }
         for (size_t i = 0; i < g_tape.steps.size(); ++i) {
             if (g_tape.steps[i].what == Tape::Do::Write && g_tape.steps[i].until != 0) side.push_back(u32(i));

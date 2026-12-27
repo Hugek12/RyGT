@@ -1304,7 +1304,7 @@ int Play(const Options& options) {
                 if (g_tape.on) {
                     g_blocks.Tables();
                     catch_up(event.number), TapeSubmission(guest);
-                    guest.submission(g_tape.submission);
+                    guest.submission(g_tape.submission), g_tape.drawing = g_tape.submission;
                     g_frame_memory.mapped = &mapped, g_frame_memory.Keep();
                     auto& jobs = g_tape.before_drawing[g_tape.submission];
                     for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue);
