@@ -109,12 +109,12 @@ std::FILE* NoteReads() {
     return file;
 }
 bool FirstNote(u64 frame, const std::array<u64, 4>& what) {
-    static const auto at = [] { // RYTY_REPLAY_READS_AT=<from>-<to>: only these frames
-        unsigned long long from = 0, to = ~0ull;
-        if (const char* const env = std::getenv("RYTY_REPLAY_READS_AT")) std::sscanf(env, "%llu-%llu", &from, &to);
-        return std::pair{from, to};
+    static const auto at = [] { // RYTY_REPLAY_READS_AT=<from>-<to>[,<from>-<to>]: only these frames, as of a careful run and its flight
+        std::array<unsigned long long, 4> places{0, ~0ull, 1, 0};
+        if (const char* const env = std::getenv("RYTY_REPLAY_READS_AT")) std::sscanf(env, "%llu-%llu,%llu-%llu", &places[0], &places[1], &places[2], &places[3]);
+        return places;
     }();
-    if (frame < at.first || frame > at.second) return false;
+    if ((frame < at[0] || frame > at[1]) && (frame < at[2] || frame > at[3])) return false;
     static std::mutex mutex;
     static std::set<std::array<u64, 4>> told;
     static u64 of = ~u64{0};

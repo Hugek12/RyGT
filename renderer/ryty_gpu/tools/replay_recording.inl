@@ -842,7 +842,9 @@ int Play(const Options& options) {
             if (wait.memory != 2) continue;
             if (wait.address < labels_then || wait.address >= labels_then + 16 * 8 || !guest.set_state) Fail("a queue waits for a word that is neither the game's nor a flip's");
             const u64 address = labels_now + (wait.address - labels_then);
-            Put(wait.packet + 8, u32(address) | (Word(wait.packet + 8) & 3)), Put(wait.packet + 12, u32(address >> 32));
+            const u32 low = u32(address) | (Word(wait.packet + 8) & 3);
+            Put(wait.packet + 8, low), Put(wait.packet + 12, u32(address >> 32));
+            g_flip_words.Set(wait.packet + 8, u32(wait.address) | (low & 3), low), g_flip_words.Set(wait.packet + 12, u32(wait.address >> 32), u32(address >> 32));
             // And in what is written there before a submission.
             for (const auto& [other, bytes] : scene->recorded.events) {
                 if (Kind(other.kind) != Kind::Memory) continue;
@@ -1273,6 +1275,7 @@ int Play(const Options& options) {
                     g_blocks.Tables();
                     catch_up(event.number), TapeSubmission(guest);
                     guest.submission(g_tape.submission);
+                    g_frame_memory.mapped = &mapped, g_frame_memory.Keep();
                     g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
                 }
                 std::vector<const u32*> draws(head.count), constants(head.count);
