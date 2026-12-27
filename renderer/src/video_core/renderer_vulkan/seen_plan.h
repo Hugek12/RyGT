@@ -241,6 +241,19 @@ public:
         return this + 1;
     }
 
+#ifdef RYGT_REPLAY
+    /// DIAG-SGT-522: these words of the game's were read by the command thread.
+    static void NoteRead(const u32* words, u32 count) {
+        if (!Shader::g_replay_tables) return;
+        std::array<u64, 8> sources;
+        for (u32 i = 0; i < count; ++i) sources[i] = reinterpret_cast<u64>(words + i);
+        Shader::g_replay_tables(sources.data(), count);
+    }
+#define RYTY_NOTE_READ(table, words, count) ((table) != 0 ? NoteRead(words, count) : void())
+#else
+#define RYTY_NOTE_READ(table, words, count) ((void)0)
+#endif
+
     /// Fills flat[16, FlatDwords()) as the generated walker does. Reads guest memory: in a guarded read.
     void Walk(const u32* user_data, u32* flat) const {
         const u16* at = Words();
@@ -249,21 +262,26 @@ public:
         for (u32 i = 1; i <= counts[Tables]; ++i, at += 2) {
             u64 address;
             std::memcpy(&address, table[at[0]] + at[1], sizeof(address));
+            RYTY_NOTE_READ(at[0], table[at[0]] + at[1], 2);
             table[i] = reinterpret_cast<const u32*>(address & 0xFFFFFFFFFFFFull);
         }
         for (u32 i = counts[Eights]; i != 0; --i, at += 3) {
+            RYTY_NOTE_READ(at[0], table[at[0]] + at[1], 8);
             _mm256_storeu_si256(reinterpret_cast<__m256i*>(flat + at[2]),
                                 _mm256_loadu_si256(reinterpret_cast<const __m256i*>(table[at[0]] + at[1])));
         }
         for (u32 i = counts[Fours]; i != 0; --i, at += 3) {
+            RYTY_NOTE_READ(at[0], table[at[0]] + at[1], 4);
             _mm_storeu_si128(reinterpret_cast<__m128i*>(flat + at[2]),
                              _mm_loadu_si128(reinterpret_cast<const __m128i*>(table[at[0]] + at[1])));
         }
         for (u32 i = counts[Twos]; i != 0; --i, at += 3) {
             std::memcpy(flat + at[2], table[at[0]] + at[1], sizeof(u64));
+            RYTY_NOTE_READ(at[0], table[at[0]] + at[1], 2);
         }
         for (u32 i = counts[Ones]; i != 0; --i, at += 3) {
             std::memcpy(flat + at[2], table[at[0]] + at[1], sizeof(u32));
+            RYTY_NOTE_READ(at[0], table[at[0]] + at[1], 1);
         }
     }
 
@@ -296,6 +314,7 @@ public:
         for (u32 i = counts[Attributes]; i != 0; --i, at += 2) {
             const u64 table = Pair(user_data + at[0]) & 0xFFFFFFFFFFFFull;
             if (table == 0) return false;
+            RYTY_NOTE_READ(1, reinterpret_cast<const u32*>(table) + at[1], 4);
             k = FoldBuffer<false>(k, reinterpret_cast<const u32*>(table) + at[1]);
         }
         if (odd) [[unlikely]] {

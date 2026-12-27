@@ -48,6 +48,7 @@
 #include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/ryty_replay_share.h"
 #include "ryty_gpu/ryty_vr.h"
+#include "shader_recompiler/info.h"
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -900,7 +901,24 @@ void CameTo() {
 
 std::array<VAddr, 64> g_waits_at{}; ///< by queue, the decoder's alone: it has looked at this label until its next event
 
+thread_local u32 t_decodes = ~0u; ///< the decoder's thread alone: the queue it is at
+
+/// The decoder reads a program's tables of descriptors itself. These are uses as any: the game writes over them once the label of the
+/// drawing has come, and only the decoder can say that they were read.
+void NoteTables(const u64* sources, size_t count) {
+    if (t_decodes == ~0u) return;
+    for (size_t first = 0; first < count;) {
+        size_t behind = first + 1;
+        if (sources[first] > 0x10000) {
+            while (behind < count && sources[behind] == sources[behind - 1] + 4) ++behind;
+            Flight::UsedBy(t_decodes, sources[first], (behind - first) * 4);
+        }
+        first = behind;
+    }
+}
+
 void Count(u32 queue) {
+    t_decodes = queue;
     g_progress[queue & 63].fetch_add(1, std::memory_order_release);
     if (const VAddr label = std::exchange(g_waits_at[queue & 63], 0)) [[unlikely]] Flight::UsedBy(queue, label, 8);
     if (g_expects.load(std::memory_order_acquire)) [[unlikely]] CameTo();
@@ -910,6 +928,8 @@ void Count(u32 queue) {
 
 namespace Flight {
 void Note(bool on) noexcept {
+    static const bool tables = [] { const char* const env = std::getenv("RYTY_REPLAY_TABLES"); return !env || *env != '0'; }();
+    if (tables) Shader::g_replay_tables = &NoteTables;
     if (on && !g_writer_near) g_writer_near = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
     for (auto* const one : {&g_uses[0], &g_uses[1], &g_used_in[0], &g_used_in[1], &g_card_wrote, &g_writer}) {
         auto& uses = *one;
