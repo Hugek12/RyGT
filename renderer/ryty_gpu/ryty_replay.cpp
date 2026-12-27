@@ -181,6 +181,7 @@ static void NotePrint(VAddr address, u64 size, bool write, u64 program) {
 void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);
     NotePrint(address, size, write, program);
+    ReplayRecord::Flight::NoteBound(address, size, write, program);
     if (write) ReplayRecord::Flight::CardWrites(address, size); // (a job that is repeated as it was is noted nowhere else)
     if (!NoteReads() || !FirstNote(frame, {program, address, size, write})) return;
     // What a small one holds now: for a program's constants that is what it gets.
@@ -332,6 +333,7 @@ __declspec(dllexport) void RytyReplaySetState(int in_race, int running, int on_t
 
 /// Until everything handed in is decoded, recorded and done on the card, and is back in memory. 0, or what is not done in time.
 __declspec(dllexport) int RytyReplayDrain(u32 limit_ms) {
+    std::fflush(nullptr); // the files of fingerprints: ryty-replay ends without closing them
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds{limit_ms};
     if (!liverpool) return 1;
     if (!WaitUntil(end, [] { return liverpool->IsGpuIdle(); })) {

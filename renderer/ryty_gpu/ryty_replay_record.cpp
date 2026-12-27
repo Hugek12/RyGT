@@ -1043,7 +1043,67 @@ void Submission(u32 number) noexcept {
 Ticket NewLabel(u32 queue, u32 lane) noexcept {
     return {.queue = queue & 63, .number = g_labels_decoded[queue & 63].fetch_add(1, std::memory_order_acq_rel) + 1, .lane = std::min(lane, 31u)};
 }
+namespace {
+struct Bound {
+    VAddr address;
+    u64 size, program;
+    bool write;
+    auto operator<=>(const Bound&) const = default;
+};
+std::mutex g_bound_mutex;
+std::array<std::vector<Bound>, 32> g_bound{};                       ///< by lane: since its last label
+std::map<std::pair<u32, u32>, std::vector<Bound>> g_bound_by_label; ///< by queue and number
+std::FILE* DoneFile() {
+    static std::FILE* const file = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_DONE");
+        std::FILE* const opened = env ? std::fopen(env, "wb") : nullptr;
+        if (opened) std::setvbuf(opened, nullptr, _IOFBF, 1 << 24);
+        return opened;
+    }();
+    return file;
+}
+void LabelMade(const Ticket& ticket) {
+    if (!DoneFile()) return;
+    std::scoped_lock lock{g_bound_mutex};
+    if (auto& its = g_bound[ticket.lane]; !its.empty()) g_bound_by_label[{ticket.queue, ticket.number}] = std::exchange(its, {});
+}
+std::atomic<u32> g_done_run{};
+void LookAtDone(const Ticket& ticket) {
+    if (!DoneFile()) return;
+    std::vector<Bound> its;
+    {
+        std::scoped_lock lock{g_bound_mutex};
+        const auto at = g_bound_by_label.find({ticket.queue, ticket.number});
+        if (at == g_bound_by_label.end()) return;
+        its = std::move(at->second), g_bound_by_label.erase(at);
+    }
+    static std::atomic<u32> order{};
+    for (u32 of = 0; const Bound& one : its) {
+        struct {
+            u32 run, queue, number, of, write, order;
+            u64 program, address, size, hash;
+            std::array<u32, 32> first;
+            u32 lane, reserved, more[4];
+        } print{g_done_run.load(), ticket.queue, ticket.number, of++, one.write, order.fetch_add(1), one.program, one.address, one.size, Core::RytyMemory::HashGuestMemory(one.address, one.size), {}, ticket.lane, 0, {}};
+        std::memcpy(print.first.data(), reinterpret_cast<const void*>(one.address), std::min<u64>(one.size, sizeof(print.first)));
+        static_assert(sizeof(print) == 208);
+        static std::mutex mutex;
+        std::scoped_lock lock{mutex};
+        std::fwrite(&print, sizeof(print), 1, DoneFile());
+    }
+}
+} // namespace
+void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept {
+    if (!DoneFile() || size == 0 || size > 1_MB || !Core::RytyMemory::IsGuestReadable(address, size)) return;
+    const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    if (lane == 0) return; // (the drawing's are many)
+    const Bound one{address, size, program, write};
+    std::scoped_lock lock{g_bound_mutex};
+    if (auto& its = g_bound[lane]; std::ranges::find(its, one) == its.end()) its.push_back(one);
+}
+
 LabelScope::LabelScope(const Ticket& ticket) noexcept {
+    LabelMade(ticket);
     t_label = ticket, t_put_off = false;
     std::scoped_lock lock{g_labels_mutex};
     auto& lane = g_lanes[ticket.lane];
@@ -1062,6 +1122,7 @@ void PutOff() noexcept {
     t_put_off = true;
 }
 void Come(const Ticket& ticket) noexcept {
+    LookAtDone(ticket);
     std::scoped_lock lock{g_labels_mutex};
     auto& come = g_labels_come[ticket.queue];
     auto& ahead = g_labels_ahead[ticket.queue];
@@ -1092,7 +1153,12 @@ Place Here() noexcept {
     return {.run = g_runs.load(std::memory_order_relaxed), .lane = lane, .labels = g_lanes[lane].count.load(std::memory_order_acquire)};
 }
 void Reset() noexcept {
-    g_runs.fetch_add(1);
+    g_runs.fetch_add(1), g_done_run.fetch_add(1);
+    {
+        std::scoped_lock lock{g_bound_mutex};
+        g_bound_by_label.clear();
+        for (auto& its : g_bound) its.clear();
+    }
     std::scoped_lock lock{g_labels_mutex};
     for (auto& lane : g_lanes) lane.labels.clear(), lane.count.store(0);
     for (u32 queue = 0; queue < 64; ++queue) g_labels_decoded[queue].store(0), g_labels_come[queue].store(0), g_labels_ahead[queue].clear();

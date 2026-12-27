@@ -373,7 +373,39 @@ const GraphicsPipeline* PipelineCache::PipelineForCurrentKey(const DrawIndirectP
         if (!pending_builds.contains(S().graphics_key)) {
             LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
 #ifdef RYGT_REPLAY
-            std::fprintf(stderr, "[replay] builds graphics pipeline %llx\n", (unsigned long long)pipeline_hash); // DIAG-SGT-522
+            { // DIAG-SGT-522: and what it is made of, so that one a flight alone builds can be held against the careful run's
+                const auto& k = S().graphics_key;
+                const auto part = [](const auto& field) { return u32(XXH3_64bits(&field, sizeof(field)) & 0xffff); };
+                std::string programs;
+                for (u32 stage = 0; stage < MaxShaderStages; ++stage) {
+                    if (S().infos[stage]) programs += fmt::format(" {}:{:x}/{:04x}", stage, S().infos[stage]->pgm_hash, k.stage_hashes[stage] & 0xffff);
+                }
+                std::fprintf(stderr, "[replay] builds graphics pipeline %llx;%s; vtx %04x cb %04x blend %04x mask %04x shmask %04x samples %u mrt %x z %u prim %u clamp %u clip %u\n", (unsigned long long)pipeline_hash,
+                             programs.c_str(), part(k.vertex_buffer_formats), part(k.color_buffers), part(k.blend_controls), part(k.write_masks), part(k.cb_shader_mask), u32(k.num_samples), u32(k.mrt_mask), u32(k.z_format),
+                             u32(k.prim_type), u32(k.depth_clamp_enable), u32(k.depth_clip_enable));
+                for (u32 stage = 0; stage < MaxShaderStages; ++stage) { // by what each program's variant differs from its others
+                    if (!S().infos[stage]) continue;
+                    const auto program = program_cache.find(S().infos[stage]->pgm_hash);
+                    if (program == program_cache.end()) continue;
+                    const auto& variants = program->second->modules;
+                    const auto its = std::ranges::find_if(variants, [&](const auto& one) { return one.module == S().modules[stage]; });
+                    if (its == variants.end() || variants.size() < 2) continue;
+                    std::string differs;
+                    for (u32 told = 0; const auto& one : variants) {
+                        if (&one == &*its || !one.info || ++told > 5) continue;
+                        u32 index = 0;
+                        const char* const reason = one.spec.FirstDifference(its->spec, index);
+                        differs += fmt::format(" from {}: {}[{}]", &one - variants.data(), reason ? reason : "none", index);
+                        if (reason && std::string_view{reason}.find("buffer") != std::string_view::npos && index < its->spec.buffers.size() && index < one.spec.buffers.size()) {
+                            const auto& x = one.spec.buffers[index];
+                            const auto& y = its->spec.buffers[index];
+                            differs += fmt::format(" (stride {}/{} fmt {}/{} swizzle {}/{} index stride {}/{} element {}/{} tid {}/{} coherent {}/{})", u32(x.stride), u32(y.stride), u32(x.data_format), u32(y.data_format), u32(x.swizzle_enable),
+                                                   u32(y.swizzle_enable), u32(x.index_stride), u32(y.index_stride), u32(x.element_size), u32(y.element_size), u32(x.add_tid_enable), u32(y.add_tid_enable), u32(x.coherent), u32(y.coherent));
+                        }
+                    }
+                    std::fprintf(stderr, "[replay]   %llx is variant %u of %zu;%s\n", (unsigned long long)S().infos[stage]->pgm_hash, u32(&*its - variants.data()), variants.size(), differs.c_str());
+                }
+            }
 #endif
 #ifndef NDEBUG
             // DIAG-050: the parts of new keys of tessellated pipelines (GT Sport's race summary built

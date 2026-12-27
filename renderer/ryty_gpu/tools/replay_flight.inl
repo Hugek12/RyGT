@@ -811,10 +811,10 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     bool drawn = false; ///< this picture's drawing is handed in
     u32 drawing_before = 0;
     u64 not_waited = 0;
-    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: a job waits only for those whose results it uses.
-    // 9 unless it is given. 1: a job that goes on from what it wrote last would find it written already, and go on from there. 8: the
+    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: a job waits only for those whose results it uses; 16: nothing is written before a drawing is decoded.
+    // 25 unless it is given. 1: a job that goes on from what it wrote last would find it written already, and go on from there. 8: the
     // game hands in many of its jobs without waiting; were each to wait for all before it, a picture took 20 ms.
-    const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 9u; }();
+    const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 25u; }();
     const auto not_known = [&](const Tape::Step& step, const Tape::Need& need) {
         if (strict & 2) return false;
         // Only there: of other things the game has a single copy, and waits for the label behind what draws with it (0x10a9d32d00: the trees).
@@ -824,6 +824,14 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const u32 before = picture < back ? 0 : g_tape.labels[picture - back][0];
         const u32 from = step.from & 7;
         return need.queue == 0 && need.number > before && (from == 1 || step.until == 0);
+    };
+    /// Until the command thread has read all of the drawing handed in last.
+    const auto wait_decoded = [&] {
+        const auto drawn_to = std::ranges::find(g_tape.through, drawing_before, [](const auto& entry) { return entry.first; });
+        if (drawing_before == 0 || drawn_to == g_tape.through.end()) return;
+        const auto from = Clock::now();
+        while (guest.progress(0) < drawn_to->second[0] && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
+        waited_flips += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     };
     const auto wait_jobs = [&](u32 submission, u32 unless) {
         const auto jobs = g_tape.before_drawing.find(submission);
@@ -898,6 +906,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             // As GT7's submit thread: with this drawing handed in it waits for the one before, and only then is the picture after this
             // one built, in that one's memory (Complete in gt7_late_frames.cpp). What the decoder reads there is in no note of ours.
             wait_for(std::exchange(drawing_before, step.number), waited_pace, guest.through);
+            if (strict & 16) wait_decoded();
             break;
         }
         case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
@@ -905,11 +914,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
             // (Gt7LateFrames::EndsAtDecode). Shown before, the last of it was missing: the display with the speed and the map.
-            if (const auto drawn_to = std::ranges::find(g_tape.through, drawing_before, [](const auto& entry) { return entry.first; }); drawing_before != 0 && drawn_to != g_tape.through.end()) {
-                const auto from = Clock::now();
-                while (guest.progress(0) < drawn_to->second[0] && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
-                waited_flips += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
-            }
+            wait_decoded();
             guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
             drawn = false;
@@ -936,7 +941,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const auto& [ms, place] = longest[i];
         std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago, from %llu\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2], place[3]);
     }
-    std::printf("showing a picture waited %.2f ms for its end\n", waited_flips / picture);
+    std::printf("%.2f ms a picture waited for a drawing to be decoded\n", waited_flips / picture);
     std::printf("drawings and jobs waited %.2f ms a picture for the jobs before them\n", waited_jobs / picture);
     for (const auto& line : diary) std::printf("%s\n", line.c_str());
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);

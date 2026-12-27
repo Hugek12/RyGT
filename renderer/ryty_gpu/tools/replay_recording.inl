@@ -629,6 +629,30 @@ std::vector<Mapped> ReadLooked(const std::filesystem::path& folder, u32 number) 
     return looked;
 }
 
+/// RYTY_REPLAY_START=1: whether the flight begins with the memory the careful run began with. Fingerprints of each page.
+struct Beginning {
+    const bool on = std::getenv("RYTY_REPLAY_START") != nullptr;
+    std::unordered_map<u64, u64> pages;
+    void Look(const std::vector<Mapped>& mapped, const char* when) {
+        if (!on) return;
+        const bool first = pages.empty();
+        u64 looked = 0, other = 0;
+        for (const auto& [begin, end] : mapped) {
+            for (u64 page = begin; page < end; page += 4096) {
+                const u64 now = XXH3_64bits(reinterpret_cast<const void*>(page), 4096);
+                ++looked;
+                if (first) {
+                    pages[page] = now;
+                } else if (const auto it = pages.find(page); it == pages.end() || it->second != now) {
+                    if (++other <= 60) std::printf("beginning: %#llx is other %s\n", page, when);
+                }
+            }
+        }
+        std::printf("beginning: %llu pages looked at %s, %llu other than at the careful run's\n", looked, when, other);
+    }
+};
+Beginning g_beginning;
+
 /// A page that is right already is not touched: to the renderer each touch is a write of the game's.
 #include "ryty_gpu/tools/replay_flight.inl"
 
@@ -1205,6 +1229,7 @@ int Play(const Options& options) {
         if (turn == warm && warm != 0) {
             begin_anew();
             Say("all begins anew");
+            g_beginning.Look(mapped, "at the careful run's beginning");
             if (goes_on) guest.labels_anew(), guest.note(1);
             if (options.flight) {
                 g_tape.on = true, g_tape_guest = &guest, in_ring.clear();
@@ -1484,6 +1509,7 @@ int Play(const Options& options) {
         MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
         GlobalMemoryStatusEx(&memory);
         std::printf("%.1f GB of memory free, %.1f GB of commit left\n", double(memory.ullAvailPhys) / (1ull << 30), double(memory.ullAvailPageFile) / (1ull << 30));
+        g_beginning.Look(mapped, "at the flight's beginning");
         // RYTY_REPLAY_STATIC=<from>,<to>: what changes there from the beginning to the end of a flight and is on the tape nowhere.
         std::array<unsigned long long, 2> still{};
         if (const char* const env = std::getenv("RYTY_REPLAY_STATIC")) std::sscanf(env, "%llx,%llx", &still[0], &still[1]);

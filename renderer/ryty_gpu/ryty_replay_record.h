@@ -73,6 +73,9 @@ struct Place {
     bool operator==(const Place&) const = default;
 };
 Place Here() noexcept;
+/// RYTY_REPLAY_DONE=<file>: what a job has bound, looked at when the label behind it comes: its inputs and its results are there then, and
+/// nobody has been told that they may be written over. Records of 208 bytes.
+void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept;
 void Reset() noexcept;                                         ///< the labels are counted anew. Only while nothing is under way
 struct Ticket {
     u32 queue = 0, number = 0, lane = 0;
