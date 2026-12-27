@@ -358,6 +358,9 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GuestBuffer(VAddr addr
     }
 #ifdef RYGT_REPLAY
     ReplayNoteRead(address, size, write, g_bind_hash, frame); // DIAG-SGT-522
+    SCOPE_EXIT {
+        ReplayNoteSource(address, size, u32(Ctx().last_bound), g_bind_hash);
+    };
 #endif
     NoteGraphicsUse(address, size); // PERF-GT7-318
     if (write) {

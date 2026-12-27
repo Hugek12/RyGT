@@ -166,7 +166,7 @@ bool NativeRenderer::ReplayCardReads(VAddr page) noexcept {
 
 /// RYTY_REPLAY_PRINTS=<file>: a fingerprint of each small range a job has bound, as it is when the job is recorded, by its place in its
 /// lane: what a flight's job reads can be held against the careful run's. Records of 176 bytes.
-static void NotePrint(VAddr address, u64 size, bool write, u64 program) {
+static void NotePrint(VAddr address, u64 size, u32 write, u64 program) {
     static std::FILE* const file = [] {
         const char* const env = std::getenv("RYTY_REPLAY_PRINTS");
         std::FILE* const opened = env ? std::fopen(env, "wb") : nullptr;
@@ -178,7 +178,7 @@ static void NotePrint(VAddr address, u64 size, bool write, u64 program) {
     thread_local std::set<std::array<u64, 3>> told;
     const auto here = ReplayRecord::Flight::Here();
     if (std::exchange(at, here) != here) told.clear();
-    if (!told.insert({program, address, size}).second) return;
+    if (!told.insert({program | u64{write >= 16 ? 2u : write == 2 ? 1u : 0u} << 60, address, size}).second) return;
     struct {
         u32 run, lane, labels, write;
         u64 program, address, size, hash;
@@ -189,6 +189,10 @@ static void NotePrint(VAddr address, u64 size, bool write, u64 program) {
     std::scoped_lock lock{mutex};
     std::fwrite(&print, sizeof(print), 1, file);
 }
+void NativeRenderer::ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) {
+    NotePrint(address, size, 16 + bound, program);
+}
+[[maybe_unused]] static const bool g_prints_too = (ReplayRecord::Flight::g_print = &NotePrint, true);
 
 void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);

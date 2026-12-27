@@ -602,6 +602,9 @@ void NativeRenderer::BindBuffers(const Shader::Info& stage, const AmdGpu::Regs& 
                     b.push.AddOffset(binding.buffer, memo_found->adjust);
                     Ctx().last_bound = Bound::InPlace;
                     NoteGraphicsUse(base, size); // PERF-GT7-854
+#ifdef RYGT_REPLAY // DIAG-SGT-522: a remembered bind reads as any other
+                    ReplayNoteRead(base, vsharp.num_records == UINT32_MAX ? std::min<u64>(size, ReplayOpenRead) : size, false, stage.pgm_hash, frame);
+#endif
 #ifdef RYGT_VR_DEV
                     CheckUse(base, size, stage.pgm_hash);
 #endif
@@ -656,7 +659,10 @@ void NativeRenderer::BindBuffers(const Shader::Info& stage, const AmdGpu::Regs& 
             auto* readable_direct = r.buffer_cache.GetDirectMemory();
             g_bind_hash = stage.pgm_hash; // DIAG-SGT-003
 #ifdef RYGT_REPLAY // DIAG-SGT-522: the buffer, and the pages its program's arguments were read from
-            if (bindable) ReplayNoteRead(base, size, desc.is_written, stage.pgm_hash, frame);
+            if (bindable) {
+                const bool open = !desc.is_written && vsharp.num_records == UINT32_MAX;
+                ReplayNoteRead(base, open ? std::min<u64>(size, ReplayOpenRead) : size, desc.is_written, stage.pgm_hash, frame);
+            }
             for (const u64 from : stage.flattened_ud_src) {
                 if (from > 0x100000000) ReplayNoteRead(from & ~u64{4095}, 4096, false, stage.pgm_hash, frame);
             }

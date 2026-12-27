@@ -76,6 +76,9 @@ Place Here() noexcept;
 /// RYTY_REPLAY_DONE=<file>: what a job has bound, looked at when the label behind it comes: its inputs and its results are there then, and
 /// nobody has been told that they may be written over. Records of 208 bytes.
 void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept;
+/// RYTY_REPLAY_PRINTS: what the decoder reads itself (2), and where a range is bound from (16 and more: Bound), beside the ranges bound.
+extern void (*g_print)(VAddr, u64, u32, u64);
+void Print(VAddr address, u64 size, u32 what, u64 program) noexcept;
 /// RYTY_REPLAY_WORDS=<address>[,<address>..]: all words of a range that is bound there, on stderr.
 void TellWords(const char* when, VAddr address, u64 size, bool write, u64 program) noexcept;
 void Reset() noexcept;                                         ///< the labels are counted anew. Only while nothing is under way

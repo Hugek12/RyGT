@@ -2328,6 +2328,9 @@ public:
     void ReplayDisturb(VAddr address, u64 size, u32 kind);
     static bool ReplayForeign(VAddr address, u64 size, bool write, u64 program);
     static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
+    /// Of a read through a bare pointer, which has no end of its own: what is taken for read.
+    static constexpr u64 ReplayOpenRead = 64_KB;
+    static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program);
     static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
     static void ReplayMarkRead(VAddr address, u64 size, bool card = true) noexcept;
     static bool ReplayCardReads(VAddr page) noexcept;

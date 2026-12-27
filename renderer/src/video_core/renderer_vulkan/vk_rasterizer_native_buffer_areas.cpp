@@ -661,6 +661,12 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
                                stamp != 0 && AreaStamp(kind >= BufferArea::OpenView) != stamp);
             continue;
         }
+#ifdef RYGT_REPLAY // DIAG-SGT-522: these read as the full binds do
+        if (out.mode != 0 && base != 0) {
+            const bool open = kind >= BufferArea::OpenView && kind != BufferArea::NoKind;
+            ReplayNoteRead(base, open ? std::min<u64>(out.size, ReplayOpenRead) : out.size, false, stage.pgm_hash, frame);
+        }
+#endif
         // Written down as BindBuffers and TableBuffer do (a row that binds nothing is zeros already).
         b.table_next[table_set] = entry + 4;
         if (at < b.push.buf_offsets.size()) b.push.buf_offsets[at] = 0;

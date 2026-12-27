@@ -912,6 +912,7 @@ void NoteTables(const u64* sources, size_t count) {
         if (sources[first] > 0x10000) {
             while (behind < count && sources[behind] == sources[behind - 1] + 4) ++behind;
             Flight::UsedBy(t_decodes, sources[first], (behind - first) * 4);
+            Flight::Print(sources[first], (behind - first) * 4, 2, 0xdec0de);
         }
         first = behind;
     }
@@ -1171,6 +1172,11 @@ void TellWords(const char* when, VAddr address, u64 size, bool write, u64 progra
     std::fprintf(stderr, "[words] run %u %s lane %u labels %u %s %llx at %llx:%s\n", here.run, when, here.lane, here.labels, write ? "W" : "r", (unsigned long long)program, (unsigned long long)address, words.c_str());
 }
 
+void (*g_print)(VAddr, u64, u32, u64) = nullptr;
+void Print(VAddr address, u64 size, u32 what, u64 program) noexcept {
+    if (g_print) g_print(address, size, what, program);
+}
+
 void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept {
     if (KeptOn() && !write && size != 0 && size <= 64_KB && std::min<u32>(AmdGpu::t_guest_queue, 31) == 0 && Core::RytyMemory::IsGuestReadable(address, size)) {
         std::scoped_lock lock{g_bound_mutex};
@@ -1234,6 +1240,8 @@ void WaitsFor(u32 submission, u32* labels) noexcept {
     }
 }
 Place Here() noexcept {
+    // (the decoder's own place is what it has come to, not how far the recorder is)
+    if (t_decodes != ~0u) return {.run = g_runs.load(std::memory_order_relaxed), .lane = t_decodes + 100, .labels = u32(g_progress[t_decodes & 63].load(std::memory_order_relaxed))};
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     return {.run = g_runs.load(std::memory_order_relaxed), .lane = lane, .labels = g_lanes[lane].count.load(std::memory_order_acquire)};
 }
