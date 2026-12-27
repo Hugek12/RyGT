@@ -798,10 +798,14 @@ int Play(const Options& options) {
     const auto mapped = LoadMemory(guest, options, game_pages);
 
     // Memory as it was before the picture: labels from the last write to the first. (Some lie inside command buffers.)
-    const auto labels_back = [&] {
+    // `known`: what was looked at before each submission of a series' picture. There the memory is as the picture before left it, which is
+    // what this one begins with: GT7 uses the words of a job's constants for labels later in the same picture, and with those put back the
+    // sky's table was made of zeros (a blue sky, glaring mirrors, then a dark cockpit).
+    const auto labels_back = [&](const std::vector<Mapped>& known) {
         for (const auto& [event, body] : std::views::reverse(scene->recorded.events)) {
             if (Kind(event.kind) != Kind::Label) continue;
             const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
+            if (IsMapped(known, label.address, std::max(label.before_bytes, 4u))) continue;
             if (label.before_bytes) std::memcpy(reinterpret_cast<void*>(label.address), body + sizeof(label) + label.bytes, label.before_bytes);
         }
     };
@@ -856,7 +860,7 @@ int Play(const Options& options) {
     // The memory is as the first picture left it, the card's pictures, too: with --loops 0 a series goes on from there, as the game did.
     const bool goes_on = options.loops == 0;
     if (goes_on && pictures < 2) Fail("--loops 0 is for a series");
-    if (!goes_on) labels_back(), look_at_commands();
+    if (!goes_on) labels_back({}), look_at_commands();
 
     // The state the picture begins with.
     for (const auto& [group, slots] : scene->groups) {
@@ -1159,11 +1163,11 @@ int Play(const Options& options) {
             scene = std::make_unique<Scene>(ReadPicture(options.recording, number));
             LayChanges(guest, options.recording, number, mapped, scene->written, scene->later, false, noted);
             LookAtHeap(options, loop, "the changes were laid");
-            labels_back();
+            labels_back(ReadLooked(options.recording, number));
             look_at_commands();
             set(scene->signals);
         } else {
-            labels_back();
+            labels_back({});
         }
         for (const auto& [state, number] : scene->queues) {
             Word(state.read_pointer) = state.read_value;

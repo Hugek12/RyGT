@@ -530,7 +530,7 @@ int RecordTest(Options options) {
     options.ask = true;
     if (!of_series) options.loops = (options.recording.empty() ? 12 : 8) + options.series;
     Say("--- a run that is recorded");
-    const int code = Run(options, {{L"SHADGT_RECORDERS", L"1"}}, false, options.root / "run-1.txt");
+    const int code = Run(options, {{L"SHADGT_RECORDERS", options.recorders}}, false, options.root / "run-1.txt");
     if (WaitForSingleObject(helper.hProcess, 3000) == WAIT_TIMEOUT) TerminateProcess(helper.hProcess, 1);
     CloseHandle(helper.hThread), CloseHandle(helper.hProcess);
     std::filesystem::path made;
