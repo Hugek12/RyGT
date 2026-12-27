@@ -41,6 +41,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
