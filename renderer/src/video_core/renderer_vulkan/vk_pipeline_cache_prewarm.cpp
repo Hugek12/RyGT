@@ -1,6 +1,7 @@
 // REFACTOR-SGT-308: PipelineCache's precompiled pipelines, prewarm and skip reasons, moved from vk_pipeline_cache.cpp.
 #include "video_core/renderer_vulkan/vk_pipeline_cache_internal.h"
 #include "video_core/renderer_vulkan/precompile_record.h"
+#include "common/game_title.h"
 #include "ryty_gpu/ryty_vr_focus.h"
 #include "ryty_gpu/ryty_vr_probe.h"
 
@@ -1082,15 +1083,35 @@ bool PipelineCache::NeverSkipped(const std::array<const Shader::Info*, MaxShader
     return NeverSkippedReason(infos) != 0;
 }
 
-bool PipelineCache::OneOffBounded() {
+// FIX-GT7-913
+bool PipelineCache::IsGt7ThumbnailDraw(const AmdGpu::Regs& regs) {
+#ifdef RYTY_GPU
+    const auto& vp = regs.viewports[0];
+    const auto& depth = regs.depth_buffer;
+    if (vp.xscale != 960.f || vp.yscale != -540.f || vp.xoffset != 960.f || vp.yoffset != 540.f ||
+        !depth.DepthValid() || depth.Height() != 2176 ||
+        (depth.Pitch() != 3840 && depth.Pitch() != 3584)) {
+        return false;
+    }
+    const auto& color = regs.color_buffers[0];
+    const auto& normal = regs.color_buffers[1];
+    return regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Normal &&
+           regs.color_target_mask.GetMask(0) == 0xf && regs.color_target_mask.GetMask(1) == 0xf &&
+           color && normal && color.info.format == u32(AmdGpu::DataFormat::Format10_11_11) &&
+           normal.info.format == u32(AmdGpu::DataFormat::Format16_16) && Common::IsGt7() &&
+           RytyGtsInRace() && RytyRaceStartSignal() && !RytyRaceRunning() && !RaceNeverWaits();
+#else
+    return false;
+#endif
+}
+
+bool PipelineCache::OneOffBounded() const {
     static const bool on = [] {
         const char* env = std::getenv("SHADGT_ONE_OFF_BOUNDED");
         return !(env && env[0] == '0');
     }();
-    // Out of a race session only: a race's loading and pre-race screen keep the waits they had
-    // (GT Sport's 16384x16384 circuit shadow map is drawn once there, see RaceNeverWaits).
 #ifdef RYTY_GPU
-    return on && !RytyGtsInRace();
+    return on && (!RytyGtsInRace() || IsGt7ThumbnailDraw(Regs())); // FIX-GT7-913
 #else
     return on;
 #endif
