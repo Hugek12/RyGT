@@ -1064,13 +1064,46 @@ Ticket NewLabel(u32 queue, u32 lane) noexcept {
     return {.queue = queue & 63, .number = g_labels_decoded[queue & 63].fetch_add(1, std::memory_order_acq_rel) + 1, .lane = std::min(lane, 31u)};
 }
 namespace {
+std::mutex g_bound_mutex;
+std::atomic<u32> g_runs{};
+/// RYTY_REPLAY_KEPT=1: whether what a drawing has bound is still what it was when the card is through with it. It reads the game's memory
+/// itself, and long after a draw was recorded.
+bool KeptOn() {
+    static const bool on = std::getenv("RYTY_REPLAY_KEPT") != nullptr;
+    return on;
+}
+struct Read {
+    VAddr address;
+    u64 size, program, hash;
+    std::array<u32, 16> first;
+};
+std::vector<Read> g_read;                                      ///< (g_bound_mutex) by the drawing, since its last label
+std::set<std::pair<VAddr, u64>> g_read_known;
+std::map<std::pair<u32, u32>, std::vector<Read>> g_read_by_label;
+void LookAtKept(const Ticket& ticket) {
+    std::vector<Read> its;
+    {
+        std::scoped_lock lock{g_bound_mutex};
+        const auto at = g_read_by_label.find({ticket.queue, ticket.number});
+        if (at == g_read_by_label.end()) return;
+        its = std::move(at->second), g_read_by_label.erase(at);
+    }
+    for (const Read& one : its) {
+        if (Core::RytyMemory::HashGuestMemory(one.address, one.size) == one.hash) continue;
+        u32 word = 0;
+        const auto* const now = reinterpret_cast<const u32*>(one.address);
+        while (word < std::min<u64>(one.size / 4, one.first.size()) && now[word] == one.first[word]) ++word;
+        const bool seen = word < std::min<u64>(one.size / 4, one.first.size());
+        std::fprintf(stderr, "[kept] run %u queue %u label %u: program %llx at %llx+%llx is other when the card is through; word %d %x became %x\n", g_runs.load(), ticket.queue, ticket.number, (unsigned long long)one.program,
+                     (unsigned long long)one.address, (unsigned long long)one.size, seen ? int(word) : -1, seen ? one.first[word] : 0, seen ? now[word] : 0);
+    }
+}
 struct Bound {
     VAddr address;
     u64 size, program;
     bool write;
     auto operator<=>(const Bound&) const = default;
 };
-std::mutex g_bound_mutex;
 std::array<std::vector<Bound>, 32> g_bound{};                       ///< by lane: since its last label
 std::map<std::pair<u32, u32>, std::vector<Bound>> g_bound_by_label; ///< by queue and number
 std::FILE* DoneFile() {
@@ -1083,6 +1116,11 @@ std::FILE* DoneFile() {
     return file;
 }
 void LabelMade(const Ticket& ticket) {
+    if (KeptOn() && ticket.lane == 0) {
+        std::scoped_lock lock{g_bound_mutex};
+        if (!g_read.empty()) g_read_by_label[{ticket.queue, ticket.number}] = std::exchange(g_read, {});
+        g_read_known.clear();
+    }
     if (!DoneFile()) return;
     std::scoped_lock lock{g_bound_mutex};
     if (auto& its = g_bound[ticket.lane]; !its.empty()) g_bound_by_label[{ticket.queue, ticket.number}] = std::exchange(its, {});
@@ -1099,6 +1137,7 @@ void LookAtDone(const Ticket& ticket) {
     }
     static std::atomic<u32> order{};
     for (u32 of = 0; const Bound& one : its) {
+        TellWords("done", one.address, one.size, one.write, one.program);
         struct {
             u32 run, queue, number, of, write, order;
             u64 program, address, size, hash;
@@ -1113,7 +1152,33 @@ void LookAtDone(const Ticket& ticket) {
     }
 }
 } // namespace
+void TellWords(const char* when, VAddr address, u64 size, bool write, u64 program) noexcept {
+    static const std::vector<u64> wanted = [] {
+        std::vector<u64> list;
+        const char* const env = std::getenv("RYTY_REPLAY_WORDS");
+        for (const char* at = env ? env : ""; *at;) {
+            char* end = nullptr;
+            list.push_back(std::strtoull(at, &end, 16));
+            if (end == at) break;
+            at = *end == ',' ? end + 1 : "";
+        }
+        return list;
+    }();
+    if (wanted.empty() || size > 4096 || !std::ranges::contains(wanted, address) || !Core::RytyMemory::IsGuestReadable(address, size)) return;
+    const auto here = Here();
+    std::string words;
+    for (u64 of = 0; of + 4 <= size; of += 4) fmt::format_to(std::back_inserter(words), " {:x}", *reinterpret_cast<const u32*>(address + of));
+    std::fprintf(stderr, "[words] run %u %s lane %u labels %u %s %llx at %llx:%s\n", here.run, when, here.lane, here.labels, write ? "W" : "r", (unsigned long long)program, (unsigned long long)address, words.c_str());
+}
+
 void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept {
+    if (KeptOn() && !write && size != 0 && size <= 64_KB && std::min<u32>(AmdGpu::t_guest_queue, 31) == 0 && Core::RytyMemory::IsGuestReadable(address, size)) {
+        std::scoped_lock lock{g_bound_mutex};
+        if (g_read_known.emplace(address, size).second) {
+            auto& one = g_read.emplace_back(Read{address, size, program, Core::RytyMemory::HashGuestMemory(address, size), {}});
+            std::memcpy(one.first.data(), reinterpret_cast<const void*>(address), std::min<u64>(size, sizeof(one.first)));
+        }
+    }
     if (!DoneFile() || size == 0 || size > 1_MB || !Core::RytyMemory::IsGuestReadable(address, size)) return;
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     if (lane == 0) return; // (the drawing's are many)
@@ -1143,6 +1208,7 @@ void PutOff() noexcept {
 }
 void Come(const Ticket& ticket) noexcept {
     LookAtDone(ticket);
+    if (KeptOn()) LookAtKept(ticket);
     std::scoped_lock lock{g_labels_mutex};
     auto& come = g_labels_come[ticket.queue];
     auto& ahead = g_labels_ahead[ticket.queue];
@@ -1167,7 +1233,6 @@ void WaitsFor(u32 submission, u32* labels) noexcept {
         labels[queue & 63] = std::max(labels[queue & 63], of_queue);
     }
 }
-static std::atomic<u32> g_runs{};
 Place Here() noexcept {
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     return {.run = g_runs.load(std::memory_order_relaxed), .lane = lane, .labels = g_lanes[lane].count.load(std::memory_order_acquire)};
@@ -1176,7 +1241,7 @@ void Reset() noexcept {
     g_runs.fetch_add(1), g_done_run.fetch_add(1);
     {
         std::scoped_lock lock{g_bound_mutex};
-        g_bound_by_label.clear();
+        g_bound_by_label.clear(), g_read_by_label.clear(), g_read.clear(), g_read_known.clear();
         for (auto& its : g_bound) its.clear();
     }
     std::scoped_lock lock{g_labels_mutex};
