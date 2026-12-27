@@ -383,6 +383,9 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
             std::ofstream{options.root / "user" / "custom_configs" / "CUSA24769.json"} << text;
         }
     }
+    if (options.flight) { // the tape takes memory: with little left the careful run's pipelines would go, and be built again in the flight
+        for (const wchar_t* const name : {L"SHADGT_PIPELINE_IDLE_S", L"SHADGT_PIPELINE_IDLE_RAM_S"}) SetEnvironmentVariableW(name, L"100000");
+    }
     SetEnvironmentVariableW(L"SHADGT_OFFLINE_RECORDER", options.ask ? (options.root / "recordings-test").c_str() : nullptr);
     for (const auto* const list : {&common, &extra}) {
         for (const auto& [name, value] : *list) SetEnvironmentVariableW(name.c_str(), value.c_str());

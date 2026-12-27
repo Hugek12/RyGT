@@ -1198,6 +1198,7 @@ int Play(const Options& options) {
             Say("all begins anew");
             if (options.flight) {
                 g_tape.on = true, g_tape_guest = &guest, in_ring.clear();
+                g_tape.steps.reserve(size_t{pictures} * 400000), g_tape.words.reserve(size_t{pictures} * 6000000); // (or they lie there twice while they grow)
                 for (const auto& [state, number] : scene->queues) g_tape.rings.emplace_back(state.ring, state.ring + u64{state.ring_words} * 4);
                 TapeSubmission(guest);
                 g_tape.through.clear(); // (nothing is before the first)
@@ -1437,6 +1438,9 @@ int Play(const Options& options) {
         hold(careful);
         begin_anew();
         for (const auto& [state, number] : first_queues) Word(state.read_pointer) = state.read_value, guest.set_queue(number, state.next);
+        MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
+        GlobalMemoryStatusEx(&memory);
+        std::printf("%.1f GB of memory free, %.1f GB of commit left\n", double(memory.ullAvailPhys) / (1ull << 30), double(memory.ullAvailPageFile) / (1ull << 30));
         Say("the flight begins");
         std::vector<double> flown_times = Fly(guest, options, set);
         if (guest.drain(options.limit_ms) != 0) Fail("the flight does not end");
