@@ -1281,6 +1281,8 @@ int Play(const Options& options) {
                     catch_up(event.number), TapeSubmission(guest);
                     guest.submission(g_tape.submission);
                     g_frame_memory.mapped = &mapped, g_frame_memory.Keep();
+                    auto& jobs = g_tape.before_drawing[g_tape.submission];
+                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue);
                     g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
                 }
                 std::vector<const u32*> draws(head.count), constants(head.count);
