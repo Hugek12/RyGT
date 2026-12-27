@@ -1722,6 +1722,8 @@ __attribute__((sysv_abi)) void* probe_driver_request_progress(void* id, void* fi
     return g_driver_request_progress(id, files, callback, d, e, f);
 }
 
+std::string livery_picture(const unsigned char* request);
+
 // The scripts' general download: a record's type, number (+8) and file name (string at +0x10). The path
 // of the kept file, or nothing when it is not one of ours.
 std::string kept_file(const unsigned char* request) {
@@ -1729,7 +1731,7 @@ std::string kept_file(const unsigned char* request) {
     const std::uint64_t id = guest_read(request, 8);
     std::size_t kind = 0;
     while (kind < std::size(kPhotoKinds) && kPhotoKinds[kind].type != type) ++kind;
-    if (kind == std::size(kPhotoKinds) || id == 0) return {};
+    if (kind == std::size(kPhotoKinds) || id == 0) return livery_picture(request);
     const std::string name = guest_string(request + 0x18);
     std::lock_guard<std::mutex> lk(g_profile_mutex);
     if (id != current_photo(kind)) return {};
@@ -1916,6 +1918,444 @@ void install_offline_profile() {
 }
 }  // namespace
 
+namespace {
+// FEAT-GT7-914: GT7 1.73's Showcase > My Items without an online service. The page asks the service (Vegas) for
+// the player's car, helmet and suit liveries with one request and stays blank when that fails; the liveries
+// themselves are in the save. 1.71's offline patch answers the request from them, 1.73's does not. Here it is
+// answered the same way: car liveries from the game's own list of styles, helmets and suits from their folders
+// (APP_DATA/helmetLiverySet and suitLiverySet, set_0.json). The requests for single items are answered too, and
+// the ones for a livery's small picture (thumb_s.jpg, thumb_s_x2.jpg), which only the service makes, get the
+// picture that was saved with it. Deleting one takes it out of the list (offline_deleted_items.txt, a number a line);
+// its files stay, because a car or the driver may still wear it.
+// With RyGT online too, as in 1.71: its server keeps no liveries. RYGT_GT7_OFFLINE_ITEMS=0 turns it off.
+struct Gt7Items {
+    std::uintptr_t get, get_list, get_list_by_ids, remove;  // hooked
+    std::uintptr_t styles, read_style, style_tags, add_tag, date, construct_item, destroy_item, destroy_items, destroy_entries;
+    std::uintptr_t style_file, helmet_file, suit_file, free;
+};
+constexpr Gt7Items kGt7Items = {0x15f7920, 0x15f8070, 0x15f8500, 0x15f6de0, 0x2d84dd0, 0x2d45530, 0x2c065d0,
+                                0x94a780, 0x3490930, 0x268f90, 0x268860, 0x278af0, 0x279180,
+                                0x3df6990, 0x3e08700, 0x3e0c8e0, 0x3fc49f0};
+enum : std::uint32_t { kCarStyle = 10, kHelmetLivery = 11, kSuitLivery = 12 };
+constexpr std::size_t kItemsPerPage = 100;
+
+// One livery, as far as a record of it needs it.
+struct LocalItem {
+    std::uint64_t id = 0;
+    std::uint32_t type = 0, code = 0;  // code: the car, helmet or suit
+    bool wide = false;
+    std::string name, author_id, author_name;
+};
+
+bool g_items_on = false;
+
+Sysv6 gt7_function(std::uintptr_t offset) {
+    return reinterpret_cast<Sysv6>(reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000 + offset);
+}
+void* gt7_call(std::uintptr_t offset, void* a = nullptr, void* b = nullptr, void* c = nullptr) {
+    return gt7_function(offset)(a, b, c, nullptr, nullptr, nullptr);
+}
+void put(unsigned char* object, std::size_t offset, std::uint64_t value) { std::memcpy(object + offset, &value, 8); }
+void put_int(unsigned char* object, std::size_t offset, std::uint32_t value) { std::memcpy(object + offset, &value, 4); }
+
+std::uint32_t item_type(std::uint64_t id) { return static_cast<std::uint32_t>(id >> 47 & 0x7f); }
+
+// The value of a key in one of the game's JSON files; the keys used here are there once.
+std::string json_text(const std::string& json, const char* key) {
+    std::size_t at = json.find("\"" + std::string(key) + "\":\"");
+    if (at == std::string::npos) return {};
+    std::string text;
+    const auto hex = [&json](std::size_t from) { return static_cast<std::uint32_t>(std::strtoul(json.substr(from, 4).c_str(), nullptr, 16)); };
+    for (at += std::strlen(key) + 4; at < json.size() && json[at] != '"'; ++at) {
+        if (json[at] != '\\' || at + 1 >= json.size()) {
+            text += json[at];
+            continue;
+        }
+        const char code = json[++at];
+        if (code != 'u') {
+            text += code == 'n' || code == 'r' || code == 't' || code == 'b' || code == 'f' ? ' ' : code;
+            continue;
+        }
+        std::uint32_t letter = hex(at + 1);
+        at += 4;
+        if (letter >= 0xd800 && letter < 0xdc00 && json.compare(at + 1, 2, "\\u") == 0) {
+            letter = 0x10000 + ((letter - 0xd800) << 10) + (hex(at + 3) & 0x3ff);
+            at += 6;
+        }
+        if (letter < 0x80) {
+            text += static_cast<char>(letter);
+        } else {
+            const int more = letter < 0x800 ? 1 : letter < 0x10000 ? 2 : 3;
+            text += static_cast<char>((0xff00 >> (more + 1) & 0xff) | letter >> (6 * more));
+            for (int i = more - 1; i >= 0; --i) text += static_cast<char>(0x80 | (letter >> (6 * i) & 0x3f));
+        }
+    }
+    return text;
+}
+bool json_number(const std::string& json, const char* key, std::uint32_t& number) {
+    const std::size_t at = json.find("\"" + std::string(key) + "\":");
+    if (at == std::string::npos) return false;
+    number = static_cast<std::uint32_t>(std::strtoul(json.c_str() + at + std::strlen(key) + 3, nullptr, 10));
+    return true;
+}
+
+// The file with the picture of a saved livery, for a request of its small picture (type, number at +8, file name at
+// +0x10). The game's own lookup gives the path of a livery's file by number and kind of file (2: the picture).
+std::string livery_picture(const unsigned char* request) {
+    const auto type = static_cast<std::uint32_t>(guest_read(request, 0, 4));
+    if (!g_items_on || type < kCarStyle || type > kSuitLivery || guest_string(request + 0x18).rfind("thumb_", 0) != 0) return {};
+    const std::uint64_t wanted[2] = {guest_read(request, 8), 2};
+    unsigned char path[0x28] = {};
+    put(path, 0x20, 15);
+    const std::uintptr_t lookup = type == kCarStyle ? kGt7Items.style_file : type == kHelmetLivery ? kGt7Items.helmet_file : kGt7Items.suit_file;
+    const auto found = reinterpret_cast<std::uintptr_t>(gt7_call(lookup, path, const_cast<std::uint64_t*>(wanted))) & 0xff;
+    const std::string file = found ? guest_string(path + 8) : std::string{};
+    if (guest_read(path, 0x20) >= 16) gt7_call(kGt7Items.free, reinterpret_cast<void*>(guest_read(path, 8)));
+    return file;
+}
+
+// The saved car liveries: a vector at +0xc8 of the game's list of styles, 0x210 bytes each.
+void local_styles(std::vector<LocalItem>& items) {
+    auto* const styles = static_cast<const unsigned char*>(gt7_call(kGt7Items.styles));
+    auto* style = reinterpret_cast<unsigned char*>(guest_read(styles, 0xc8));
+    auto* const end = reinterpret_cast<unsigned char*>(guest_read(styles, 0xd0));
+    for (; style && style < end; style += 0x210) {
+        std::uint64_t view[2] = {};  // the view and its counted block
+        gt7_call(kGt7Items.read_style, view, style);
+        const auto* const data = reinterpret_cast<const unsigned char*>(guest_read(reinterpret_cast<const void*>(view[0]), 0x18));
+        LocalItem item;
+        item.id = guest_read(data, 0x20);
+        item.type = kCarStyle;
+        item.code = static_cast<std::uint32_t>(guest_read(data, 0x28, 4));
+        item.wide = guest_read(data, 0x58, 1) != 0;
+        item.name = guest_string(data + 0x38);
+        item.author_id = guest_string(data + 0x118);
+        item.author_name = guest_string(data + 0x140);
+        // In use, made on this console (not one of the game's own) and not the editor's own copy.
+        if (guest_read(data, 0x18, 1) == 1 && item.id >> 62 == 0 && item_type(item.id) == kCarStyle && guest_read(data, 0x161, 1) == 0 &&
+            item.name != "AutoSave")
+            items.push_back(std::move(item));
+        if (view[1] != 0) gt7_call(kGt7Profile.release, reinterpret_cast<void*>(view[1]));
+    }
+}
+
+// The saved helmet or suit liveries: a folder each, named after its number.
+void local_gear(std::uint32_t type, std::vector<LocalItem>& items) {
+    static const auto list_folder = reinterpret_cast<int(APS5_VABI*)(int, char*, int)>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("libkernel.prx"), "j2AIqSqJP0w")));  // sceKernelGetdents
+    const GuestFiles& files = guest_files();
+    if (!files.ready || !list_folder) return;
+    const std::string folder = kernel_path(type == kHelmetLivery ? "/APP_DATA/helmetLiverySet/" : "/APP_DATA/suitLiverySet/");
+    const int directory = files.open(folder.substr(0, folder.size() - 1).c_str(), 0x20000, 0);  // read, a folder
+    if (directory < 0) return;
+    std::vector<std::uint64_t> ids;
+    std::vector<char> block(0x4000);
+    for (int got = 0; (got = list_folder(directory, block.data(), static_cast<int>(block.size()))) > 0;)
+        for (int at = 0; at + 8 < got;) {
+            std::uint16_t size = 0;
+            std::memcpy(&size, block.data() + at + 4, sizeof(size));
+            if (size < 9 || at + size > got) break;
+            const std::string name(block.data() + at + 8, ::strnlen(block.data() + at + 8, size - 8u));
+            const std::uint64_t id = std::strtoull(name.c_str(), nullptr, 10);
+            if (item_type(id) == type && std::to_string(id) == name) ids.push_back(id);
+            at += size;
+        }
+    files.close(directory);
+    std::sort(ids.begin(), ids.end());
+    for (const std::uint64_t id : ids) {
+        std::vector<unsigned char> data;
+        if (!guest_read_file(folder + std::to_string(id) + "/set_0.json", data)) continue;
+        const std::string json(data.begin(), data.end());
+        LocalItem item;
+        std::uint32_t magic = 0;
+        if (!json_number(json, "magic", magic) || magic != 0x48454954 || !json_number(json, "modelCode_", item.code)) continue;
+        item.id = id;
+        item.type = type;
+        item.name = json_text(json, "name_");
+        item.author_id = json_text(json, "id_");
+        item.author_name = json_text(json, "display_");
+        items.push_back(std::move(item));
+    }
+}
+
+// Fills in the game's record of an item (vegas::common::Ugc, 0x270 bytes).
+void make_item(unsigned char* ugc, const LocalItem& item) {
+    const auto assign = [ugc](std::size_t field, const std::string& text) {
+        gt7_call(kGt7Profile.assign_string, ugc + field, const_cast<char*>(text.data()), reinterpret_cast<void*>(text.size()));
+    };
+    std::memset(ugc, 0, 0x270);
+    gt7_call(kGt7Items.construct_item, ugc);
+    if (item.type == kCarStyle) {
+        // The game's own tags for a car livery (car, maker, country, wide body), from the parts of a style it reads.
+        unsigned char style[0x230] = {}, body[0x40] = {};
+        put_int(style, 0x208, item.code);
+        body[0x38] = item.wide;
+        void* parts[16] = {style, nullptr, nullptr, nullptr, body};
+        void* reference = parts;
+        gt7_call(kGt7Items.style_tags, ugc + 0x1f0, &reference);
+    }
+    std::vector<std::string> tags = {"#UGCTYP" + std::to_string(item.type)};
+    if (item.type != kCarStyle) tags.push_back((item.type == kHelmetLivery ? "#HLMT" : "#SUIT") + std::to_string(item.code));
+    for (const std::string& tag : tags) {
+        if (tag.size() > 15) continue;
+        unsigned char string[0x28] = {};
+        std::memcpy(string + 8, tag.data(), tag.size());
+        put(string, 0x18, tag.size());
+        put(string, 0x20, 15);
+        gt7_call(kGt7Items.add_tag, ugc + 0x1f0, string);
+    }
+    // The number holds the time the item was made (47 bits of microseconds); the game counts seconds from year 1.
+    constexpr std::uint64_t kPeriod = std::uint64_t{1} << 47;
+    const auto now = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    std::uint64_t made = (now & ~(kPeriod - 1)) | (item.id & (kPeriod - 1));
+    if (made > now) made -= kPeriod;
+    const auto date = reinterpret_cast<std::uint64_t>(gt7_call(kGt7Items.date, reinterpret_cast<void*>(0x3118a36940 + made / 1000000)));
+    assign(0x08, item.author_id);
+    assign(0x60, item.author_name);
+    ugc[0x88] = 1;
+    ugc[0x90] = 1;
+    put(ugc, 0x92, date);
+    put(ugc, 0xe8, item.id);
+    put_int(ugc, 0x1e4, 2);  // status: open
+    put_int(ugc, 0x1e8, 1);
+    assign(0x210, item.name);
+    put_int(ugc, 0x238, item.type);
+    put(ugc, 0x23c, date);
+    assign(0x248, item.author_id);
+}
+
+// An entry of the list (0x390 bytes): the item's short name, the item and its author.
+void make_entry(unsigned char* entry, const LocalItem& item) {
+    const auto assign = [entry](std::size_t field, const std::string& text) {
+        gt7_call(kGt7Profile.assign_string, entry + field, const_cast<char*>(text.data()), reinterpret_cast<void*>(text.size()));
+    };
+    std::memset(entry, 0, 0x390);
+    unsigned char* const author = entry + 0x2b0;
+    for (const std::size_t room : {std::size_t{0x28}, std::size_t{0x2b0 + 0x30}, std::size_t{0x2b0 + 0x60}, std::size_t{0x2b0 + 0x88},
+                                   std::size_t{0x2b0 + 0xb0}, std::size_t{0x2b0 + 0xd8}})
+        put(entry, room, 15);
+    static constexpr char kLetters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string name = "u";
+    for (std::uint64_t left = item.id << 8, i = 0; i < 10; ++i, left <<= 6) name += kLetters[left >> 58];
+    assign(8, name);
+    make_item(entry + 0x40, item);
+    author[0x3c] = 1;
+    assign(0x2b0 + 0x40, item.author_id);
+    assign(0x2b0 + 0x90, item.author_id);
+    assign(0x2b0 + 0xb8, item.author_name);
+}
+
+// The wanted tags (a vector of strings at +0x48, "is set" at +0x60) are all among the item's.
+bool has_tags(const unsigned char* request, const unsigned char* ugc) {
+    if (guest_read(request, 0x60, 1) == 0) return true;
+    std::set<std::string> tags;
+    for (std::uint64_t tag = guest_read(ugc, 0x1f8), end = guest_read(ugc, 0x200); tag < end; tag += 0x28)
+        tags.insert(guest_string(reinterpret_cast<const unsigned char*>(tag) + 8));
+    for (std::uint64_t tag = guest_read(request, 0x48), end = guest_read(request, 0x50); tag < end; tag += 0x28)
+        if (!tags.count(guest_string(reinterpret_cast<const unsigned char*>(tag) + 8))) return false;
+    return true;
+}
+
+// A vector of the game with room for this many elements: begin, end and room at +8, +0x10 and +0x18. As the game
+// makes a large one: aligned, with the block's address before it; its own functions free it.
+unsigned char* make_guest_vector(void** vector, std::size_t count, std::size_t element) {
+    const std::size_t size = std::max(count * element, std::size_t{0x1000});
+    auto* const block = static_cast<unsigned char*>(gt7_call(kGt7Profile.allocate, reinterpret_cast<void*>(size + 0x27)));
+    auto* const first = reinterpret_cast<unsigned char*>((reinterpret_cast<std::uintptr_t>(block) + 0x27) & ~std::uintptr_t{0x1f});
+    std::memcpy(first - 8, &block, sizeof(block));
+    vector[1] = vector[2] = first;
+    vector[3] = first + size;
+    return first;
+}
+
+std::string deleted_items_path() { return kernel_path("/APP_DATA/offline_deleted_items.txt"); }
+
+// The liveries the player deleted.
+std::set<std::uint64_t> deleted_items() {
+    std::set<std::uint64_t> ids;
+    std::vector<unsigned char> data;
+    if (!guest_read_file(deleted_items_path(), data)) return ids;
+    const std::string text(data.begin(), data.end());
+    for (const char* at = text.c_str(); *at;) {
+        char* end = nullptr;
+        const std::uint64_t id = std::strtoull(at, &end, 10);
+        if (end == at) break;
+        ids.insert(id);
+        for (at = end; *at == '\n' || *at == '\r'; ++at) {}
+    }
+    return ids;
+}
+
+[[gnu::noinline]] bool answer_item_list(const void* wanted, void* callback) {
+    const auto* const request = static_cast<const unsigned char*>(wanted);
+    if (!request || guest_read(callback, 0x20) == 0) return false;
+    std::set<std::uint32_t> types;
+    if (guest_read(request, 0x88, 1) != 0)
+        for (std::uint64_t type = guest_read(request, 0x70), end = guest_read(request, 0x78); type < end && types.size() < 64; type += 4)
+            types.insert(static_cast<std::uint32_t>(guest_read(reinterpret_cast<const void*>(type), 0, 4)));
+    const auto want = [&types](std::uint32_t type) { return types.empty() || types.count(type) != 0; };
+    std::vector<LocalItem> items;
+    if (want(kCarStyle)) local_styles(items);
+    if (want(kHelmetLivery)) local_gear(kHelmetLivery, items);
+    if (want(kSuitLivery)) local_gear(kSuitLivery, items);
+    const std::set<std::uint64_t> deleted = deleted_items();
+    items.erase(std::remove_if(items.begin(), items.end(), [&deleted](const LocalItem& item) { return deleted.count(item.id) != 0; }), items.end());
+
+    // The reply: the page's entries and at +0x20 the number of pages.
+    const auto page = static_cast<std::size_t>(guest_read(request, 8, 4));
+    void* reply[5] = {};
+    unsigned char* entry = make_guest_vector(reply, kItemsPerPage, 0x390);
+    std::vector<unsigned char> place(0x390);
+    std::size_t found = 0;
+    for (const LocalItem& item : items) {
+        const bool here = found / kItemsPerPage == page;
+        unsigned char* const target = here ? entry : place.data();
+        make_entry(target, item);
+        const bool wanted_item = has_tags(request, target + 0x40);
+        found += wanted_item;
+        if (here && wanted_item) {
+            entry += 0x390;
+            continue;
+        }
+        void* one[4] = {};
+        std::memcpy(make_guest_vector(one, 1, 0x390), target, 0x390);
+        one[2] = static_cast<unsigned char*>(one[1]) + 0x390;
+        gt7_call(kGt7Items.destroy_entries, one);
+    }
+    reply[2] = entry;
+    put_int(reinterpret_cast<unsigned char*>(reply), 0x20, static_cast<std::uint32_t>((found + kItemsPerPage - 1) / kItemsPerPage));
+    const bool answered = call_download_function(callback, reply);
+    std::fprintf(stderr, "[items] GT7 1.73: %zu of %zu saved liveries listed\n", found, items.size());
+    gt7_call(kGt7Items.destroy_entries, reply);
+    return answered;
+}
+Sysv6 g_item_list = nullptr;
+__attribute__((sysv_abi)) void* probe_item_list(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_item_list(request, callback)) return nullptr;
+    return g_item_list(request, callback, c, d, e, f);
+}
+
+std::vector<LocalItem> local_items(const std::set<std::uint64_t>& ids) {
+    std::vector<LocalItem> items, found;
+    std::set<std::uint32_t> types;
+    for (const std::uint64_t id : ids) types.insert(id >> 62 == 0 ? item_type(id) : 0);
+    if (types.count(kCarStyle)) local_styles(items);
+    if (types.count(kHelmetLivery)) local_gear(kHelmetLivery, items);
+    if (types.count(kSuitLivery)) local_gear(kSuitLivery, items);
+    std::copy_if(items.begin(), items.end(), std::back_inserter(found), [&ids](const LocalItem& item) { return ids.count(item.id) != 0; });
+    return found;
+}
+
+// One item by its number (+8). The reply: "is set", the item at +8. Anything but a saved livery is left to the game.
+[[gnu::noinline]] bool answer_item(const void* request, void* callback) {
+    if (guest_read(callback, 0x20) == 0) return false;
+    const std::vector<LocalItem> items = local_items({guest_read(request, 8)});
+    if (items.empty()) return false;
+    alignas(16) unsigned char reply[8 + 0x270] = {1};
+    make_item(reply + 8, items.front());
+    const bool answered = call_download_function(callback, reply);
+    gt7_call(kGt7Items.destroy_item, reply + 8);
+    return answered;
+}
+Sysv6 g_item = nullptr;
+__attribute__((sysv_abi)) void* probe_item(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_item(request, callback)) return nullptr;
+    return g_item(request, callback, c, d, e, f);
+}
+
+// Several items by their numbers (a vector at +0x10).
+[[gnu::noinline]] bool answer_items(const void* request, void* callback) {
+    const std::uint64_t first = guest_read(request, 0x10), last = guest_read(request, 0x18);
+    if (guest_read(callback, 0x20) == 0 || last <= first || last - first > 8 * 1000) return false;
+    std::set<std::uint64_t> ids;
+    for (std::uint64_t id = first; id < last; id += 8) ids.insert(guest_read(reinterpret_cast<const void*>(id), 0));
+    const std::vector<LocalItem> items = local_items(ids);
+    if (items.empty()) return false;
+    void* reply[4] = {};
+    unsigned char* ugc = make_guest_vector(reply, items.size(), 0x270);
+    for (const LocalItem& item : items) {
+        make_item(ugc, item);
+        ugc += 0x270;
+    }
+    reply[2] = ugc;
+    const bool answered = call_download_function(callback, reply);
+    gt7_call(kGt7Items.destroy_items, reply);
+    return answered;
+}
+Sysv6 g_items = nullptr;
+__attribute__((sysv_abi)) void* probe_items(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_items(request, callback)) return nullptr;
+    return g_items(request, callback, c, d, e, f);
+}
+
+// Deletes an item by its number (+8). The function to call gets success, the request's number and the error.
+[[gnu::noinline]] bool answer_delete(const void* request, void* callback) {
+    void* const function = reinterpret_cast<void*>(guest_read(callback, 0x20));
+    const std::uint64_t id = guest_read(request, 8);
+    if (!function || local_items({id}).empty()) return false;
+    std::set<std::uint64_t> deleted = deleted_items();
+    deleted.insert(id);
+    std::string text;
+    for (const std::uint64_t one : deleted) text += std::to_string(one) + "\n";
+    // Written next to the list first, so a failed write cannot lose it.
+    const std::string path = deleted_items_path(), temporary = path + ".tmp";
+    const bool saved = guest_write_file(temporary, text.data(), text.size()) && guest_files().rename(temporary.c_str(), path.c_str()) >= 0;
+    std::fprintf(stderr, "[items] GT7 1.73: livery %llu %s\n", static_cast<unsigned long long>(id), saved ? "deleted" : "NOT deleted");
+    if (!saved) return false;
+    unsigned char success = 1;
+    std::uint64_t number = 0;
+    std::uint32_t error = 0;
+    reinterpret_cast<Sysv6>(guest_read(reinterpret_cast<const void*>(guest_read(function, 0)), 0x10))(function, &success, &number, &error, nullptr, nullptr);
+    return true;
+}
+Sysv6 g_delete = nullptr;
+__attribute__((sysv_abi)) void* probe_delete(void* request, void* callback, void* c, void* d, void* e, void* f) {
+    if (answer_delete(request, callback)) return nullptr;
+    return g_delete(request, callback, c, d, e, f);
+}
+
+void install_offline_items() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* off = std::getenv("RYGT_GT7_OFFLINE_ITEMS");
+        if (off && off[0] == '0') return;
+        // The first bytes of each function used, as 1.73 has them (without addresses).
+        struct Start { std::uintptr_t offset; std::vector<unsigned char> bytes; };
+        const Start starts[] = {
+            {kGt7Items.get, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x2d}},
+            {kGt7Items.remove, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x2d}},
+            {kGt7Items.get_list, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x2d}},
+            {kGt7Items.get_list_by_ids, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00, 0x00, 0x4c, 0x8b, 0x2d}},
+            {kGt7Items.styles, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x1d}},
+            {kGt7Items.read_style, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8b, 0x05}},
+            {kGt7Items.style_tags, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x58, 0x4c, 0x8b, 0x3d}},
+            {kGt7Items.add_tag, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x8b, 0x47, 0x10, 0x48, 0x8b, 0x4f, 0x08, 0x49, 0x89, 0xf6}},
+            {kGt7Items.date, {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x48, 0xb9, 0x57, 0x29, 0x51, 0xce, 0xa0, 0xc8, 0x45, 0x18, 0x48, 0x81, 0xc3, 0xc0, 0xa8, 0x00, 0x00}},
+            {kGt7Items.construct_item, {0xb9, 0x0f, 0x00, 0x00, 0x00, 0x31, 0xc0, 0x88, 0x07, 0xc5, 0xf8, 0x57, 0xc0, 0x48, 0x89, 0x4f, 0x28, 0x48, 0x89, 0x47, 0x20, 0x88, 0x47, 0x10}},
+            {kGt7Items.destroy_item, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x8b, 0x87, 0x68, 0x02, 0x00, 0x00, 0x48, 0x89, 0xfb, 0x48, 0x83, 0xf8, 0x10}},
+            {kGt7Items.destroy_items, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x8b, 0x5f, 0x08, 0x48, 0x85, 0xdb}},
+            {kGt7Items.destroy_entries, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x4c, 0x8b, 0x3d}},
+            // The offline patch puts a jump over the first six bytes of this one.
+            {kGt7Items.style_file + 6, {0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00}},
+            {kGt7Items.helmet_file, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
+            {kGt7Items.suit_file, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x05}},
+        };
+        auto* const image = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000;
+        for (const Start& start : starts)
+            if (!readable_code(image + start.offset, start.bytes.size()) ||
+                std::memcmp(image + start.offset, start.bytes.data(), start.bytes.size()) != 0)
+                return;
+        const bool hooked = hook_gt7(kGt7Items.get, reinterpret_cast<const void*>(&probe_item), &g_item) &&
+                            hook_gt7(kGt7Items.get_list, reinterpret_cast<const void*>(&probe_item_list), &g_item_list) &&
+                            hook_gt7(kGt7Items.get_list_by_ids, reinterpret_cast<const void*>(&probe_items), &g_items) &&
+                            hook_gt7(kGt7Items.remove, reinterpret_cast<const void*>(&probe_delete), &g_delete);
+        g_items_on = hooked;
+        std::fprintf(stderr, "[items] GT7 1.73: saved liveries in My Items %s\n", hooked ? "on" : "could not be set up");
+    });
+}
+}  // namespace
+
 // PERF-GT7-261: GT7 1.71's online client (Vegas) makes a failed request again, up to five times,
 // and sleeps 0.1 to 0.85 s before each new attempt (pdistd/retry/detail.h, compiled into five
 // functions: Client::Impl::signIn at ELF 0x2d4be00, 0x2d51930, 0x2d53610, 0x2d55ef0 and
@@ -1972,12 +2412,14 @@ struct EarlyGameLog {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             install_game_log();
             install_offline_profile();
+            install_offline_items();
         }).detach();
     }
 } g_early_game_log;
 #else
 void install_game_log() {}
 void install_offline_profile() {}
+void install_offline_items() {}
 void skip_offline_retry_waits() {}
 #endif
 
@@ -1985,6 +2427,7 @@ int APS5_VABI sceNetInit_nid_postfix(void) {
     std::lock_guard<std::mutex> lk(g_mutex);
     install_game_log();
     install_offline_profile();
+    install_offline_items();
     skip_offline_retry_waits();
     g_net_inited = true;
     return 0;
