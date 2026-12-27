@@ -6,6 +6,14 @@
 
 namespace Vulkan {
 
+/// DIAG-SGT-522 (RYTY_REPLAY_EVENTS=1): where the recorder makes and drops its own copies of the game's memory.
+static void ReplayEvent([[maybe_unused]] const char* what, [[maybe_unused]] VAddr begin, [[maybe_unused]] VAddr end, [[maybe_unused]] u64 taken = 0) {
+#ifdef RYGT_REPLAY
+    static const bool on = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
+    if (on) std::fprintf(stderr, "[event] %s %llx to %llx, %llu taken in\n", what, (unsigned long long)begin, (unsigned long long)end, (unsigned long long)taken);
+#endif
+}
+
 
 // PERF-SGT-046: RegionOver searched the region tree, about 8 scattered nodes deep with GT7's ~230
 // regions, and a buffer binding asks it up to four times: 3-4% of GT7's recorder in Pro mode
@@ -244,6 +252,7 @@ NativeRenderer::Region* NativeRenderer::MakeRegion(VAddr address, u64 size, bool
         return !(env && env[0] == '0');
     }();
     RytyVr::Events::Note(in_async ? "region made by compute" : "region made", begin, end - begin);
+    ReplayEvent(in_async ? "region made by compute" : "region made", begin, end, merged.size());
     if (!merged.empty()) RytyVr::Events::Note(in_async ? "  by compute, with others taken in" : "  with others taken in", begin, merged.size());
     std::vector<Native::RegionInitRange> covered;
     covered.reserve(merged.size());
@@ -1168,6 +1177,7 @@ void NativeRenderer::MakePendingMirrors() {
                                       .filled = r.scheduler.CurrentTick(),
                                       .asked = std::make_unique<std::atomic<u64>[]>(((end - begin) >> 18) + 1)}); // PERF-GT7-880
         RytyVr::Events::Note("mirror made", begin, end);
+        ReplayEvent(in_async ? "mirror made by compute" : "mirror made", begin, end, taken);
         RytyVr::Events::Note("  taken in", begin, taken);
         RebuildMirrorIndex(); // PERF-SGT-046
         copied = true;
@@ -1219,6 +1229,7 @@ void NativeRenderer::DropMirrors(VAddr address, u64 size, u32 diagnostic_reason)
         buffer_log.Note(it->second.begin, it->second.end, true); // OPT-010
         retired_watch_ranges.emplace_back(it->second.begin, it->second.end);
         RytyVr::Events::Note("mirror dropped", it->second.begin, it->second.end);
+        ReplayEvent("mirror dropped", it->second.begin, it->second.end);
         std::unique_lock map_lock{buffer_map_mutex};
         NoteOwnedMapChange(); // PERF-GT7-133
         it = mirrors.erase(it); // freed once the GPU is done with it

@@ -49,6 +49,18 @@ namespace Vulkan {
 void RytyReplaySetSignals(bool in_race, bool running, bool on_track, bool idle_demo); // ryty_game_patch.cpp
 
 /// The recorder's: what waits to go back to the game's memory goes now, small pictures included. Then the card finishes.
+std::vector<std::pair<VAddr, VAddr>> NativeRenderer::ReplayRegions() {
+    std::scoped_lock lock{mutex};
+    std::vector<std::pair<VAddr, VAddr>> all;
+    for (const auto& [begin, region] : regions) {
+        if (region.buffer) all.emplace_back(region.begin, region.end);
+    }
+    return all;
+}
+void NativeRenderer::ReplayMakeRegion(VAddr begin, VAddr end) {
+    std::scoped_lock lock{mutex};
+    if (!RegionOver(begin, end - begin)) MakeRegion(begin, end - begin, false);
+}
 void NativeRenderer::ReplayHandIn() {
     SubmitAsync(); // the compute lanes
     r.scheduler.Flush();
@@ -405,6 +417,19 @@ __declspec(dllexport) int RytyReplayIsImported(u64 address, u64 size) {
     return direct && direct->ReplayIsImported(address, size) ? 1 : 0;
 }
 /// It gets it now: a game's memory has long been with the card when it races.
+/// The card's own areas: how many there are, and the first `most` of them (begin, end). After RytyReplayDrain.
+__declspec(dllexport) u32 RytyReplayRegions(u64* areas, u32 most) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (!rasterizer || !rasterizer->Native()) return 0;
+    std::vector<std::pair<VAddr, VAddr>> all;
+    liverpool->SendCommand<true>([&] { all = rasterizer->Native()->ReplayRegions(); });
+    for (u32 i = 0; i < std::min<size_t>(all.size(), most); ++i) areas[i * 2] = all[i].first, areas[i * 2 + 1] = all[i].second;
+    return u32(all.size());
+}
+__declspec(dllexport) void RytyReplayMakeRegion(u64 begin, u64 end) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (rasterizer && rasterizer->Native()) liverpool->SendCommand<true>([&] { rasterizer->Native()->ReplayMakeRegion(begin, end); });
+}
 __declspec(dllexport) void RytyReplayImport(u64 address, u64 size) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
     auto* const direct = rasterizer ? rasterizer->GetBufferCache().GetDirectMemory() : nullptr;

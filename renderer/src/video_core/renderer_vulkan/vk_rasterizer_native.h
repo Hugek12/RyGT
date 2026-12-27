@@ -2319,6 +2319,10 @@ private:
     void FlushWritebacks();
 #ifdef RYGT_REPLAY
 public:
+    /// The areas of the game's memory the card has buffers of its own for, and one made like that. A race that goes on has long had them; made
+    /// again in the middle of a picture they stop it for a quarter of a second, and that picture came out wrong at times.
+    std::vector<std::pair<VAddr, VAddr>> ReplayRegions();
+    void ReplayMakeRegion(VAddr begin, VAddr end);
     void ReplayHandIn(); ///< what is recorded goes to the card now
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
     void ReplayDisturb(VAddr address, u64 size, u32 kind);

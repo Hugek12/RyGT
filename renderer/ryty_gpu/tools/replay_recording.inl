@@ -1501,10 +1501,18 @@ int Play(const Options& options) {
         };
         for (const auto& [begin, end] : mapped) note(begin, end);
         note(Blocks::kAt, Blocks::kAt + Blocks::kSize);
+        std::vector<u64> areas(2 * 4096); // the card's own, as the careful run left them
+        areas.resize(2 * std::min<size_t>(guest.regions(areas.data(), 4096), 4096));
         begin_anew();
         u64 imported = 0;
         for (const auto& [begin, end] : with_card) guest.import(begin, end - begin), imported += end - begin;
         std::printf("%.0f MB of the game's memory are with the card already, in %zu pieces\n", double(imported) / (1 << 20), with_card.size());
+        if (std::getenv("RYTY_REPLAY_COLD") == nullptr) { // the game's race has long had them
+            u64 own = 0;
+            for (size_t i = 0; i < areas.size(); i += 2) guest.make_region(areas[i], areas[i + 1]), own += areas[i + 1] - areas[i];
+            guest.card_done();
+            std::printf("%zu areas of the card's own are made already, %.0f MB\n", areas.size() / 2, double(own) / (1 << 20));
+        }
         for (const auto& [state, number] : first_queues) Word(state.read_pointer) = state.read_value, guest.set_queue(number, state.next);
         MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
         GlobalMemoryStatusEx(&memory);
