@@ -79,7 +79,7 @@ namespace File = RytyReplay;
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr u64 kRoomForOne = 16 << 20, kRoomInSeries = 384 << 20; ///< taken when the key is pressed: the hooks never allocate
+constexpr u64 kRoomForOne = 16 << 20, kRoomInSeries = 1024 << 20; ///< taken when the key is pressed: the hooks never allocate
 u64 kRoom = kRoomForOne;
 constexpr u32 kTries = 25;      ///< pictures; one that does not come to rest holds the game for 0.2 s
 constexpr auto kPatience = std::chrono::seconds{20};
@@ -104,6 +104,7 @@ constexpr u32 kAfterPause = 100;
 /// A series is played from the end of this picture on. By then the pages GT7 uses in turns are known: of the first pictures what it wrote
 /// there for one job and wrote over for the next is not in the recording, and what they leave behind is carried on for good.
 constexpr u32 kLearned = 8;
+constexpr u32 kWhole = 12; ///< of so many after it the large pictures are kept, too: to see where one differs, not only that it does
 constexpr u32 kTogether = 10; ///< pictures at whose end the game did not come to rest are recorded as one with the next
 u32 g_most{1};
 std::atomic<bool> g_enough{}; ///< asked again
@@ -255,7 +256,7 @@ void LearnHot(const std::filesystem::path& changes) {
     for (const Hot& hot : g_hot) pages.insert(hot.page);
     const auto add = [&](u64 begin, u64 end) {
         for (u64 page = begin; page < end; page += 4096) {
-            if (!pages.contains(page) && Core::RytyMemory::IsGuestReadable(page, 4096)) pages.insert(page);
+            if (!pages.contains(page) && NativeRenderer::ReplayCardReads(page) && Core::RytyMemory::IsGuestReadable(page, 4096)) pages.insert(page);
         }
     };
     add(kFrameMemory, kFrameMemoryEnd);
@@ -641,6 +642,7 @@ void SaveNext() {
                 const std::string name = File::PictureName(*picture), key = name + "-" + std::to_string(to.met[name]++);
                 to.list << key << ' ' << fmt::format("{:x}", bytes ? picture->hash : 0) << '\n';
                 if (!bytes) return;
+                if (g_number <= kLearned + kWhole && picture->mip == 0 && picture->width >= 256) WriteFile(to.folder / (to.number + key + ".raw"), {{bytes, picture->bytes}});
                 if (File::IsLight(*picture)) WriteFile(to.folder / (to.number + key + ".raw"), {{bytes, picture->bytes}});
                 if (File::IsDisplay(*picture)) WriteFile(to.folder / (to.number + key + "-small.raw"), File::Shrunk(*picture, bytes));
             },
@@ -686,14 +688,16 @@ void Save() {
 }
 
 void Finish(bool saved) {
+    const bool broke_off = !saved && g_most > 1 && g_number > 1;
     if (g_most > 1 && g_number > 1) {
         saved = true; // what there is can be played
         LOG_WARNING(Render, "DIAG-SGT-522: a series of {} pictures is recorded", g_number);
     }
     if (g_most > 1 && save_memory) save_memory(g_folder, File::kNoMore);
     Close(State::Off);
-    std::thread{[saved] {
-        for (int i = 0; i < (saved ? 2 : 1); ++i) Beep(saved ? 1500 : 300, saved ? 100 : 400);
+    std::thread{[saved, broke_off] { // two high: done; one low: nothing; three low: it broke off before its end
+        const bool high = saved && !broke_off;
+        for (int i = 0; i < (broke_off ? 3 : saved ? 2 : 1); ++i) Beep(high ? 1500 : 300, high ? 100 : 400);
     }}.detach();
 }
 
@@ -818,6 +822,7 @@ void Submit(u32 count, const u32* const* draws, const u32* draw_bytes, const u32
 }
 
 void DingDong(u32 queue, VAddr ring, u32 ring_words, u32 from, u32 to) noexcept {
+    NativeRenderer::ReplayMarkRead(ring, u64{ring_words} * 4);
     if (!g_on.load(std::memory_order_acquire)) return;
     NoteSignals(false);
     LookAtHot(false);
@@ -867,6 +872,7 @@ void Refuse(const char* why) noexcept {
 
 void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
     Count(queue);
+    NativeRenderer::ReplayMarkRead(address, 8);
     if (!g_on.load(std::memory_order_acquire)) return;
     // Its job has yet to run, so what is there now is what was there before.
     File::LabelWrite label{.address = address, .bytes = u32(size), .before_bytes = u32(size ? size : 8)};
@@ -882,8 +888,9 @@ void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
 
 void CommandBuffer(u32 queue, const u32* words, u64 count, bool nested, bool constants) noexcept {
     Count(queue);
-    if (!g_on.load(std::memory_order_acquire)) return;
     const auto address = reinterpret_cast<VAddr>(words);
+    NativeRenderer::ReplayMarkRead(address, count * 4);
+    if (!g_on.load(std::memory_order_acquire)) return;
     const bool games = count != 0 && Core::RytyMemory::IsGuestReadable(address, count * 4);
     const bool held = games && nested && queue != 0;
     const File::Commands commands{.address = address, .hash = games ? Core::RytyMemory::HashGuestMemory(address, count * 4) : 0, .words = u32(count),

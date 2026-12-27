@@ -346,6 +346,25 @@ const GraphicsPipeline* PipelineCache::PipelineForCurrentKey(const DrawIndirectP
             return nullptr;
         }
     }
+#ifdef RYGT_REPLAY
+    // DIAG-SGT-522: RYTY_REPLAY_NO_PIPELINE=<hex,...>: draws with these are left out, as the game leaves them out while they are built.
+    static const std::vector<u64> not_built = [] {
+        std::vector<u64> list;
+        const char* const env = std::getenv("RYTY_REPLAY_NO_PIPELINE");
+        for (const char* at = env ? env : ""; *at;) {
+            char* end = nullptr;
+            list.push_back(std::strtoull(at, &end, 16));
+            if (end == at) break;
+            at = *end == ',' ? end + 1 : "";
+        }
+        return list;
+    }();
+    if (!not_built.empty() && std::ranges::contains(not_built, u64{std::hash<GraphicsPipelineKey>{}(S().graphics_key)})) {
+        static std::atomic<u64> count{};
+        if (const u64 n = ++count; std::has_single_bit(n)) std::fprintf(stderr, "[replay] %llu draws left out for their pipeline\n", (unsigned long long)n);
+        return nullptr;
+    }
+#endif
     const auto [it, is_new] = graphics_pipelines.try_emplace(S().graphics_key);
     if (is_new) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(S().graphics_key);

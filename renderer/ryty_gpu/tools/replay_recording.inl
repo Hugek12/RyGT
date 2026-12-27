@@ -769,6 +769,7 @@ void LookAtHeap(const Options& options, u32 loop, const char* after) {
 
 int Play(const Options& options) {
     using RytyReplay::Kind;
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // what was said last is wanted when the card is lost
     const Guest guest = Start(options); // first: a journal is large, and would lie where the game's program has to
     u32 pictures = 1; ///< the first is played `loops` times, the others of a series once each
     const u32 start = options.pictures > 1 ? StartOf(options.recording) : 0;
@@ -895,7 +896,9 @@ int Play(const Options& options) {
             for (RytyReplay::CardPicture head; file.read(reinterpret_cast<char*>(&head), sizeof(head)); ++levels) {
                 info.resize(head.info_bytes), bytes.resize(head.picture.bytes);
                 if (!file.read(reinterpret_cast<char*>(info.data()), std::streamsize(info.size())) || !file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))) Fail("card-pictures.bin ends early");
-                const int made = guest.restore(&head, info.data(), bytes.data());
+                static const bool tell = std::getenv("RYTY_REPLAY_TELL") != nullptr;
+            if (tell) std::printf("putting back %s, version %llu%s\n", RytyReplay::PictureName(head.picture).c_str(), head.version, head.from_cpu ? ", a texture" : "");
+            const int made = guest.restore(&head, info.data(), bytes.data());
                 if (made == 2) Fail("the card's pictures are of another build of the renderer");
                 if (made != 0 && ++left_out <= 10) std::printf("not put back: %s\n", RytyReplay::PictureName(head.picture).c_str());
             }

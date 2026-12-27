@@ -112,7 +112,31 @@ bool FirstNote(u64 frame, const std::array<u64, 4>& what) {
 }
 } // namespace
 
+/// What the card or the decoder has ever been given of the game's heaps, by 64 KB. GT7 writes there all the time, and next to none of it
+/// is for the card: 139 of 159 MB a picture that a recording kept were never read.
+namespace {
+constexpr u64 kHeaps = 0x8000000000, kHeapsEnd = 0xfc00000000;
+std::array<std::atomic<u64>, ((kHeapsEnd - kHeaps) >> 22)> g_reads{};
+} // namespace
+
+void NativeRenderer::ReplayMarkRead(VAddr address, u64 size) noexcept {
+    if (address < kHeaps || address >= kHeapsEnd || size == 0 || size > 64_MB) return;
+    for (u64 block = (address - kHeaps) >> 16, last = (std::min(address + size, kHeapsEnd) - 1 - kHeaps) >> 16; block <= last; ++block) {
+        auto& word = g_reads[block >> 6];
+        const u64 bit = u64{1} << (block & 63);
+        if (!(word.load(std::memory_order_relaxed) & bit)) word.fetch_or(bit, std::memory_order_relaxed);
+    }
+}
+
+/// Below the heaps: always.
+bool NativeRenderer::ReplayCardReads(VAddr page) noexcept {
+    if (page < kHeaps || page >= kHeapsEnd) return true;
+    const u64 block = (page - kHeaps) >> 16;
+    return g_reads[block >> 6].load(std::memory_order_relaxed) >> (block & 63) & 1;
+}
+
 void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+    ReplayMarkRead(address, size);
     if (!NoteReads() || !FirstNote(frame, {program, address, size, write})) return;
     // What a small one holds now: for a program's constants that is what it gets.
     std::string holds;
@@ -127,6 +151,7 @@ void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 pro
 
 void NativeRenderer::ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
     const u64 version = entry.write_version.load();
+    ReplayMarkRead(entry.info.guest_address, entry.info.guest_size);
     if (!NoteReads() || !FirstNote(frame, {program, u64(uintptr_t(&entry)), version, 2 + u64(write)})) return;
     const auto& info = entry.info;
     std::fprintf(NoteReads(), "%llu %llx %llx %llx %d picture %ux%ux%u layers %u format %u version %llu %s\n", (unsigned long long)frame, (unsigned long long)program,

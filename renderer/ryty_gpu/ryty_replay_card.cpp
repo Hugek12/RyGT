@@ -167,7 +167,8 @@ int NativeRenderer::ReplayRestore(const RytyReplay::CardPicture& head, const voi
     static_assert(std::is_trivially_copyable_v<VideoCore::ImageInfo>);
     static std::unique_ptr<Native::Rhi::Buffer> buffer;
     static Native::ImageEntry* entry = nullptr;
-    static u64 of = 0; ///< the version `entry` is for
+    static u64 of = 0; ///< the version `entry` is for, and its description: one version may be several pictures'
+    static std::vector<u8> of_info;
     VideoCore::ImageInfo info;
     if (head.info_bytes != sizeof(info)) return 2;
     std::memcpy(static_cast<void*>(&info), info_bytes, sizeof(info));
@@ -181,7 +182,9 @@ int NativeRenderer::ReplayRestore(const RytyReplay::CardPicture& head, const voi
         std::scoped_lock lock{mutex};
         auto& s = Begin();
         EndRendering();
-        if (std::exchange(of, head.version) != head.version) {
+        const auto* const words = static_cast<const u8*>(info_bytes);
+        if (std::exchange(of, head.version) != head.version || !std::ranges::equal(of_info, std::span{words, head.info_bytes}) || p.mip + p.layer == 0) {
+            of_info.assign(words, words + head.info_bytes);
             entry = registry->Find(info, !head.from_cpu, frame, true, true);
             if (entry && (entry->info.size != info.size || entry->info.resources != info.resources || entry->info.pixel_format != info.pixel_format)) entry = nullptr;
             if (entry && head.from_cpu) registry->RecordUploads(*s.list, std::span{&entry, 1}); // so that the game's writes there are watched
@@ -192,6 +195,16 @@ int NativeRenderer::ReplayRestore(const RytyReplay::CardPicture& head, const voi
             }
         }
         if (!entry || !entry->image) return 1;
+        // What was made has to hold it: written past an edge, the card was lost.
+        const auto& made = entry->image->Desc();
+        const bool deep = made.dim == Native::Rhi::ImageDim::D3;
+        const u32 layers = deep ? std::max(made.depth >> p.mip, 1u) : made.layers;
+        if (p.mip >= made.mips || p.width != std::max(made.width >> p.mip, 1u) || p.height != std::max(made.height >> p.mip, 1u) || p.layer + p.layers > layers ||
+            made.samples != p.samples || u32(made.format) != p.format) {
+            std::printf("another picture was made: %ux%u, %u layers, %u levels, format %u; its description says %ux%u, format %u\n", made.width, made.height, layers, made.mips,
+                        u32(made.format), entry->info.size.width, entry->info.size.height, u32(entry->info.pixel_format));
+            return 1;
+        }
         if (device->PendingImageInit()) device->RecordPendingImageInit(*s.list);
         GlobalBarrier();
         const bool volume = entry->image->Desc().dim == Native::Rhi::ImageDim::D3;

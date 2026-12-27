@@ -2324,6 +2324,8 @@ public:
     static bool ReplayForeign(VAddr address, u64 size, bool write, u64 program);
     static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
     static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
+    static void ReplayMarkRead(VAddr address, u64 size) noexcept;
+    static bool ReplayCardReads(VAddr page) noexcept;
     /// `small`: only what is kept of each picture of a series. ryty_replay_card.cpp
     int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context, bool small = false,
                        void (*whole)(void* context, const RytyReplay::CardPicture* head, const void* info, const u8* bytes) = nullptr);
