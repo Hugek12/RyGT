@@ -372,6 +372,9 @@ const GraphicsPipeline* PipelineCache::PipelineForCurrentKey(const DrawIndirectP
         // Do not repeat new-key diagnostics (or megabytes of logs) for those polls.
         if (!pending_builds.contains(S().graphics_key)) {
             LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
+#ifdef RYGT_REPLAY
+            std::fprintf(stderr, "[replay] builds graphics pipeline %llx\n", (unsigned long long)pipeline_hash); // DIAG-SGT-522
+#endif
 #ifndef NDEBUG
             // DIAG-050: the parts of new keys of tessellated pipelines (GT Sport's race summary built
             // hundreds of keys for the same few programs).
