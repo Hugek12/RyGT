@@ -885,8 +885,11 @@ void Note(bool on) noexcept {
 /// it does read there is safe by the distance the pictures keep.
 static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now) noexcept {
     if (size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
-    if (size > kFine) {
-        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) uses.pages[page].store(now, std::memory_order_relaxed);
+    if (size > kFine) { // its whole pages; the ends to 64 bytes: GT7's two copies of its rain meet in a page, and one was waited for because of the other
+        const VAddr end = address + size, first = Common::AlignUp(address, 4096), last = Common::AlignDown(end, 4096);
+        for (u64 page = first >> 12; page < last >> 12; ++page) uses.pages[page].store(now, std::memory_order_relaxed);
+        NoteUse(uses, address, first - address, now);
+        NoteUse(uses, last, end - last, now);
         return;
     }
     for (u64 part = address >> 20; part <= (address + size - 1) >> 20; ++part) {

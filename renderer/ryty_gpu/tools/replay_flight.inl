@@ -20,6 +20,7 @@ struct Tape {
     using Labels = std::vector<std::pair<u32, u32>>; ///< queue, and how many of its labels
     std::vector<Labels> needs{Labels{}};
     std::map<Labels, u32> needs_at{{Labels{}, 0}};
+    std::vector<std::array<u32, 64>> labels; ///< by picture: how many labels each queue had come to at its end
     u64 not_followed = 0; ///< writes over what no label has followed yet
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
     std::array<u64, 64> before{}; ///< in the pictures before this one
@@ -354,6 +355,8 @@ public:
             }
         }};
     }
+    /// What is seen from here on counts: a flight's first pictures make what a race has long made.
+    void Begin() { from_here = true; }
     ~Sampler() {
         if (!thread) return;
         worker.request_stop(), worker.join();
@@ -372,6 +375,7 @@ public:
 
 private:
     void Take() {
+        if (!from_here) return;
         std::array<u64, 40> found;
         u32 count = 0;
         if (SuspendThread(thread) == DWORD(-1)) return;
@@ -397,6 +401,7 @@ private:
     HANDLE thread = nullptr;
     u64 begin = 0, end = 0;
     std::vector<u64> places;
+    std::atomic<bool> from_here{false};
     std::jthread worker;
 };
 
@@ -413,6 +418,8 @@ void TapeSubmission(const Guest& guest) {
 void TapePicture(const Guest& guest) {
     if (!g_tape.on) return;
     for (u32 of = 0; of < g_tape.before.size(); ++of) g_tape.before[of] += guest.progress(of);
+    auto& labels = g_tape.labels.emplace_back();
+    for (u32 of = 0; of < labels.size(); ++of) labels[of] = guest.labels_come(of);
 }
 
 /// Everything is as it was when the tape began. Returns how long each picture took, from when it was through to when the next was.
@@ -429,10 +436,11 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     guest.expect(g_tape.submission, g_tape.before.data());
     u64 waits = 0, waits_made = 0, pushed = 0;
     double waited_made = 0, waited = 0, waited_pace = 0;
-    std::vector<Clock::time_point> done;
+    std::vector<Clock::time_point> done, recorded, handed_in, first_in; ///< by picture: through, recorded, its last and its first submission handed in
     std::vector<u32> ends; ///< by picture: its last submission
     std::vector<double> times;
     const auto look = [&] { // which pictures are through by now
+        while (recorded.size() < ends.size() && guest.made() >= ends[recorded.size()]) recorded.push_back(Clock::now());
         while (done.size() < ends.size() && guest.through() >= ends[done.size()]) done.push_back(Clock::now());
     };
     u32 last = 0; ///< the submission handed in last
@@ -482,11 +490,11 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         waited += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     };
     const u64 draws_before = guest.draws();
-    const Sampler sampler;
+    Sampler sampler;
     u32 picture = 0;
     const auto began = Clock::now();
     std::map<std::string, double> work_before;
-    std::map<std::array<u64, 3>, std::pair<double, u32>> who; ///< by place (1 MB) and queue: what was waited for
+    std::map<std::array<u64, 3>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
     for (const auto& step : g_tape.steps) {
         const u32* const words = g_tape.words.data() + step.at;
         switch (step.what) {
@@ -498,7 +506,9 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                     const double before = waited;
                     wait_label(queue, number);
                     if (waited == before) continue;
-                    auto& [ms, times_here] = who[{address >> 20, queue, 0}];
+                    u32 of = 0; // the picture the label is in
+                    while (of < g_tape.labels.size() && g_tape.labels[of][queue] < number) ++of;
+                    auto& [ms, times_here] = who[{address >> 12, queue, picture - std::min(of, picture)}];
                     ms += waited - before, ++times_here;
                 }
                 last_need = step.number;
@@ -513,6 +523,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             break;
         }
         case Tape::Do::Submit: {
+            if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
+            look();
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
             std::vector<u32> draw_bytes(count), constant_bytes(count);
@@ -530,10 +542,11 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip: guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
-            ends.push_back(last);
+            ends.push_back(last), handed_in.push_back(Clock::now());
+            if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
-            if (++picture == 20) work_before = ThreadWork();
+            if (++picture == 20) work_before = ThreadWork(), sampler.Begin(), who.clear(); // (what the first ones wait for is their own)
             break;
         }
     }
@@ -548,12 +561,24 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::ranges::sort(longest, std::greater{});
     for (size_t i = 0; i < std::min<size_t>(longest.size(), 24); ++i) {
         const auto& [ms, place] = longest[i];
-        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu\n", ms / picture, who[place].second, place[0] << 20, place[1]);
+        std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2]);
     }
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
-    if (picture > 40) {
-        std::vector<std::pair<double, std::string>> threads;
+    // Each picture's way: where a flight is slower than the game it shows which part of it is.
+    if (picture > 24) {
+        const auto ms = [&](Clock::time_point at) { return std::chrono::duration<double, std::milli>(at - began).count(); };
+        std::array<std::vector<double>, 4> parts;
+        std::printf("way of a picture (ms): first submission | the last after it | recorded after that | the card through after that | since the one before was through\n");
+        for (size_t i = 20; i < std::min(done.size(), recorded.size()); ++i) {
+            const std::array<double, 4> now{ms(handed_in[i]) - ms(first_in[i]), ms(recorded[i]) - ms(handed_in[i]), ms(done[i]) - ms(recorded[i]), ms(done[i]) - ms(done[i - 1])};
+            for (size_t of = 0; of < now.size(); ++of) parts[of].push_back(now[of]);
+            if (i < 36) std::printf("way %zu: %.1f | %.1f | %.1f | %.1f | %.1f\n", i, ms(first_in[i]), now[0], now[1], now[2], now[3]);
+        }
+        for (auto& part : parts) std::ranges::sort(part);
+        std::printf("way, the middle one of each from picture 20 on: %.1f | %.1f | %.1f | %.1f\n", parts[0][parts[0].size() / 2], parts[1][parts[1].size() / 2], parts[2][parts[2].size() / 2], parts[3][parts[3].size() / 2]);
+    }
+    if (picture > 40) {        std::vector<std::pair<double, std::string>> threads;
         for (const auto& [name, ms] : ThreadWork()) threads.emplace_back((ms - work_before[name]) / (picture - 20), name);
         std::ranges::sort(threads, std::greater{});
         std::printf("work a picture:");
