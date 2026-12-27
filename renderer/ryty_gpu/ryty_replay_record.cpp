@@ -316,7 +316,34 @@ bool Drain(std::string& why) {
     return true;
 }
 
-constexpr double kPictureTime = 1.0 / 90; ///< s: of a race at the speed GT7 comes to here
+/// How long the game's pictures took just before a recording: so far the race goes on with each picture of a series. With a fixed time a
+/// replay at the game's own speed showed the race in slow motion, and less was new in each picture than in the game.
+class Pace {
+public:
+    /// The game's submit thread, once a picture, while nothing is recorded.
+    void Picture() {
+        const auto now = Clock::now();
+        const double took = std::chrono::duration<double>(now - std::exchange(last, now)).count();
+        if (took < 0.1) took_last[next++ % took_last.size()].store(took, std::memory_order_relaxed); // (longer: a load, or a pause of its own)
+    }
+    /// From now on it is the middle one of the last ones.
+    void Settle() {
+        std::vector<double> known;
+        for (const auto& one : took_last) {
+            if (const double took = one.load(std::memory_order_relaxed); took > 0) known.push_back(took);
+        }
+        if (known.empty()) return;
+        std::ranges::nth_element(known, known.begin() + known.size() / 2);
+        settled.store(std::clamp(known[known.size() / 2], 1.0 / 240, 1.0 / 30), std::memory_order_relaxed); // what GT7's race takes
+    }
+    double Seconds() const { return settled.load(std::memory_order_relaxed); }
+
+private:
+    std::array<std::atomic<double>, 121> took_last{};
+    size_t next{};
+    Clock::time_point last{};
+    std::atomic<double> settled{1.0 / 90};
+} g_pace;
 
 /// The game's clock stands but for a picture's time with each picture of a series. Its refreshes come with that clock, and a queue may
 /// wait for a flip, which waits for a refresh: where nothing goes on the clock does, a little at a time.
@@ -350,7 +377,7 @@ private:
         while (!stop.stop_requested()) {
             if (const u64 now = pictures.load(std::memory_order_acquire); now != seen) {
                 seen = now;
-                let_go(std::chrono::microseconds{u64(kPictureTime * 1e6)});
+                let_go(std::chrono::microseconds{u64(g_pace.Seconds() * 1e6)});
                 moved = Clock::now();
                 continue;
             }
@@ -751,8 +778,8 @@ void Save() {
     g_folder = folder;
     WriteFile(folder / "environment.txt", Environment());
     WriteFile(folder / "settings.json", Common::RytyReadGameConfig());
-    WriteFile(folder / "info.txt", fmt::format("format {}\ncommit {}\nserial {}\nneo {}\n", File::kVersion, Common::g_scm_rev,
-                                               Common::CurrentGameSerial(), Libraries::Kernel::sceKernelIsNeoMode()));
+    WriteFile(folder / "info.txt", fmt::format("format {}\ncommit {}\nserial {}\nneo {}\nstep {:.3f}\n", File::kVersion, Common::g_scm_rev,
+                                               Common::CurrentGameSerial(), Libraries::Kernel::sceKernelIsNeoMode(), g_pace.Seconds() * 1e3));
     LOG_WARNING(Render, "DIAG-SGT-522: the picture is recorded in {}", Narrow(folder.wstring()));
 }
 
@@ -1085,7 +1112,7 @@ void TellThreads(std::stop_token stop) {
 } // namespace
 
 double PictureTime() noexcept {
-    return g_most > 1 && g_state.load(std::memory_order_acquire) != State::Off ? kPictureTime : 0;
+    return g_most > 1 && g_state.load(std::memory_order_acquire) != State::Off ? g_pace.Seconds() : 0;
 }
 
 u64 Progress(u32 queue) noexcept {
@@ -1131,8 +1158,9 @@ bool Ask(u32 most) noexcept {
         g_most = most, g_last = most - 1;
         g_number = g_together = 0;
         g_paused = RytyGt7RacePaused();
+        g_pace.Settle();
         g_state.store(State::Asked, std::memory_order_release);
-        LOG_WARNING(Render, "DIAG-SGT-522: a picture will be recorded");
+        LOG_WARNING(Render, "DIAG-SGT-522: a picture will be recorded; the race goes on by {:.2f} ms with each", g_pace.Seconds() * 1e3);
         Beep(1100, 60);
         return true;
     } catch (const std::exception& error) {
@@ -1180,7 +1208,7 @@ void SubmitDone(const u32* next_offsets) noexcept {
         tells.detach();
     }
     const State state = g_state.load(std::memory_order_acquire);
-    if (state == State::Off) return;
+    if (state == State::Off) return g_pace.Picture();
     try {
         if (state == State::Running) {
             NoteSignals(false);
