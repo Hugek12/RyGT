@@ -142,6 +142,13 @@ void Put(u64 address, u32 value);
 void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
     const auto* const from = static_cast<const std::uint8_t*>(data);
     const auto word = [&](u64 at) { u32 value; std::memcpy(&value, from + at, 4); return value; };
+    // RYTY_REPLAY_SKIP=<from>,<to>: what is found changed in the card's pages there is not laid, neither before a job nor after a picture.
+    static const auto skip = [] {
+        std::array<unsigned long long, 2> range{};
+        if (const char* const env = std::getenv("RYTY_REPLAY_SKIP")) std::sscanf(env, "%llx,%llx", &range[0], &range[1]);
+        return range;
+    }();
+    if (!ring && address >= skip[0] && address < skip[1] && g_tape.from >= 2) return;
     if (!g_tape.on || (address & 3) != 0 || (bytes & 3) != 0) {
         if (g_tape.on) Fail("a write that is not of whole words");
         std::memcpy(reinterpret_cast<void*>(address), data, bytes);
@@ -755,7 +762,10 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     bool drawn = false; ///< this picture's drawing is handed in
     u32 drawing_before = 0;
     u64 not_waited = 0;
+    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing.
+    const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 0u; }();
     const auto not_known = [&](const Tape::Step& step, const Tape::Need& need) {
+        if (strict & 2) return false;
         const u32 back = drawn ? 1 : 2; // the drawing not known of is this picture's, or the last one's
         const u32 before = picture < back ? 0 : g_tape.labels[picture - back][0];
         const u32 from = step.from & 7;
@@ -778,7 +788,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (step.until != 0) break; // on the side
             if (step.number != 0 && step.number != last_need) {
                 for (const auto& need : g_tape.needs[step.number]) {
-                    if (not_known(step, need) || (step.own && need.queue != 0 && need.submission == step.made_in)) {
+                    if (not_known(step, need) || (step.own && !(strict & 1) && need.queue != 0 && need.submission == step.made_in)) {
                         ++not_waited;
                         continue;
                     }

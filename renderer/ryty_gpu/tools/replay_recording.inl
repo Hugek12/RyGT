@@ -1447,6 +1447,9 @@ int Play(const Options& options) {
                 }, &held, options.small) != 0) Fail("the card's pictures cannot be read");
         };
         Held careful{.look = options.look.empty() ? options.look : options.look / "careful"}, flown{.look = options.look.empty() ? options.look : options.look / "flown"};
+        for (const auto* const one : {&careful, &flown}) {
+            if (!one->look.empty()) std::filesystem::create_directories(one->look);
+        }
         hold(careful);
         // What the careful run's card came to have of the game's memory it has from the beginning now, as in the game: to register it
         // took the recorder a third of its time.
