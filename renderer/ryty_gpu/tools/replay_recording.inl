@@ -1140,7 +1140,12 @@ int Play(const Options& options) {
                         return false;
                     };
                     if (!card_done && as_before()) guest.card_done(), card_done = true, ++times_card;
-                    for (u32 word = 0; word < 1024; ++word) changed[word] = changed[word] && Word(at + word * 4) == before[word];
+                    g_tape.from = 2;
+                    for (u32 word = 0; word < 1024; ++word) {
+                        static const bool again = std::getenv("RYTY_REPLAY_AGAIN") != nullptr; // (a job that goes on from it would do so twice)
+                        if (again && changed[word] && Word(at + word * 4) == wanted[word]) PutAgain(at + word * 4, wanted[word]);
+                        changed[word] = changed[word] && Word(at + word * 4) == before[word];
+                    }
                 }
                 g_tape.from = cards ? 2 : 1;
                 for (u32 word = 0; word < 1024; ++word) { // word by word: the card may write a label into this page at this moment
@@ -1428,6 +1433,7 @@ int Play(const Options& options) {
         g_tape.on = false;
         guest.note(0);
         std::printf("%u jobs got copies of their blocks, %u pages in all, %u had none; %u entries in tables\n", g_blocks.jobs, g_blocks.pages, g_blocks.without, g_blocks.tables);
+        std::printf("%.1f KB a picture were right already and are on the tape all the same\n", double(g_tape.again) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
         std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
         struct Held {
             std::map<std::string, u64> pictures;
@@ -1474,9 +1480,32 @@ int Play(const Options& options) {
         MEMORYSTATUSEX memory{.dwLength = sizeof(memory)};
         GlobalMemoryStatusEx(&memory);
         std::printf("%.1f GB of memory free, %.1f GB of commit left\n", double(memory.ullAvailPhys) / (1ull << 30), double(memory.ullAvailPageFile) / (1ull << 30));
+        // RYTY_REPLAY_STATIC=<from>,<to>: what changes there from the beginning to the end of a flight and is on the tape nowhere.
+        std::array<unsigned long long, 2> still{};
+        if (const char* const env = std::getenv("RYTY_REPLAY_STATIC")) std::sscanf(env, "%llx,%llx", &still[0], &still[1]);
+        std::map<u64, std::array<u32, 1024>> stood;
+        for (u64 page = still[0]; page < still[1]; page += 4096) {
+            if (IsMapped(mapped, page, 4096)) std::memcpy(stood[page].data(), reinterpret_cast<const void*>(page), 4096);
+        }
         Say("the flight begins");
         std::vector<double> flown_times = Fly(guest, options, set);
         if (guest.drain(options.limit_ms) != 0) Fail("the flight does not end");
+        if (!stood.empty()) {
+            std::set<u64> taped;
+            for (const auto& step : g_tape.steps) {
+                if (step.what != Tape::Do::Write) continue;
+                const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
+                for (u64 page = address >> 12; page <= (address + step.count * 4 - 1) >> 12; ++page) taped.insert(page);
+            }
+            for (const auto& [page, words] : stood) {
+                u32 other = 0, first = 0, last = 0;
+                for (u32 word = 0; word < 1024; ++word) {
+                    if (words[word] != Word(page + word * 4)) first = other++ == 0 ? word : first, last = word;
+                }
+                if (other != 0) std::printf("still %#llx%s: %u words other, %u to %u; %08x %08x became %08x %08x\n", page, taped.contains(page >> 12) ? " (on the tape)" : "", other, first, last, words[first],
+                                            words[std::min(first + 1, 1023u)], Word(page + first * 4), Word(page + std::min(first + 1, 1023u) * 4));
+            }
+        }
         hold(flown);
         u32 other = 0, missing = 0;
         for (const auto& [name, hash] : careful.pictures) {

@@ -917,8 +917,8 @@ void Note(bool on) noexcept {
 
 /// A larger range than kLargest is what a shader could reach, not what it reads: the game writes elsewhere in it all the time. What
 /// it does read there is safe by the distance the pictures keep.
-static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now) noexcept {
-    if (size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
+static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now, u64 largest = kLargest) noexcept {
+    if (size == 0 || size > largest || address >= kUsedEnd || size > kUsedEnd - address) return;
     if (size > kFine) { // its whole pages; the ends to the word: GT7's two copies of its rain meet in a page, and one was waited for because of the other
         const VAddr end = address + size, first = Common::AlignUp(address, 4096), last = Common::AlignDown(end, 4096);
         for (u64 page = first >> 12; page < last >> 12; ++page) uses.pages[page].store(now, std::memory_order_relaxed);
@@ -941,7 +941,14 @@ void Used(VAddr address, u64 size) noexcept {
     NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
 }
 void CardWrites(VAddr address, u64 size) noexcept {
-    if (g_noting.load(std::memory_order_relaxed)) NoteUse(g_card_wrote, address, size, g_picture_now.load(std::memory_order_relaxed));
+    if (!g_noting.load(std::memory_order_relaxed)) return;
+    // What a job has bound for writing counts however large it is: what is laid there after it would be under its results otherwise.
+    constexpr u64 kLargestOutput = 64_MB;
+    NoteUse(g_card_wrote, address, size, g_picture_now.load(std::memory_order_relaxed), kLargestOutput);
+    if (size <= kLargest) return; // (Used has it)
+    const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1), kLargestOutput);
+    NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed), kLargestOutput);
 }
 void NextPicture() noexcept {
     g_picture_now.fetch_add(1);
@@ -1034,7 +1041,13 @@ void Come(const Ticket& ticket) noexcept {
 u32 LabelsCome(u32 queue) noexcept {
     return g_labels_come[queue & 63].load(std::memory_order_acquire);
 }
+static std::atomic<u32> g_runs{};
+Place Here() noexcept {
+    const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+    return {.run = g_runs.load(std::memory_order_relaxed), .lane = lane, .labels = g_lanes[lane].count.load(std::memory_order_acquire)};
+}
 void Reset() noexcept {
+    g_runs.fetch_add(1);
     std::scoped_lock lock{g_labels_mutex};
     for (auto& lane : g_lanes) lane.labels.clear(), lane.count.store(0);
     for (u32 queue = 0; queue < 64; ++queue) g_labels_decoded[queue].store(0), g_labels_come[queue].store(0), g_labels_ahead[queue].clear();

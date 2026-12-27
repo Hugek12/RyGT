@@ -152,8 +152,35 @@ bool NativeRenderer::ReplayCardReads(VAddr page) noexcept {
     return g_reads[block >> 6].load(std::memory_order_relaxed) >> (block & 63) & 1;
 }
 
+/// RYTY_REPLAY_PRINTS=<file>: a fingerprint of each small range a job has bound, as it is when the job is recorded, by its place in its
+/// lane: what a flight's job reads can be held against the careful run's. Records of 176 bytes.
+static void NotePrint(VAddr address, u64 size, bool write, u64 program) {
+    static std::FILE* const file = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_PRINTS");
+        std::FILE* const opened = env ? std::fopen(env, "wb") : nullptr;
+        if (opened) std::setvbuf(opened, nullptr, _IOFBF, 1 << 24);
+        return opened;
+    }();
+    if (!file || size == 0 || size > 64_KB || !Core::RytyMemory::IsGuestReadable(address, size)) return;
+    thread_local ReplayRecord::Flight::Place at;
+    thread_local std::set<std::array<u64, 3>> told;
+    const auto here = ReplayRecord::Flight::Here();
+    if (std::exchange(at, here) != here) told.clear();
+    if (!told.insert({program, address, size}).second) return;
+    struct {
+        u32 run, lane, labels, write;
+        u64 program, address, size, hash;
+        std::array<u32, 32> first; ///< words
+    } print{here.run, here.lane, here.labels, write, program, address, size, Core::RytyMemory::HashGuestMemory(address, size), {}};
+    std::memcpy(print.first.data(), reinterpret_cast<const void*>(address), std::min<u64>(size, sizeof(print.first)));
+    static std::mutex mutex;
+    std::scoped_lock lock{mutex};
+    std::fwrite(&print, sizeof(print), 1, file);
+}
+
 void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);
+    NotePrint(address, size, write, program);
     if (write) ReplayRecord::Flight::CardWrites(address, size); // (a job that is repeated as it was is noted nowhere else)
     if (!NoteReads() || !FirstNote(frame, {program, address, size, write})) return;
     // What a small one holds now: for a program's constants that is what it gets.

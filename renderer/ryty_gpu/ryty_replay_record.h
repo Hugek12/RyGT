@@ -64,6 +64,13 @@ void Submission(u32 number) noexcept; ///< what is used from now on is used by t
 bool CardWroteNow(VAddr address) noexcept; ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;
+/// Where the recorder is: how often the labels were counted anew, its lane, and how many of that lane's labels it has passed. The same
+/// job is at the same place in a careful run and in its flight.
+struct Place {
+    u32 run = 0, lane = 0, labels = 0;
+    bool operator==(const Place&) const = default;
+};
+Place Here() noexcept;
 void Reset() noexcept;                                         ///< the labels are counted anew. Only while nothing is under way
 struct Ticket {
     u32 queue = 0, number = 0, lane = 0;
