@@ -700,7 +700,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                     const double before = waited;
                     wait_label(need);
                     if (waited == before) continue;
-                    tell("waited %.2f for %#llx, %u words, from %u, queue %u submission %u, after submission %u", waited - before, address, u32(step.count), step.from, need.queue, need.submission, last);
+                    const u32 there_before = Word(address);
+                    tell("waited %.2f for %#llx, %u words, from %u, queue %u submission %u, after submission %u; there is %08x now, %08x comes", waited - before, address, u32(step.count), step.from, need.queue, need.submission, last, there_before, words[2]);
                     u32 of = 0; // the picture the label is in
                     while (of < g_tape.labels.size() && g_tape.labels[of][need.queue] < need.number) ++of;
                     auto& [ms, times_here] = who[{address >> 12, need.queue, picture - std::min(of, picture), step.from}];

@@ -816,13 +816,13 @@ bool End() {
 std::array<std::atomic<u64>, 64> g_progress{};
 
 // (Flight)
-constexpr u64 kUsedEnd = 0xfc00000000, kLine = 5; ///< 32 bytes: GT7's two copies of its rain meet in the middle of 64
+constexpr u64 kUsedEnd = 0xfc00000000, kLine = 2; ///< words: GT7 lays its jobs' buffers end to end, and its two copies of the rain
 std::atomic<bool> g_noting{};
 /// The last use, one of the graphics queue's and one of a compute queue's: bit 31: by the decoder, 5 bits: its queue, or else the lane the
 /// recorder was at; the rest: the label that comes next there.
 struct LastUses {
     std::atomic<u32>* pages{}; ///< by 4 KB: uses of more than kFine
-    std::atomic<u32>* fine{};  ///< by 32 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
+    std::atomic<u32>* fine{};  ///< by words: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
     std::array<std::atomic<bool>, (kUsedEnd >> 20)> there{};
 };
 std::array<LastUses, 2> g_uses{};
@@ -830,7 +830,7 @@ std::array<LastUses, 2> g_used_in{};     ///< of the same uses the submission th
 std::atomic<u32> g_submission_now{};
 LastUses g_card_wrote{};                ///< not a use but the picture in which the card wrote there last
 std::atomic<u32> g_picture_now{1};
-constexpr u64 kFine = 64_KB, kLargest = 1_MB;
+constexpr u64 kFine = 8_KB, kLargest = 1_MB;
 struct LaneLabels {
     std::atomic<u32> count{};
     std::vector<std::pair<u32, u32>> labels; ///< queue, number
@@ -892,7 +892,7 @@ void Note(bool on) noexcept {
 /// it does read there is safe by the distance the pictures keep.
 static void NoteUse(LastUses& uses, VAddr address, u64 size, u32 now) noexcept {
     if (size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
-    if (size > kFine) { // its whole pages; the ends to 64 bytes: GT7's two copies of its rain meet in a page, and one was waited for because of the other
+    if (size > kFine) { // its whole pages; the ends to the word: GT7's two copies of its rain meet in a page, and one was waited for because of the other
         const VAddr end = address + size, first = Common::AlignUp(address, 4096), last = Common::AlignDown(end, 4096);
         for (u64 page = first >> 12; page < last >> 12; ++page) uses.pages[page].store(now, std::memory_order_relaxed);
         NoteUse(uses, address, first - address, now);
