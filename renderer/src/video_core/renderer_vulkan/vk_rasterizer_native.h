@@ -2336,7 +2336,9 @@ public:
     static void ReplayNoteCard(VAddr address, u64 size, bool exact); ///< the card writes there: a page is its own until the game writes it again
     static void ReplayNoteGame(VAddr begin, VAddr end);
     static bool ReplayCardWrote(VAddr page, bool or_may = false);
-    static bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
+    bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
+    static bool ReplayListsUses() noexcept; ///< RYTY_REPLAY_USES=<file>
+    static void ReplayNoteUse(u64 frame, char kind, u64 pipeline, u64 program, const Native::ImageEntry* target);
 private:
 #endif
     /// FIX-156 (diagnosis): reads back the pictures at SHADGT_NATIVE_WATCH_TEXTURE now and then.

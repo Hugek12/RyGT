@@ -103,6 +103,12 @@ std::FILE* NoteReads() {
     return file;
 }
 bool FirstNote(u64 frame, const std::array<u64, 4>& what) {
+    static const auto at = [] { // RYTY_REPLAY_READS_AT=<from>-<to>: only these frames
+        unsigned long long from = 0, to = ~0ull;
+        if (const char* const env = std::getenv("RYTY_REPLAY_READS_AT")) std::sscanf(env, "%llu-%llu", &from, &to);
+        return std::pair{from, to};
+    }();
+    if (frame < at.first || frame > at.second) return false;
     static std::mutex mutex;
     static std::set<std::array<u64, 4>> told;
     static u64 of = ~u64{0};
@@ -201,6 +207,33 @@ void Delay(u32 place) noexcept {
 } // namespace ReplayTest
 
 /// Programs that would run for ever on what a recording does not hold (what the card made in the pictures before).
+namespace {
+std::FILE* UsesFile() noexcept {
+    static std::FILE* const file = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_USES");
+        return env ? std::fopen(env, "wb") : nullptr;
+    }();
+    return file;
+}
+} // namespace
+
+bool NativeRenderer::ReplayListsUses() noexcept {
+    return UsesFile() != nullptr;
+}
+
+/// Each pipeline once a frame and target: which ones are not used while a race is paused.
+void NativeRenderer::ReplayNoteUse(u64 frame, char kind, u64 pipeline, u64 program, const Native::ImageEntry* target) {
+    static std::mutex mutex;
+    static std::set<std::pair<u64, u64>> told;
+    static u64 of = ~u64{0};
+    std::scoped_lock lock{mutex};
+    if (std::exchange(of, frame) != frame) told.clear();
+    if (!told.insert({pipeline, target ? target->info.guest_address : 0}).second) return;
+    std::fprintf(UsesFile(), "%llu %c %llx %llx %llx %ux%u f%u %llu\n", (unsigned long long)frame, kind, (unsigned long long)pipeline, (unsigned long long)program,
+                 (unsigned long long)(target ? target->info.guest_address : 0), target ? target->info.size.width : 0, target ? target->info.size.height : 0,
+                 target ? u32(target->info.pixel_format) : 0, (unsigned long long)(target ? target->info.guest_size : 0));
+}
+
 bool NativeRenderer::ReplayLeavesOut(u64 program) {
     static const std::vector<u64> programs = [] {
         std::vector<u64> list;
@@ -214,7 +247,16 @@ bool NativeRenderer::ReplayLeavesOut(u64 program) {
         }
         return list;
     }();
-    return !programs.empty() && std::ranges::find(programs, program) != programs.end();
+    if (programs.empty() || std::ranges::find(programs, program) == programs.end()) return false;
+    // RYTY_REPLAY_LEAVE_OUT_AT=<from>-<to>: only in these of the renderer's frames, as while the game builds them.
+    static const auto at = [] {
+        unsigned long long from = 0, to = ~0ull;
+        if (const char* const env = std::getenv("RYTY_REPLAY_LEAVE_OUT_AT")) std::sscanf(env, "%llu-%llu", &from, &to);
+        return std::pair{from, to};
+    }();
+    if (frame < at.first || frame > at.second) return false;
+    std::fprintf(stderr, "[replay] frame %llu: a job of %llx left out\n", (unsigned long long)frame, (unsigned long long)program);
+    return true;
 }
 
 } // namespace Vulkan

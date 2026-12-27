@@ -849,6 +849,9 @@ const ComputePipeline* PipelineCache::GetComputePipeline(bool select_ahead) {
         const auto pipeline_hash = std::hash<ComputePipelineKey>{}(compute_key);
         if (pending == pending_computes.end()) {
             LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}", pipeline_hash);
+#ifdef RYGT_REPLAY
+            std::fprintf(stderr, "[replay] compute pipeline %llx is program %llx\n", (unsigned long long)pipeline_hash, (unsigned long long)S().infos[0]->pgm_hash); // DIAG-SGT-522
+#endif
         }
 
         ComputePipeline::SerializationSupport sdata{};

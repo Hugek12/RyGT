@@ -1048,6 +1048,7 @@ void NativeRenderer::DispatchDirect() {
 #endif
 #ifdef RYGT_REPLAY
     if (ReplayLeavesOut(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash)) return; // DIAG-SGT-522
+    if (ReplayListsUses()) ReplayNoteUse(frame, 'c', pipeline->KeyHash(), pipeline->GetStage(Shader::SwStage::Compute).pgm_hash, nullptr);
 #endif
     const auto& regs = r.liverpool->DrawRegs();
 #ifdef RYGT_VR_DEV

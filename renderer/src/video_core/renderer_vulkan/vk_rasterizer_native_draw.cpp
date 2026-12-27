@@ -6011,6 +6011,12 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         };
 #ifdef RYGT_REPLAY
+        if (ReplayLeavesOut(std::hash<GraphicsPipelineKey>{}(pipeline->GetGraphicsKey()))) return;
+        if (ReplayListsUses()) {
+            const auto* const fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+            ReplayNoteUse(frame, 'g', std::hash<GraphicsPipelineKey>{}(pipeline->GetGraphicsKey()), fragment ? fragment->pgm_hash : 0,
+                          targets.colors[0] ? targets.colors[0] : targets.depth);
+        }
         // DIAG-SGT-522: RYTY_REPLAY_DRAWS=<hex address>: every draw into the pictures that begin there.
         static const u64 told_of = [] { const char* const env = std::getenv("RYTY_REPLAY_DRAWS"); return env ? std::strtoull(env, nullptr, 16) : 0ull; }();
         if (told_of != 0 && ((targets.colors[0] && targets.colors[0]->info.guest_address == told_of) || (targets.depth && targets.depth->info.guest_address == told_of))) {
