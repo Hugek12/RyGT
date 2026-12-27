@@ -981,14 +981,93 @@ static void NoteNeeds(VAddr address, u64 size, u32 lane) noexcept {
     }
 }
 
+/// What a picture reads in the memory for a frame's data and the card wrote there last, but for an earlier picture: two pictures never share
+/// that memory, so the game has written these words since. A recording has only what changed. Where the card had left what the game then
+/// wrote (1.0 mostly) nothing did, and what the card leaves is not the same each time: another camera in one picture of six.
+std::mutex g_left_mutex;
+std::vector<std::array<u64, 3>> g_left; ///< submission, address, what is there
+static void NoteLeft(VAddr address, u64 size) noexcept {
+    constexpr VAddr kFrom = 0x200000000, kTo = 0x208000000;
+    if (address < kFrom || address >= kTo || size == 0 || size > kLargest) return;
+    static u32* const told = static_cast<u32*>(VirtualAlloc(nullptr, (kTo - kFrom) >> 2 << 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)); // by words: in which picture
+    const u32 now = g_picture_now.load(std::memory_order_relaxed);
+    if (!told || !g_card_wrote.pages || now < 3) return;
+    std::scoped_lock lock{g_left_mutex};
+    const VAddr end = std::min<VAddr>(address + size, kTo) & ~u64{3};
+    for (VAddr at = (address + 3) & ~u64{3}; at < end; at += 4) {
+        const u32 page = g_card_wrote.pages[at >> 12].load(std::memory_order_relaxed);
+        const bool fine = g_card_wrote.there[at >> 20].load(std::memory_order_acquire);
+        if (page == 0 && !fine) {
+            at = (at | 4095) - 3; // (nothing in all of the page)
+            continue;
+        }
+        const u32 wrote = std::max(page, fine ? g_card_wrote.fine[at >> kLine].load(std::memory_order_relaxed) : 0u);
+        // (The jobs handed in behind a picture's drawing are the next one's already.)
+        if (wrote == 0 || wrote + 1 >= now || std::exchange(told[(at - kFrom) >> 2], now) == now) continue;
+        g_left.push_back({g_submission_now.load(std::memory_order_relaxed), at, *reinterpret_cast<const volatile u32*>(at)});
+    }
+}
+u64 Left(const u64** words) noexcept {
+    std::scoped_lock lock{g_left_mutex};
+    *words = g_left.empty() ? nullptr : g_left.front().data();
+    return g_left.size();
+}
+
 void Used(VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
+    NoteLeft(address, size);
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     if (lane != 0) NoteNeeds(address, size, lane);
     NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1));
     NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
 }
+namespace {
+/// RYTY_REPLAY_SPY=<address>,..: each change of these words with its time, how far the decoder and the recorder were, and who has them
+/// bound for writing. A thread looks at them all the time.
+const std::vector<u64>& SpiedOn() {
+    static const std::vector<u64> words = [] {
+        std::vector<u64> list;
+        const char* const env = std::getenv("RYTY_REPLAY_SPY");
+        for (const char* at = env ? env : ""; *at;) {
+            char* end = nullptr;
+            list.push_back(std::strtoull(at, &end, 16));
+            if (end == at) break;
+            at = *end == ',' ? end + 1 : "";
+        }
+        return list;
+    }();
+    return words;
+}
+double SpyTime() {
+    static const auto begun = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
+}
+void Spy() {
+    std::vector<u32> held(SpiedOn().size(), 0xdeadbeef);
+    for (;;) {
+        for (size_t of = 0; of < held.size(); ++of) {
+            const VAddr at = SpiedOn()[of];
+            if (!Core::RytyMemory::IsGuestReadable(at, 4)) continue;
+            const u32 now = *reinterpret_cast<const volatile u32*>(at);
+            if (now == held[of]) continue;
+            std::fprintf(stderr, "[spy] %.3f %llx: %08x becomes %08x (%g), submission %u, drawings' labels come %u, decoded %u, jobs' lane 4 at %u\n", SpyTime(), (unsigned long long)at, held[of], now, std::bit_cast<float>(now),
+                         g_submission_now.load(), g_labels_come[0].load(), g_labels_decoded[0].load(), g_lanes[4].count.load());
+            held[of] = now;
+        }
+        _mm_pause();
+    }
+}
+void SpyOn(VAddr address, u64 size) {
+    for (const u64 word : SpiedOn()) {
+        if (word < address || word >= address + size) continue;
+        const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
+        std::fprintf(stderr, "[spy] %.3f %llx: bound for writing as %llx+%llx, lane %u, label %u, submission %u\n", SpyTime(), (unsigned long long)word, (unsigned long long)address, (unsigned long long)size, lane, g_lanes[lane].count.load(), g_submission_now.load());
+    }
+}
+} // namespace
+
 void CardWrites(VAddr address, u64 size) noexcept {
+    if (!SpiedOn().empty()) SpyOn(address, size);
     if (!g_noting.load(std::memory_order_relaxed)) return;
     // What a job has bound for writing counts however large it is: what is laid there after it would be under its results otherwise.
     constexpr u64 kLargestOutput = 64_MB;
@@ -1014,6 +1093,7 @@ bool CardWroteNow(VAddr address) noexcept {
 }
 void UsedBy(u32 queue, VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
+    NoteLeft(address, size);
     NoteUse(g_uses[queue != 0], address, size, 1u << 31 | (queue & 31) << 26 | (g_labels_decoded[queue & 63].load(std::memory_order_relaxed) + 1));
     NoteUse(g_used_in[queue != 0], address, size, g_submission_now.load(std::memory_order_relaxed));
 }
@@ -1177,7 +1257,25 @@ void Print(VAddr address, u64 size, u32 what, u64 program) noexcept {
     if (g_print) g_print(address, size, what, program);
 }
 
+/// RYTY_REPLAY_DUMP=<label>: the game's memory for its pictures (128 MB) as it is when the drawing first binds something at that label or
+/// behind it, in each run: dump-<run>.bin.
+static void DumpAt(u32 label) {
+    static const u32 wanted = [] { const char* const env = std::getenv("RYTY_REPLAY_DUMP"); return env ? u32(std::atoi(env)) : 0u; }();
+    static std::atomic<u32> done{~0u};
+    const u32 run = g_runs.load(std::memory_order_relaxed);
+    if (wanted == 0 || label < wanted || run == 0 || done.exchange(run) == run) return;
+    constexpr u64 kFrom = 0x200000000, kBytes = 0x8000000;
+    static std::vector<u8> kept(kBytes);
+    for (u64 at = 0; at < kBytes; at += 2_MB) {
+        if (Core::RytyMemory::IsGuestReadable(kFrom + at, 2_MB)) std::memcpy(kept.data() + at, reinterpret_cast<const void*>(kFrom + at), 2_MB);
+    }
+    std::thread{[run] {
+        if (std::FILE* const file = std::fopen(fmt::format("dump-{}.bin", run).c_str(), "wb")) std::fwrite(kept.data(), 1, kept.size(), file), std::fclose(file);
+    }}.detach();
+}
+
 void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept {
+    if (AmdGpu::t_guest_queue == 0) DumpAt(g_lanes[0].count.load(std::memory_order_acquire));
     if (KeptOn() && !write && size != 0 && size <= 64_KB && std::min<u32>(AmdGpu::t_guest_queue, 31) == 0 && Core::RytyMemory::IsGuestReadable(address, size)) {
         std::scoped_lock lock{g_bound_mutex};
         if (g_read_known.emplace(address, size).second) {
@@ -1247,6 +1345,10 @@ Place Here() noexcept {
 }
 void Reset() noexcept {
     g_runs.fetch_add(1), g_done_run.fetch_add(1);
+    if (!SpiedOn().empty()) {
+        static const bool started = (std::thread(&Spy).detach(), true);
+        std::fprintf(stderr, "[spy] %.3f run %u begins %d\n", SpyTime(), g_runs.load(), started);
+    }
     {
         std::scoped_lock lock{g_bound_mutex};
         g_bound_by_label.clear(), g_read_by_label.clear(), g_read.clear(), g_read_known.clear();

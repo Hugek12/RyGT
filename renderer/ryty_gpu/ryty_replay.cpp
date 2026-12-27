@@ -485,6 +485,9 @@ __declspec(dllexport) int RytyReplayCardWrote(u64 page) {
 __declspec(dllexport) int RytyReplayCardWroteNow(u64 address) {
     return Vulkan::ReplayRecord::Flight::CardWroteNow(address) ? 1 : 0;
 }
+__declspec(dllexport) u64 RytyReplayLeft(const u64** words) {
+    return Vulkan::ReplayRecord::Flight::Left(words);
+}
 __declspec(dllexport) void RytyReplayNextPicture() {
     Vulkan::ReplayRecord::Flight::NextPicture();
 }

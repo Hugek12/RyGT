@@ -60,6 +60,8 @@ void UsedBy(u32 queue, VAddr address, u64 size) noexcept;      ///< by the decod
 bool LastUse(VAddr address, u64 size, u32* labels) noexcept;
 void CardWrites(VAddr address, u64 size) noexcept; ///< a job of the card writes that range
 void NextPicture() noexcept;
+/// Words the card had left and the game has written since, with nothing changed: submission, address, value of each (of the careful run).
+u64 Left(const u64** words) noexcept;
 void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
 bool CardWroteNow(VAddr address) noexcept; ///< in this picture, by 64 bytes
 

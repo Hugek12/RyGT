@@ -863,6 +863,23 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         waited_jobs += waited - before;
     };
+    // What the card may have left other than in the careful run, and the game has written since: right before what reads it.
+    std::map<u32, std::vector<std::pair<u64, u32>>> left;
+    if (const char* const env = std::getenv("RYTY_REPLAY_LEFT"); !env || *env != '0') {
+        const u64* all_left = nullptr;
+        for (u64 i = 0, count = guest.left(&all_left); i < count; ++i) left[u32(all_left[i * 3])].emplace_back(all_left[i * 3 + 1], u32(all_left[i * 3 + 2]));
+    }
+    u64 left_known = 0, left_other = 0;
+    const auto lay_left = [&](u32 submission) {
+        const auto its = left.find(submission);
+        if (its == left.end()) return;
+        left_known += its->second.size();
+        for (const auto& [address, value] : its->second) {
+            if (Word(address) == value) continue;
+            if (++left_other <= 40 && told != ~0u) std::fprintf(stderr, "[left] submission %u: %llx was %08x and is %08x\n", submission, address, Word(address), value);
+            Word(address) = value;
+        }
+    };
     auto last_at = Clock::now();
     u32 last_kind = 0;
     for (u64 index = 0; index < g_tape.steps.size(); ++index) {
@@ -913,7 +930,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         case Tape::Do::Submit: {
             if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
-            look(), bring_in(step.number, index), wait_jobs(step.number, 4);
+            look(), bring_in(step.number, index), wait_jobs(step.number, 4), lay_left(step.number);
             tell("the drawing, submission %u; the card is at %u, the recorder at %u", step.number, guest.through(), guest.made());
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
@@ -934,7 +951,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (strict & 16) wait_decoded();
             break;
         }
-        case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
@@ -968,6 +985,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     }
     std::printf("%.2f ms a picture waited for a drawing to be decoded\n", waited_flips / picture);
     std::printf("drawings and jobs waited %.2f ms a picture for the jobs before them\n", waited_jobs / picture);
+    std::printf("%.1f KB a picture were read where the card had written for an earlier one; %llu words of it were other here and put right\n", double(left_known) / 256 / picture, left_other);
     std::printf("%.1f KB a picture of spray and rain were left to the card\n", double(own_words) / 256 / picture);
     for (const auto& line : diary) std::printf("%s\n", line.c_str());
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
