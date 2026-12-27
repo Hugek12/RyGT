@@ -6010,6 +6010,26 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                      &b.push.buf_offsets[Shader::PushData::Sample0OffsetsByte]);
             }
         };
+#ifdef RYGT_REPLAY
+        // DIAG-SGT-522: RYTY_REPLAY_DRAWS=<hex address>: every draw into the pictures that begin there.
+        static const u64 told_of = [] { const char* const env = std::getenv("RYTY_REPLAY_DRAWS"); return env ? std::strtoull(env, nullptr, 16) : 0ull; }();
+        if (told_of != 0 && ((targets.colors[0] && targets.colors[0]->info.guest_address == told_of) || (targets.depth && targets.depth->info.guest_address == told_of))) {
+            const auto* const vertex = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+            const auto* const fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+            const auto view = s.dynamic.viewports.empty() ? vk::Viewport{} : s.dynamic.viewports[0];
+            const auto cut = s.dynamic.scissors.empty() ? vk::Rect2D{} : s.dynamic.scissors[0];
+            const auto& depth_state = targets.state.depth_stencil_attachment;
+            std::array<u32, 5> what{};
+            if (indirect) Core::Memory::Instance()->CopySparseMemory(indirect->address, reinterpret_cast<u8*>(what.data()), sizeof(what));
+            std::fprintf(stderr, "[draw] %llu %llx/%llx colour %llx depth %llx area %ux%u view %.0f,%.0f %.0fx%.0f cut %d,%d %ux%u depth test %d write %d func %u clear %d; %s %llx %u indices %u instances from %u\n",
+                         (unsigned long long)frame, (unsigned long long)(vertex ? vertex->pgm_hash : 0), (unsigned long long)(fragment ? fragment->pgm_hash : 0),
+                         (unsigned long long)(targets.colors[0] ? targets.colors[0]->info.guest_address : 0), (unsigned long long)(targets.depth ? targets.depth->info.guest_address : 0),
+                         targets.state.width, targets.state.height, view.x, view.y, view.width, view.height, cut.offset.x, cut.offset.y, cut.extent.width, cut.extent.height,
+                         int(regs.depth_control.depth_enable), int(regs.depth_control.depth_write_enable), u32(regs.depth_control.depth_func), int(depth_state.depth_clear),
+                         indirect ? "arguments at" : "direct", (unsigned long long)(indirect ? indirect->address : 0), indirect ? what[0] : u32(regs.num_indices), indirect ? what[1] : instances,
+                         indirect ? what[2] : 0);
+        }
+#endif
         const OcclusionScope occlusion_scope{*this, regs}; // FIX-SGT-314
         if (indirect) {
             RecordIndirect(*indirect, *arguments, is_indexed); // NAT-161

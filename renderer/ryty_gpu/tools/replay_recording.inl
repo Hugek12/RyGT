@@ -701,6 +701,9 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
             const u64 part = std::min(kPage, size - page);
             const u64 at = to + page;
             if (!end && !written.contains(at) && IsMapped(looked, at, 4096)) later.insert(at);
+            // RYTY_REPLAY_AFTER=1: textures GT7 loads while it drives (0x3000000000 and up) come after the picture they were loaded in.
+            static const bool after = std::getenv("RYTY_REPLAY_AFTER") != nullptr;
+            if (after && !end && at >= 0x3000000000 && at < 0x3100000000) later.insert(at);
             if ((later.contains(at) || written.contains(at)) != end) continue;
             if (!written.contains(at) && DrawnPages(folder).contains(at)) continue;
             if (part == kPage) {
@@ -1064,8 +1067,21 @@ int Play(const Options& options) {
                         const bool maybe = !had_come && next && next->before_bytes >= size && std::memcmp(captured, next->before, size) == 0;
                         if (!had_come && !maybe) continue;
                         const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds{had_come ? options.limit_ms : 50};
-                        bool here = false;
-                        while (!(here = std::memcmp(there, last->value, size) == 0) && std::chrono::steady_clock::now() < limit) YieldProcessor();
+                        bool here = false, past = false;
+                        // A count that has gone on meanwhile has come, too: this run may be further than the game was.
+                        const auto gone_on = [&] {
+                            return std::ranges::any_of(labels_here->second, [&](u32 number) {
+                                const LabelCame& later = scene->labels[number];
+                                return later.address == address && later.number > last->number && later.bytes >= size && std::memcmp(later.value, last->value, size) != 0 &&
+                                       std::memcmp(there, later.value, size) == 0;
+                            });
+                        };
+                        while (!(here = std::memcmp(there, last->value, size) == 0) && !(past = gone_on()) && std::chrono::steady_clock::now() < limit) YieldProcessor();
+                        if (past) {
+                            came.insert(last->number);
+                            set(false); // what is there is newer than what the game had
+                            continue;
+                        }
                         if (!here && had_come) {
                             std::printf("loop %u, before event %llu (queue %u): the label at %#llx of event %llu had come in the game and does not here: %#x\n", loop_now,
                                         number_now, queue, address, last->number, Word(address));
@@ -1287,7 +1303,9 @@ int Play(const Options& options) {
                     keep("-small.raw", small.data(), small.size());
                 }
             } else if (bytes && !reading.look.empty() && p.mip == 0 && p.width >= 256) {
-                std::ofstream{reading.look / (key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
+                char number[8]{};
+                if (reading.number != 0) std::snprintf(number, sizeof(number), "%03u-", reading.number); // of a series: as the recorder names them
+                std::ofstream{reading.look / (number + key + ".raw"), std::ios::binary}.write(reinterpret_cast<const char*>(bytes), std::streamsize(p.bytes));
             }
         }, &reading, options.small);
         LookAtHeap(options, loop, "the card's pictures were read");

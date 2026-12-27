@@ -94,7 +94,9 @@ struct Options {
     std::wstring lose, delay; ///< only for the run with several recorders: see ryty_replay_record.h
     u64 dump = 0; ///< 64 KB of the game's memory from here on are kept after each loop, for each run
     std::wstring without; ///< compute programs left out in every run, in hex
-    u32 warm = 2;         ///< --warm: of a series so many pictures are played first, for the renderer to have learned what it does only later; then all begins anew
+    /// --warm: of a series so many pictures are played first, for the renderer to have learned what it does only later (that a fill clears
+    /// a depth picture, say, once that has been drawn: some are drawn every third picture only); then all begins anew.
+    u32 warm = 8;
     bool loose = false;   ///< --loose: memory is written over while the card may still read it
     u32 turns = 65536;    ///< --turns: a shader's loops end after so many; 0: as the game has them (some hang the card on a recording's data)
     std::wstring recorders = L"1"; ///< long
