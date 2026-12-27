@@ -314,7 +314,64 @@ bool Drain(std::string& why) {
     return true;
 }
 
+constexpr double kPictureTime = 1.0 / 90; ///< s: of a race at the speed GT7 comes to here
+
+/// The game's clock stands but for a picture's time with each picture of a series. Its refreshes come with that clock, and a queue may
+/// wait for a flip, which waits for a refresh: where nothing goes on the clock does, a little at a time.
+class SlowClock {
+public:
+    void Begin() {
+        if (worker.joinable()) return;
+        pictures = 0;
+        worker = std::jthread{[this](std::stop_token stop) { Run(stop); }};
+    }
+    void Picture() { pictures.fetch_add(1, std::memory_order_release); }
+    void End() {
+        if (!worker.joinable()) return;
+        worker.request_stop(), worker.join();
+        worker = {};
+    }
+    u64 GivenBeyond() const { return beyond.load(std::memory_order_relaxed); } ///< us
+
+private:
+    void Run(std::stop_token stop) {
+        using namespace std::chrono_literals;
+        const auto let_go = [](std::chrono::microseconds time) {
+            Common::GuestClock::ReleaseHold();
+            const auto until = Clock::now() + time;
+            while (Clock::now() < until) std::this_thread::sleep_for(500us);
+            Common::GuestClock::TakeHold();
+        };
+        Common::GuestClock::TakeHold();
+        u64 seen = 0, work = 0;
+        auto moved = Clock::now();
+        while (!stop.stop_requested()) {
+            if (const u64 now = pictures.load(std::memory_order_acquire); now != seen) {
+                seen = now;
+                let_go(std::chrono::microseconds{u64(kPictureTime * 1e6)});
+                moved = Clock::now();
+                continue;
+            }
+            u64 done = 0;
+            for (u32 queue = 0; queue < 64; ++queue) done += Progress(queue);
+            if (std::exchange(work, done) != done) moved = Clock::now();
+            if (Clock::now() - moved > 100ms) {
+                let_go(1000us), beyond.fetch_add(1000, std::memory_order_relaxed);
+                std::this_thread::sleep_for(3ms);
+            } else {
+                std::this_thread::sleep_for(1ms);
+            }
+        }
+        Common::GuestClock::ReleaseHold();
+    }
+    std::jthread worker;
+    std::atomic<u64> pictures{}, beyond{};
+};
+SlowClock g_slow_clock;
+
 void Close(State state) {
+    if (state == State::Off) g_slow_clock.End();
+
     std::scoped_lock lock{g_mutex};
     g_on.store(false, std::memory_order_relaxed);
     if (state == State::Off) g_data.reset(); // the game leaves little to commit
@@ -387,6 +444,7 @@ bool Begin(const u32* next_offsets, std::string& why) {
     LookAtHot(true);
     g_look_ns = g_look_pages = 0;
     NoteSignals(true);
+    if (g_most > 1) g_slow_clock.Begin(), g_slow_clock.Picture();
     g_state.store(State::Running, std::memory_order_release);
     return true;
 }
@@ -446,6 +504,12 @@ std::string Examine() {
         fmt::format_to(std::back_inserter(text), format, std::forward<Args>(args)...);
     };
 
+    {
+        static double raced_before = 0;
+        const double raced = Gt7RaceRate::Raced();
+        say("the race went on by {:.1f} ms since the picture before; the clock ran {} ms beyond the pictures' own\n", (raced - std::exchange(raced_before, raced)) * 1000,
+            g_slow_clock.GivenBeyond() / 1000);
+    }
     // The game writes what follows a REWIND after the buffer was entered: that part has a hash of its own.
     u32 changed = 0, compared = 0;
     std::vector<u8> words;
@@ -928,6 +992,10 @@ u32 Through() noexcept {
     return g_through.load(std::memory_order_acquire);
 }
 } // namespace Flight
+
+double PictureTime() noexcept {
+    return g_most > 1 && g_state.load(std::memory_order_acquire) != State::Off ? kPictureTime : 0;
+}
 
 u64 Progress(u32 queue) noexcept {
     return g_progress[queue & 63].load(std::memory_order_acquire);

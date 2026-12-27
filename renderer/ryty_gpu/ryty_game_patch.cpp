@@ -86,6 +86,9 @@
 #include "ryty_gpu/gt7_preset_options.h"
 #include "ryty_gpu/gt7_race_clock.h" // FEAT-GT7-317
 #include "ryty_gpu/gt7_race_rate.h"
+#ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_record.h"
+#endif
 #include "ryty_gpu/ryty_gt7_hdr_status.h"
 
 namespace Vulkan {
@@ -11046,6 +11049,11 @@ static void InstallGt7RetryWaits(u8* module) {
 bool Gt7RaceRate::Installed() {
     return RaceRateFrames::g_installed;
 }
+#ifdef RYGT_REPLAY
+double Gt7RaceRate::Raced() { // DIAG-SGT-522
+    return RaceRateFrames::g_raced;
+}
+#endif
 u32 Gt7RaceRate::Refreshes() {
     return RaceRateFrames::g_refresh_rate.load(std::memory_order_acquire);
 }

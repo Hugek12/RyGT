@@ -38,6 +38,11 @@ bool Ask(u32 most = 1) noexcept;
 [[gnu::noinline]] void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept;
 [[gnu::noinline]] void Decoded(u32 queue) noexcept;
 
+/// While a series is recorded a picture takes a second or two, and the race went on by 0.06 to 0.3 s with each: a picture then had the
+/// new textures and the memory of ten to twenty of the game's. So the game gets a picture's time with each picture, no more. How long
+/// that is, in seconds; 0: nothing is recorded and time goes by as ever.
+double PictureTime() noexcept;
+
 /// How many of the four above each queue has come to since it was last set back, also when nothing is recorded: a replay writes what the
 /// game wrote only once each queue is as far as it was in the game then.
 u64 Progress(u32 queue) noexcept;
