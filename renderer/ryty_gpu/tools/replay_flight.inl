@@ -514,6 +514,38 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     for (const u64 index : g_tape.to_use) { // no use of these was seen; ranges over 1 MB are not looked at. Where the card wrote last it is none of the game's commands: they wait on the side, nobody for them
         if (g_tape.steps[index].from & 8) g_tape.steps[index].until = ~0u - 1;
     }
+    // The writes on the side, in the order they have to be there: by the submission that uses them. Writes in the same 32 bytes keep
+    // their order: one before another is wanted no later than that one, and one that would overtake goes to the side, too.
+    std::vector<u32> side; ///< places in `steps`
+    {
+        std::unordered_map<u64, u32> wanted; ///< by 32 bytes
+        const auto lines_of = [&](const Tape::Step& step, const auto& each) {
+            const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
+            for (u64 line = address >> Tape::kLine; line <= (address + step.count * 4 - 1) >> Tape::kLine; ++line) each(line);
+        };
+        for (auto& step : g_tape.steps) {
+            if (step.what != Tape::Do::Write || step.made_in == 0) continue;
+            if (step.until == 0 && !wanted.empty()) {
+                bool behind = false;
+                lines_of(step, [&](u64 line) { const auto it = wanted.find(line); behind |= it != wanted.end() && it->second > step.made_in; });
+                if (behind) step.until = step.made_in + 1;
+            }
+            if (step.until != 0) lines_of(step, [&](u64 line) { u32& until = wanted[line]; until = std::max(until, step.until); });
+        }
+        wanted.clear();
+        for (auto step = g_tape.steps.rbegin(); step != g_tape.steps.rend(); ++step) {
+            if (step->what != Tape::Do::Write || step->until == 0) continue;
+            lines_of(*step, [&](u64 line) { if (const auto it = wanted.find(line); it != wanted.end()) step->until = std::min(step->until, it->second); });
+            lines_of(*step, [&](u64 line) { wanted[line] = step->until; });
+        }
+        for (size_t i = 0; i < g_tape.steps.size(); ++i) {
+            if (g_tape.steps[i].what == Tape::Do::Write && g_tape.steps[i].until != 0) side.push_back(u32(i));
+        }
+        std::ranges::stable_sort(side, {}, [](u32 i) { return g_tape.steps[i].until; });
+    }
+    if (const char* const shown = std::getenv("RYTY_REPLAY_WINDOW"); shown && *shown == '1') { // who watches hears that it begins: it does not take long
+        for (int i = 0; i < 3; ++i) Beep(1100, 120), Sleep(500);
+    }
     u64 waits = 0, waits_made = 0, pushed = 0;
     double waited_made = 0, waited = 0, waited_pace = 0;
     std::vector<Clock::time_point> done, recorded, handed_in, first_in; ///< by picture: through, recorded, its last and its first submission handed in
@@ -576,16 +608,28 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     const auto began = Clock::now();
     std::map<std::string, double> work_before;
     std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
-    std::vector<const Tape::Step*> aside; ///< in their order
-    std::unordered_map<u64, u32> aside_in; ///< where they lie, by 32 bytes
-    u64 put_aside = 0, held_up = 0;
-    const auto lines_of = [&](const Tape::Step& step, const auto& each) {
-        const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
-        for (u64 line = address >> Tape::kLine; line <= (address + step.count * 4 - 1) >> Tape::kLine; ++line) each(line);
-    };
-    const auto has_come = [&](const Tape::Step& step) {
-        return std::ranges::all_of(g_tape.needs[step.number], [&](const auto& need) { return come(need); });
-    };
+    u64 held_up = 0;
+    // The game has more than ten threads that write; here a second one does what goes to the side, once it may be written.
+    std::atomic<u64> came_to{0};  ///< the player is at this step
+    std::atomic<u64> side_done{0};
+    std::jthread writes_aside{[&](std::stop_token stop) {
+        SetThreadDescription(GetCurrentThread(), L"replay:Side");
+        for (u64 i = 0; i < side.size(); ++i) {
+            const auto& step = g_tape.steps[side[i]];
+            for (u32 spins = 0; came_to.load(std::memory_order_acquire) <= side[i] || !std::ranges::all_of(g_tape.needs[step.number], [&](const auto& need) { return come(need); });) {
+                if (stop.stop_requested()) return;
+                if (++spins & 63) {
+                    YieldProcessor();
+                } else {
+                    SwitchToThread();
+                }
+            }
+            const u32* const words = g_tape.words.data() + step.at;
+            const u64 address = words[0] | u64{words[1]} << 32;
+            for (u64 of = 0; of < step.count; ++of) Word(address + of * 4) = words[2 + of];
+            side_done.store(i + 1, std::memory_order_release);
+        }
+    }};
     // RYTY_REPLAY_BLOCKS: what happens in that picture and the next, told once all is through.
     std::vector<std::string> diary;
     const u32 told = [] { const char* const at = std::getenv("RYTY_REPLAY_BLOCKS"); return at ? u32(std::atoi(at)) : ~0u; }();
@@ -596,42 +640,28 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         std::snprintf(line.data() + at, line.size() - at, format, args...);
         diary.emplace_back(line.data());
     };
-    /// Writes what may be written by now; what submission `next` uses, or lies at `now`, has to be.
-    const auto bring_in = [&](u32 next, u64 now = 0) {
-        if (aside.empty()) return;
-        std::unordered_set<u64> stay; // where an earlier one lies that waits still
-        size_t must = 0;
-        for (size_t i = 0; i < aside.size(); ++i) {
-            bool has_to = aside[i]->until <= next;
-            if (now) lines_of(*aside[i], [&](u64 line) { has_to |= line == now; });
-            if (has_to) must = i + 1;
+    u64 side_wanted = 0;
+    /// What submission `next` uses has to be there.
+    const auto bring_in = [&](u32 next, u64 index) {
+        came_to.store(index + 1, std::memory_order_release);
+        while (side_wanted < side.size() && g_tape.steps[side[side_wanted]].until <= next) ++side_wanted;
+        if (side_done.load(std::memory_order_acquire) >= side_wanted) return;
+        ++held_up;
+        while (true) {
+            const u64 at = side_done.load(std::memory_order_acquire);
+            if (at >= side_wanted) return;
+            const auto& one = g_tape.steps[side[at]];
+            const u64 address = g_tape.words[one.at] | u64{g_tape.words[one.at + 1]} << 32;
+            for (const auto& need : g_tape.needs[one.number]) {
+                const double before = waited;
+                wait_label(need);
+                if (waited == before) continue;
+                tell("waited %.2f for %#llx, %u words, from %u, queue %u submission %u, before submission %u", waited - before, address, u32(one.count), one.from, need.queue, need.submission, next);
+                auto& [ms, times_here] = who[{address >> 12, need.queue, 0, one.from | 16}];
+                ms += waited - before, ++times_here;
+            }
+            YieldProcessor();
         }
-        std::erase_if(aside, [&, i = size_t{0}](const Tape::Step* one) mutable {
-            const bool has_to = i++ < must && (one->until <= next || now != 0);
-            bool behind = false;
-            lines_of(*one, [&](u64 line) { behind |= stay.contains(line); });
-            if (!has_to && (behind || !has_come(*one))) {
-                lines_of(*one, [&](u64 line) { stay.insert(line); });
-                return false;
-            }
-            if (!has_come(*one)) {
-                ++held_up;
-                const u64 address = g_tape.words[one->at] | u64{g_tape.words[one->at + 1]} << 32;
-                for (const auto& need : g_tape.needs[one->number]) {
-                    const double before = waited;
-                    wait_label(need);
-                    if (waited == before) continue;
-                    tell("waited %.2f for %#llx, %u words, from %u, queue %u submission %u, before submission %u", waited - before, address, u32(one->count), one->from, need.queue, need.submission, next);
-                    auto& [ms, times_here] = who[{address >> 12, need.queue, 0, one->from | 16}];
-                    ms += waited - before, ++times_here;
-                }
-            }
-            const u32* const its = g_tape.words.data() + one->at;
-            const u64 address = its[0] | u64{its[1]} << 32;
-            for (u64 i = 0; i < one->count; ++i) Word(address + i * 4) = its[2 + i];
-            lines_of(*one, [&](u64 line) { if (--aside_in[line] == 0) aside_in.erase(line); });
-            return true;
-        });
     };
     std::array<double, 7> spent{}; ///< by Tape::Do, from the 20th picture on
     double waited_then = 0, made_then = 0;
@@ -648,8 +678,10 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     };
     auto last_at = Clock::now();
     u32 last_kind = 0;
-    for (const auto& step : g_tape.steps) {
+    for (u64 index = 0; index < g_tape.steps.size(); ++index) {
+        const auto& step = g_tape.steps[index];
         const u32* const words = g_tape.words.data() + step.at;
+        if ((index & 255) == 0) came_to.store(index, std::memory_order_release);
         if (u32(step.what) != last_kind) {
             const auto now = Clock::now();
             spent[last_kind] += std::chrono::duration<double, std::milli>(now - last_at).count(), last_at = now, last_kind = u32(step.what);
@@ -658,17 +690,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         case Tape::Do::Write: {
             const u64 address = words[0] | u64{words[1]} << 32;
             wait_for(step.made, waited_made, guest.made);
-            if (step.until != 0) {
-                bool behind = false;
-                lines_of(step, [&](u64 line) { behind |= aside_in.contains(line); });
-                if (behind || !has_come(step)) {
-                    aside.push_back(&step), ++put_aside;
-                    lines_of(step, [&](u64 line) { ++aside_in[line]; });
-                    break;
-                }
-            } else if (!aside_in.empty()) { // nothing overtakes one in the same place
-                lines_of(step, [&](u64 line) { if (aside_in.contains(line)) bring_in(0, line); });
-            }
+            if (step.until != 0) break; // on the side
             if (step.number != 0 && step.number != last_need) {
                 for (const auto& need : g_tape.needs[step.number]) {
                     if (not_known(step, need)) {
@@ -697,7 +719,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         case Tape::Do::Submit: {
             if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
-            look(), bring_in(step.number), tell("the drawing, submission %u; the card is at %u, the recorder at %u", step.number, guest.through(), guest.made());
+            look(), bring_in(step.number, index), tell("the drawing, submission %u; the card is at %u, the recorder at %u", step.number, guest.through(), guest.made());
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
             std::vector<u32> draw_bytes(count), constant_bytes(count);
@@ -711,7 +733,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             last = step.number, drawn = true, last_need = 0;
             break;
         }
-        case Tape::Do::DingDong: bring_in(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: bring_in(step.number, index), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip: guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
@@ -724,8 +746,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             break;
         }
     }
-    bring_in(~0u);
-    std::printf("%llu writes were put aside, %llu of them held a submission up; %llu did not wait for a drawing the game did not know to be through\n", put_aside, held_up, not_waited);
+    bring_in(~0u, g_tape.steps.size());
+    std::printf("%zu writes were put aside, %llu times they held a submission up; %llu did not wait for a drawing the game did not know to be through\n", side.size(), held_up, not_waited);
     const auto handed = Clock::now();
     wait_for(g_tape.submission, waited_pace, guest.through), look();
     const double all = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
