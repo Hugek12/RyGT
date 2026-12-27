@@ -7,6 +7,7 @@
 // through with what used it last. Included by replay_recording.inl.
 
 constexpr u64 kRain = 0x10d3a00000, kRainEnd = 0x10d3d00000; ///< its drops: new ones go where no drawing under way looks
+constexpr u64 kSpray = 0xf42c900000, kSprayEnd = 0xf42cb00000;
 constexpr u64 kJobHeap = 0x1000000000, kJobHeapEnd = 0x1020200000; ///< small blocks, given to the next job as soon as one is done: what comes there early spoils what that one reads
 constexpr u64 kFrameMemory = 0x200000000, kFrameMemoryEnd = 0x208000000; ///< GT7's, for a frame's data (as in ryty_replay_record.cpp)
 
@@ -765,7 +766,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::map<std::string, double> work_before;
     std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
     double waited_jobs = 0, waited_flips = 0;
-    u64 held_up = 0;
+    u64 own_words = 0, held_up = 0;
     // The game has more than ten threads that write; here a second one does what goes to the side, once it may be written.
     std::atomic<u64> came_to{0};  ///< the player is at this step
     std::atomic<u64> side_done{0};
@@ -828,7 +829,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     bool drawn = false; ///< this picture's drawing is handed in
     u32 drawing_before = 0;
     u64 not_waited = 0;
-    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: a job waits only for those whose results it uses; 16: nothing is written before a drawing is decoded.
+    // RYTY_REPLAY_STRICT, to find what spoils a picture: 1: a word that may be the card's own is waited for, too; 2: so is every drawing; 4: no drawing waits for the jobs before it; 8: a job waits only for those whose results it uses; 16: nothing is written before a drawing is decoded;
+    // 32: spray and rain are what the recording has, too.
     // 25 unless it is given. 1: a job that goes on from what it wrote last would find it written already, and go on from there. 8: the
     // game hands in many of its jobs without waiting; were each to wait for all before it, a picture took 20 ms.
     const u32 strict = [] { const char* const env = std::getenv("RYTY_REPLAY_STRICT"); return env ? u32(std::atoi(env)) : 25u; }();
@@ -876,6 +878,12 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             const u64 address = words[0] | u64{words[1]} << 32;
             wait_for(step.made, waited_made, guest.made);
             if (step.until != 0) break; // on the side
+            // Spray and rain go on by themselves: jobs work each picture's drops out from the last one's. What they have just written is
+            // not waited for to write it again. (So a flight's drops are its own; the game's new ones still come.)
+            if (step.own && !(strict & 32) && ((address >= kSpray && address < kSprayEnd) || (address >= kRain && address < kRainEnd))) {
+                own_words += step.count;
+                break;
+            }
             if (step.number != 0 && step.number != last_need) {
                 for (const auto& need : g_tape.needs[step.number]) {
                     if (not_known(step, need) || (step.own && !(strict & 1) && need.queue != 0 && need.submission == step.made_in)) {
@@ -960,6 +968,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     }
     std::printf("%.2f ms a picture waited for a drawing to be decoded\n", waited_flips / picture);
     std::printf("drawings and jobs waited %.2f ms a picture for the jobs before them\n", waited_jobs / picture);
+    std::printf("%.1f KB a picture of spray and rain were left to the card\n", double(own_words) / 256 / picture);
     for (const auto& line : diary) std::printf("%s\n", line.c_str());
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
