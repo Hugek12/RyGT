@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace Vulkan {
 // Saturating subtraction also handles devices with a budget below the reserve.
@@ -56,6 +57,7 @@ public:
             *this = {};
             return now - idle;
         }
+        if (!began) began = now;
         if (running) {
             if (paused) end = now;
             paused = false;
@@ -71,7 +73,13 @@ public:
         return std::min(spared, now - idle);
     }
 
+    /// What was used since the race's session began stays: a lap needs it again, later than any idle time.
+    constexpr Time SinceRace(Time cutoff) const {
+        return began ? std::min(cutoff, *began) : cutoff;
+    }
+
 private:
+    std::optional<Time> began;
     Time begin{}, end{};
     bool ran{}, paused{}, held{};
 };

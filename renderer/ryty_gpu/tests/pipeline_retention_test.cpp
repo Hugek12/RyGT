@@ -44,7 +44,9 @@ int main() {
         const auto at = [](int s) { return steady_clock::time_point{seconds{s}}; };
         constexpr auto idle = seconds{10};
         Vulkan::PausedRace race;
+        assert(race.SinceRace(at(5)) == at(5)); // no race
         assert(race.Cutoff(at(50), idle, true, false) == at(40)); // loading: no race has run yet
+        assert(race.SinceRace(at(40)) == at(40));
         assert(race.Cutoff(at(100), idle, true, true) == at(90));
         assert(race.Cutoff(at(110), idle, true, false) == at(100)); // paused
         assert(race.Cutoff(at(500), idle, true, false) == at(100));
@@ -56,7 +58,9 @@ int main() {
         assert(race.Cutoff(at(611), idle, true, true) == at(114));
         assert(race.Cutoff(at(612), idle, true, true) == at(602)); // as without a pause
         assert(race.Cutoff(at(620), idle, true, false) == at(610));
+        assert(race.SinceRace(at(610)) == at(50)); // used since its loading began
         assert(race.Cutoff(at(700), idle, false, false) == at(690)); // the session is over
+        assert(race.SinceRace(at(690)) == at(690));
         assert(race.Cutoff(at(710), idle, true, false) == at(700));
     }
     printf("PASS %llu pipeline budget boundary cases\n", (unsigned long long)(cases + 12));
