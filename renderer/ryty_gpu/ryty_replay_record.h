@@ -43,6 +43,32 @@ bool Ask(u32 most = 1) noexcept;
 u64 Progress(u32 queue) noexcept;
 void ResetProgress() noexcept;
 
+/// A series at full speed (ryty-replay --flight). While it is played carefully, each page of the game's memory notes the last
+/// submission that used it. Then nothing is waited for but, before a page is written, that the card is through with that one.
+namespace Flight {
+void NoteFrom(u32 submission) noexcept; ///< what is used from now on is this one's; 0: nothing is noted
+enum class By { Reader, Writer, Label };
+void Used(VAddr address, u64 size, By by = By::Reader) noexcept;
+struct Use {
+    u32 card, made; ///< the submission the card, or only the recorder, has to be through with
+    u32 bits;       ///< the card's was of 1 << so many bytes
+    u32 label;      ///< and that wrote a label into a block: the card has to be through with it only if a queue waits for such a one (Waited)
+};
+Use LastUse(VAddr address, u64 size) noexcept;
+/// GT7's jobs take small blocks from here and give them back when they are done. While it was recorded each was done before the next
+/// began, so all took the same block, and here each would wait for the one before. So what is read there is copied when it is
+/// recorded, and (`flies`) the labels there are not written, unless a queue has waited for one at that place.
+void Blocks(VAddr begin, VAddr end, bool flies) noexcept;
+bool CopiesBlock(VAddr address, u64 size) noexcept;
+bool LeavesLabelOut(VAddr address) noexcept;
+void NoteWaited(VAddr address) noexcept;
+bool Waited(VAddr address, u64 size) noexcept;
+/// Once each queue's count (Progress) has come so far, the recorder tells when the card is through with all until there. In order.
+void Expect(u32 submission, const u64* progress);
+u32 Through() noexcept; ///< the last one the card is through with
+u32 Made() noexcept;    ///< and the recorder
+} // namespace Flight
+
 /// Saves the game's memory (and the card's pictures) into the folder while everything stands still.
 /// `number`: see RytyReplay::Share.
 inline bool (*save_memory)(const std::filesystem::path& folder, u32 number) = nullptr;

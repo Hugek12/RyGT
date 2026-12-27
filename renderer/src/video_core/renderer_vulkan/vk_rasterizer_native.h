@@ -2319,12 +2319,13 @@ private:
     void FlushWritebacks();
 #ifdef RYGT_REPLAY
 public:
+    void ReplayHandIn(); ///< what is recorded goes to the card now
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
     void ReplayDisturb(VAddr address, u64 size, u32 kind);
     static bool ReplayForeign(VAddr address, u64 size, bool write, u64 program);
     static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
     static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
-    static void ReplayMarkRead(VAddr address, u64 size) noexcept;
+    static void ReplayMarkRead(VAddr address, u64 size, bool card = true) noexcept;
     static bool ReplayCardReads(VAddr page) noexcept;
     /// `small`: only what is kept of each picture of a series. ryty_replay_card.cpp
     int ReplayPictures(void (*sink)(void* context, const RytyReplay::Picture* picture, const u8* bytes), void* context, bool small = false,

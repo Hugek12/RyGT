@@ -630,10 +630,12 @@ std::vector<Mapped> ReadLooked(const std::filesystem::path& folder, u32 number) 
 }
 
 /// A page that is right already is not touched: to the renderer each touch is a write of the game's.
+#include "ryty_gpu/tools/replay_flight.inl"
+
 bool LayPage(const Guest& guest, u64 page, const void* bytes, u64 size) {
     const bool image = page >= kImage && page + size <= kImage + kImageSize;
     if (!image && guest.hash(page, size) == XXH3_64bits(bytes, size)) return false;
-    std::memcpy(reinterpret_cast<void*>(page), bytes, size);
+    Put(page, bytes, size);
     return true;
 }
 
@@ -735,7 +737,7 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
         const bool cards = noted.cards.contains(at);
         for (u32 word = 0; word < 1024; ++word) {
             const u32 here = Word(at + word * 4);
-            if (here != before[word] && (!cards || here == last[word])) Word(at + word * 4) = before[word];
+            if (here != before[word] && (!cards || here == last[word])) Put(at + word * 4, before[word]);
         }
     }
     // Now it has to be the game's, but for what only this run's card has made.
@@ -806,7 +808,7 @@ int Play(const Options& options) {
             if (Kind(event.kind) != Kind::Label) continue;
             const auto label = Recorded::As<RytyReplay::LabelWrite>(body);
             if (IsMapped(known, label.address, std::max(label.before_bytes, 4u))) continue;
-            if (label.before_bytes) std::memcpy(reinterpret_cast<void*>(label.address), body + sizeof(label) + label.bytes, label.before_bytes);
+            if (label.before_bytes) Put(label.address, body + sizeof(label) + label.bytes, label.before_bytes);
         }
     };
 
@@ -840,7 +842,7 @@ int Play(const Options& options) {
             if (wait.memory != 2) continue;
             if (wait.address < labels_then || wait.address >= labels_then + 16 * 8 || !guest.set_state) Fail("a queue waits for a word that is neither the game's nor a flip's");
             const u64 address = labels_now + (wait.address - labels_then);
-            Word(wait.packet + 8) = u32(address) | (Word(wait.packet + 8) & 3), Word(wait.packet + 12) = u32(address >> 32);
+            Put(wait.packet + 8, u32(address) | (Word(wait.packet + 8) & 3)), Put(wait.packet + 12, u32(address >> 32));
             // And in what is written there before a submission.
             for (const auto& [other, bytes] : scene->recorded.events) {
                 if (Kind(other.kind) != Kind::Memory) continue;
@@ -967,7 +969,7 @@ int Play(const Options& options) {
                             }
                         }
                         labels_came(number_now, address & ~u64{4095}, (address + u64{now.words} * 4 + 4095) & ~u64{4095});
-                        std::memcpy(to, now.data, u64{now.words} * 4);
+                        Put(address, now.data, u64{now.words} * 4);
                     }
                     read.push_back(now);
                     self(self, number_now, queue, reinterpret_cast<const u32*>(now.data), now.words);
@@ -1123,7 +1125,7 @@ int Play(const Options& options) {
                     for (u32 word = 0; word < 1024; ++word) changed[word] = changed[word] && Word(at + word * 4) == before[word];
                 }
                 for (u32 word = 0; word < 1024; ++word) { // word by word: the card may write a label into this page at this moment
-                    if (changed[word] && Word(at + word * 4) != wanted[word]) Word(at + word * 4) = wanted[word];
+                    if (changed[word] && Word(at + word * 4) != wanted[word]) Put(at + word * 4, wanted[word]);
                 }
                 settled[at >> 12] = number_now;
                 ++pages_written;
@@ -1133,6 +1135,10 @@ int Play(const Options& options) {
         busy.insert(queue);
     };
 
+    const auto tape_signals = [&](const RytyReplay::SignalState& now) {
+        if (g_tape.on) g_tape.steps.push_back({.what = Tape::Do::Signals, .at = g_tape.Keep(&now, sizeof(now) / 4), .count = 1});
+        set(now);
+    };
     std::ofstream result{options.result};
     if (!result) Fail("cannot write " + options.result.string());
     Say("playing");
@@ -1142,19 +1148,31 @@ int Play(const Options& options) {
     } disturb;
     if (!options.disturb.empty()) std::swscanf(options.disturb.c_str(), L"%llx,%llx,%u,%u,%u", &disturb.address, &disturb.size, &disturb.kind, &disturb.first, &disturb.last);
     std::vector<double> times;
+    u32 rings_moved = 0; ///< (--flight) queues that did not go on where they were
     const u32 warm = goes_on ? std::min(options.warm, loops) : 0;
+    if (options.flight && warm == 0) Fail("--flight is for a series that is warmed up");
+    if (options.flight) guest.blocks(kBlocks, kBlocksEnd, 0);
+    const auto begin_anew = [&] {
+        for (const auto& [begin, end] : mapped) guest.forget(begin, end - begin);
+        LayMemory(options, mapped, game_pages, true);
+        g_versions = {};
+        for (const auto& [event, body] : next->recorded.events) {
+            if (Kind(event.kind) == Kind::Registers) guest.set_registers(body, event.bytes);
+        }
+        pictures_back();
+    };
+    std::vector<Queue> first_queues; ///< (--flight) of the first picture on the tape
     for (u32 turn = 0; turn < loops + warm; ++turn) {
         const bool warming = turn < warm;
         const u32 loop = warming ? turn : turn - warm;
         if (turn == warm && warm != 0) {
-            for (const auto& [begin, end] : mapped) guest.forget(begin, end - begin);
-            LayMemory(options, mapped, game_pages, true);
-            g_versions = {};
-            for (const auto& [event, body] : next->recorded.events) {
-                if (Kind(event.kind) == Kind::Registers) guest.set_registers(body, event.bytes);
-            }
-            pictures_back();
+            begin_anew();
             Say("all begins anew");
+            if (options.flight) {
+                g_tape.on = true, g_tape_guest = &guest;
+                TapeSubmission(guest);
+                g_tape.through.clear(); // (nothing is before the first)
+            }
         }
         if (loop >= options.loops) {
             const u32 number = start + loop - options.loops + 1;
@@ -1165,11 +1183,13 @@ int Play(const Options& options) {
             LookAtHeap(options, loop, "the changes were laid");
             labels_back(ReadLooked(options.recording, number));
             look_at_commands();
-            set(scene->signals);
+            tape_signals(scene->signals);
         } else {
             labels_back({});
         }
         for (const auto& [state, number] : scene->queues) {
+            if (g_tape.on && loop == options.loops) first_queues.push_back({state, number});
+            if (g_tape.on && loop > options.loops && Word(state.read_pointer) != state.read_value) ++rings_moved;
             Word(state.read_pointer) = state.read_value;
             guest.set_queue(number, state.next);
         }
@@ -1193,7 +1213,7 @@ int Play(const Options& options) {
         }
         for (const auto& [event, body] : scene->recorded.events) {
             switch (Kind(event.kind)) {
-            case Kind::Signals: set(Recorded::As<RytyReplay::SignalState>(body)); break;
+            case Kind::Signals: tape_signals(Recorded::As<RytyReplay::SignalState>(body)); break;
             case Kind::Memory: writes.push_back({body, event.queue == 1}); break;
             case Kind::Label:
             case Kind::CommandBuffer:
@@ -1202,6 +1222,10 @@ int Play(const Options& options) {
             case Kind::Submit: {
                 write_memory(event.number, 0);
                 const auto head = Recorded::As<RytyReplay::SubmitHead>(body);
+                if (g_tape.on) {
+                    catch_up(event.number), TapeSubmission(guest);
+                    g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
+                }
                 std::vector<const u32*> draws(head.count), constants(head.count);
                 std::vector<u32> draw_bytes(head.count), constant_bytes(head.count);
                 for (u32 i = 0; i < head.count; ++i) {
@@ -1218,20 +1242,31 @@ int Play(const Options& options) {
                 if (queue == scene->queues.end()) Fail("a compute queue that is not known");
                 const auto* const words = reinterpret_cast<const u32*>(body + sizeof(head));
                 for (u32 i = 0; i < head.words; ++i) {
-                    reinterpret_cast<u32*>(queue->state.ring)[(head.from + i) % queue->state.ring_words] = words[i];
+                    Put(reinterpret_cast<u64>(reinterpret_cast<u32*>(queue->state.ring) + (head.from + i) % queue->state.ring_words), &words[i], 4, false);
                 }
                 write_memory(event.number, event.queue);
                 give_words(give_words, event.number, event.queue, words, head.words);
+                if (g_tape.on) {
+                    catch_up(event.number), TapeSubmission(guest);
+                    g_tape.steps.push_back({.what = Tape::Do::DingDong, .queue = event.queue, .number = g_tape.submission, .count = head.to});
+                }
                 guest.ding_dong(event.queue, head.to);
                 break;
             }
-            case Kind::SubmitDone: guest.submit_done(); break;
+            case Kind::SubmitDone:
+                if (g_tape.on) g_tape.steps.push_back({.what = Tape::Do::SubmitDone});
+                guest.submit_done();
+                break;
             default: break;
             }
         }
         // One picture is shown a loop, or the renderer's picture number would stand still.
-        guest.flip(guest.handle, scene->flips.empty() ? scene->shown : scene->flips.front(), 5, loop);
-        for (size_t i = 1; loop >= options.loops && i < scene->flips.size(); ++i) guest.flip(guest.handle, scene->flips[i], 5, loop); // two recorded as one
+        const auto flip = [&](s32 index) {
+            if (g_tape.on) g_tape.steps.push_back({.what = Tape::Do::Flip, .queue = u32(index), .number = loop});
+            guest.flip(guest.handle, index, 5, loop);
+        };
+        flip(scene->flips.empty() ? scene->shown : scene->flips.front());
+        for (size_t i = 1; loop >= options.loops && i < scene->flips.size(); ++i) flip(scene->flips[i]); // two recorded as one
         const int left = guest.drain(options.limit_ms);
         if (disturbing.joinable()) disturbing.join();
         if (left != 0) {
@@ -1239,6 +1274,8 @@ int Play(const Options& options) {
             tell_waits(~u64{0});
             End(Hangs);
         }
+        TapePicture(guest);
+        if (g_tape.on) g_tape.steps.push_back({.what = Tape::Do::Picture, .queue = loop});
         std::printf("loop %u done%s\n", loop, warming ? " (warming up)" : ""), std::fflush(stdout);
         if (warming) continue;
         LookAtHeap(options, loop, "the picture was played");
@@ -1322,6 +1359,49 @@ int Play(const Options& options) {
         }
     }
     result.close();
+    if (options.flight) {
+        g_tape.on = false;
+        guest.note_from(0);
+        std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
+        struct Held {
+            std::map<std::string, u64> pictures;
+            std::filesystem::path look;
+        };
+        const auto hold = [&](Held& held) {
+            if (!held.look.empty()) std::filesystem::create_directories(held.look);
+            if (guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
+                    auto& held = *static_cast<Held*>(context);
+                    std::string key = RytyReplay::PictureName(*picture);
+                    for (u32 of = 0; held.pictures.contains(key + "-" + std::to_string(of)) || (key += "-" + std::to_string(of), false); ++of) {}
+                    held.pictures[key] = bytes ? picture->hash : 0;
+                    if (bytes && !held.look.empty() && RytyReplay::IsDisplay(*picture)) {
+                        const std::string small = RytyReplay::Shrunk(*picture, bytes);
+                        std::ofstream{held.look / (key + "-small.raw"), std::ios::binary}.write(small.data(), std::streamsize(small.size()));
+                    }
+                }, &held, options.small) != 0) Fail("the card's pictures cannot be read");
+        };
+        Held careful{.look = options.look.empty() ? options.look : options.look / "careful"}, flown{.look = options.look.empty() ? options.look : options.look / "flown"};
+        hold(careful);
+        begin_anew();
+        for (const auto& [state, number] : first_queues) Word(state.read_pointer) = state.read_value, guest.set_queue(number, state.next);
+        guest.blocks(kBlocks, kBlocksEnd, 1);
+        Say("the flight begins");
+        std::vector<double> flown_times = Fly(guest, options, set);
+        if (guest.drain(options.limit_ms) != 0) Fail("the flight does not end");
+        hold(flown);
+        u32 other = 0, missing = 0;
+        for (const auto& [name, hash] : careful.pictures) {
+            const auto it = flown.pictures.find(name);
+            if (it == flown.pictures.end()) {
+                ++missing;
+            } else if (it->second != hash && ++other <= 12) {
+                std::printf("  other after the flight: %s\n", name.c_str());
+            }
+        }
+        std::printf("after the last picture %u of %zu are other than in the careful run, %u are missing\n", other, careful.pictures.size(), missing);
+        std::ranges::sort(flown_times);
+        if (!flown_times.empty()) std::printf("flight, a picture: %.2f ms the middle one, nine of ten under %.2f, the slowest %.2f\n", flown_times[flown_times.size() / 2], flown_times[flown_times.size() * 9 / 10], flown_times.back());
+    }
     std::ranges::sort(times);
     std::printf("%u loops, a picture takes %.2f ms (the middle one; the first and slowest %.1f)\n", loops, times[times.size() / 2], times.back());
     End(Equal);

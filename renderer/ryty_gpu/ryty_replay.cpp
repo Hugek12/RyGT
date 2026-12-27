@@ -48,6 +48,10 @@ namespace Vulkan {
 void RytyReplaySetSignals(bool in_race, bool running, bool on_track, bool idle_demo); // ryty_game_patch.cpp
 
 /// The recorder's: what waits to go back to the game's memory goes now, small pictures included. Then the card finishes.
+void NativeRenderer::ReplayHandIn() {
+    r.scheduler.Flush();
+}
+
 void NativeRenderer::ReplayDrain() {
     {
         std::scoped_lock lock{mutex};
@@ -125,7 +129,8 @@ constexpr u64 kHeaps = 0x8000000000, kHeapsEnd = 0xfc00000000;
 std::array<std::atomic<u64>, ((kHeapsEnd - kHeaps) >> 22)> g_reads{};
 } // namespace
 
-void NativeRenderer::ReplayMarkRead(VAddr address, u64 size) noexcept {
+void NativeRenderer::ReplayMarkRead(VAddr address, u64 size, bool card) noexcept {
+    if (card) ReplayRecord::Flight::Used(address, size);
     if (address < kHeaps || address >= kHeapsEnd || size == 0 || size > 64_MB) return;
     for (u64 block = (address - kHeaps) >> 16, last = (std::min(address + size, kHeapsEnd) - 1 - kHeaps) >> 16; block <= last; ++block) {
         auto& word = g_reads[block >> 6];
@@ -385,6 +390,34 @@ __declspec(dllexport) u64 RytyReplayProgress(u32 queue) {
 }
 __declspec(dllexport) void RytyReplayResetProgress() {
     Vulkan::ReplayRecord::ResetProgress();
+}
+
+__declspec(dllexport) void RytyReplayNoteFrom(u32 submission) {
+    Vulkan::ReplayRecord::Flight::NoteFrom(submission);
+}
+__declspec(dllexport) void RytyReplayLastUse(u64 address, u64 size, u32* use_of) {
+    const auto use = Vulkan::ReplayRecord::Flight::LastUse(address, size);
+    use_of[0] = use.card, use_of[1] = use.made, use_of[2] = use.bits, use_of[3] = use.label;
+}
+__declspec(dllexport) int RytyReplayWaited(u64 address, u64 size) {
+    return Vulkan::ReplayRecord::Flight::Waited(address, size) ? 1 : 0;
+}
+__declspec(dllexport) void RytyReplayBlocks(u64 begin, u64 end, int flies) {
+    Vulkan::ReplayRecord::Flight::Blocks(begin, end, flies != 0);
+}
+__declspec(dllexport) u32 RytyReplayMade() {
+    return Vulkan::ReplayRecord::Flight::Made();
+}
+__declspec(dllexport) void RytyReplayExpect(u32 submission, const u64* progress) {
+    Vulkan::ReplayRecord::Flight::Expect(submission, progress);
+}
+__declspec(dllexport) u32 RytyReplayThrough() {
+    return Vulkan::ReplayRecord::Flight::Through();
+}
+/// What is recorded goes to the card now: nothing else would hand it in when the game waits for it.
+__declspec(dllexport) void RytyReplayHandIn() {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (rasterizer) liverpool->SendCommand<false>([rasterizer] { if (rasterizer->Native()) rasterizer->Native()->ReplayHandIn(); });
 }
 
 /// Until the recorder has made what was decoded so far. Not for the card.

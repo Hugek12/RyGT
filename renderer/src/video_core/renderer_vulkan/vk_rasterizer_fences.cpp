@@ -4,6 +4,9 @@
 #include "video_core/renderer_vulkan/vk_async_compute.h"
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_internal.h"
+#ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_record.h"
+#endif
 
 namespace Vulkan {
 
@@ -207,6 +210,9 @@ void Rasterizer::OnRecorderIdle() {
 bool Rasterizer::DeferFenceSignal(VAddr address, Common::UniqueFunction<void>&& signal,
                                   bool compute_queue, std::span<const u8> value,
                                   bool flush) {
+#ifdef RYGT_REPLAY
+    if (ReplayRecord::Flight::LeavesLabelOut(address)) signal = [] {}; // DIAG-SGT-522
+#endif
     // Hardware writes a fence when the work before it has finished. With readbacks pending,
     // signal after the GPU completes instead of draining the GPU now. A later write to an address
     // that already has a deferred write is deferred too, so that address keeps its order;

@@ -97,6 +97,7 @@ struct Options {
     /// --warm: of a series so many pictures are played first, for the renderer to have learned what it does only later (that a fill clears
     /// a depth picture, say, once that has been drawn: some are drawn every third picture only); then all begins anew.
     u32 warm = 8;
+    u32 flight = 0; ///< --flight n: a series at full speed after it was played carefully; so many pictures at once at most (replay_flight.inl)
     bool loose = false;   ///< --loose: memory is written over while the card may still read it
     u32 turns = 65536;    ///< --turns: a shader's loops end after so many; 0: as the game has them (some hang the card on a recording's data)
     std::wstring recorders = L"1"; ///< long
@@ -192,6 +193,14 @@ struct Guest {
     int (*queue_idle)(u32){};
     void (*recorded)(){};
     void (*card_done)(){};
+    void (*note_from)(u32){}; ///< (these: ReplayRecord::Flight)
+    void (*last_use)(u64, u64, u32*){};
+    void (*blocks)(u64, u64, int){};
+    int (*waited)(u64, u64){};
+    u32 (*made)(){};
+    void (*expect)(u32, const u64*){};
+    u32 (*through)(){};
+    void (*hand_in)(){};
     u64 (*progress)(u32){};
     void (*reset_progress)(){};
     void (*disturb)(u64, u64, u32){};
@@ -228,6 +237,14 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayQueueIdle", guest.queue_idle);
     find(gpu, "RytyReplayRecorded", guest.recorded);
     find(gpu, "RytyReplayCardDone", guest.card_done);
+    find(gpu, "RytyReplayNoteFrom", guest.note_from);
+    find(gpu, "RytyReplayLastUse", guest.last_use);
+    find(gpu, "RytyReplayBlocks", guest.blocks);
+    find(gpu, "RytyReplayWaited", guest.waited);
+    find(gpu, "RytyReplayMade", guest.made);
+    find(gpu, "RytyReplayExpect", guest.expect);
+    find(gpu, "RytyReplayThrough", guest.through);
+    find(gpu, "RytyReplayHandIn", guest.hand_in);
     find(gpu, "RytyReplayProgress", guest.progress);
     find(gpu, "RytyReplayResetProgress", guest.reset_progress);
     find(gpu, "RytyReplayDisturb", guest.disturb);
@@ -387,6 +404,7 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
     if (play && options.pictures > 1) line += L" --pictures " + std::to_wstring(options.pictures) + (options.memory_too ? L" --memory-too" : L"");
     if (play && options.small) line += L" --small";
     if (play && options.loose) line += L" --loose";
+    if (play && options.flight) line += L" --flight " + std::to_wstring(options.flight);
     if (play) line += L" --warm " + std::to_wstring(options.warm);
     if (play && options.heap) line += L" --heap";
     if (options.series) line += L" --series " + std::to_wstring(options.series);
@@ -647,6 +665,8 @@ int wmain(int count, wchar_t** arguments) {
             options.hold_b = true;
         } else if (name == L"--warm" && more) {
             options.warm = u32(_wtoi(arguments[++i]));
+        } else if (name == L"--flight" && more) {
+            options.flight = u32(_wtoi(arguments[++i]));
         } else if (name == L"--loose") {
             options.loose = true;
         } else if (name == L"--loops" && more) {

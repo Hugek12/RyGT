@@ -17,6 +17,7 @@
 
 #include "core/libraries/kernel/process.h"
 #include "ryty_gpu/ryty_replay_format.h"
+#include "ryty_gpu/ryty_replay_record.h"
 
 namespace Vulkan {
 
@@ -254,6 +255,7 @@ bool NotesCard() {
 } // namespace
 
 void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
+    ReplayRecord::Flight::Used(address, size, ReplayRecord::Flight::By::Writer);
     if (size == 0 || !NotesCard()) return;
     const bool sure = exact || size <= 1_MB;
     std::scoped_lock lock{g_card_pages.mutex};

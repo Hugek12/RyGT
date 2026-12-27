@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -745,11 +747,124 @@ bool End() {
 }
 
 std::array<std::atomic<u64>, 64> g_progress{};
+
+// (Flight)
+constexpr u64 kUsedEnd = 0xfc00000000;
+std::atomic<u32> g_noting{};
+std::atomic<u32>* g_used_pages{}; ///< by 4 KB: uses of more than kFine
+std::atomic<u32>* g_used_fine{};  ///< by 64 bytes: GT7 lays the constants of its jobs side by side. Committed by 1 MB of the game's memory
+std::array<std::atomic<bool>, (kUsedEnd >> 20)> g_fine_there{};
+constexpr u64 kFine = 64_KB, kLargest = 1_MB;
+struct Expected {
+    u32 submission;
+    std::array<u64, 64> progress;
+};
+std::mutex g_expected_mutex;
+std::deque<Expected> g_expected;
+std::atomic<bool> g_expects{false};
+std::atomic<u32> g_through{}, g_made{};
+std::atomic<u64> g_blocks{}, g_blocks_end{};
+std::atomic<bool> g_flies{};
+std::array<std::atomic<bool>, (1_MB >> 2)> g_waited{}; ///< by word of the blocks
+
+void CameTo() {
+    std::scoped_lock lock{g_expected_mutex};
+    while (!g_expected.empty()) {
+        const Expected& first = g_expected.front();
+        for (u32 of = 0; of < first.progress.size(); ++of) {
+            if (g_progress[of].load(std::memory_order_acquire) < first.progress[of]) return;
+        }
+        liverpool->SendCommand<false>([number = first.submission, rasterizer = liverpool->GetRasterizer()] {
+            g_made.store(number, std::memory_order_release);
+            rasterizer->WhenGpuDone([number] { g_through.store(number, std::memory_order_release); });
+        });
+        g_expected.pop_front();
+    }
+    g_expects.store(false, std::memory_order_release);
+}
+
 void Count(u32 queue) {
     g_progress[queue & 63].fetch_add(1, std::memory_order_release);
+    if (g_expects.load(std::memory_order_acquire)) [[unlikely]] CameTo();
 }
 
 } // namespace
+
+namespace Flight {
+void NoteFrom(u32 submission) noexcept {
+    if (submission != 0 && !g_used_pages) {
+        g_used_fine = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 6) * 4, MEM_RESERVE, PAGE_NOACCESS));
+        g_used_pages = static_cast<std::atomic<u32>*>(VirtualAlloc(nullptr, (kUsedEnd >> 12) * 4, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    }
+    g_noting.store(g_used_pages && g_used_fine ? submission : 0, std::memory_order_seq_cst);
+}
+
+/// A larger range than kLargest is what a shader could reach, not what it reads: the game writes elsewhere in it all the time. What
+/// it does read there is safe by the distance the pictures keep.
+void Used(VAddr address, u64 size, By by) noexcept {
+    const u32 submission = g_noting.load(std::memory_order_relaxed);
+    const u32 kind = by == By::Writer || !CopiesBlock(address, size) ? 0 : by == By::Label ? 2 : 1;
+    const u32 now = submission << 8 | kind << 6 | u32(std::bit_width(size) - 1);
+    if (submission == 0 || size == 0 || size > kLargest || address >= kUsedEnd || size > kUsedEnd - address) return;
+    if (size > kFine) {
+        for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) g_used_pages[page].store(now, std::memory_order_relaxed);
+        return;
+    }
+    for (u64 part = address >> 20; part <= (address + size - 1) >> 20; ++part) {
+        if (g_fine_there[part].load(std::memory_order_acquire)) continue;
+        if (!VirtualAlloc(g_used_fine + (part << 14), 64_KB, MEM_COMMIT, PAGE_READWRITE)) return; // (twice at once does no harm)
+        g_fine_there[part].store(true, std::memory_order_release);
+    }
+    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) g_used_fine[at].store(now, std::memory_order_relaxed);
+}
+
+void Blocks(VAddr begin, VAddr end, bool flies) noexcept {
+    g_blocks_end.store(end), g_blocks.store(begin), g_flies.store(flies);
+}
+bool CopiesBlock(VAddr address, u64 size) noexcept {
+    return address >= g_blocks.load(std::memory_order_relaxed) && address + size <= g_blocks_end.load(std::memory_order_relaxed) && size <= kFine;
+}
+bool LeavesLabelOut(VAddr address) noexcept {
+    return g_flies.load(std::memory_order_relaxed) && CopiesBlock(address, 8) && !Waited(address, 8);
+}
+void NoteWaited(VAddr address) noexcept {
+    const u64 word = (address - g_blocks.load(std::memory_order_relaxed)) >> 2;
+    if (CopiesBlock(address, 4) && word < g_waited.size()) g_waited[word].store(true, std::memory_order_relaxed);
+}
+bool Waited(VAddr address, u64 size) noexcept {
+    const u64 begin = g_blocks.load(std::memory_order_relaxed), end = g_blocks_end.load(std::memory_order_relaxed);
+    for (u64 at = std::max(address, begin); at < std::min(address + size, end) && (at - begin) >> 2 < g_waited.size(); at += 4) {
+        if (g_waited[(at - begin) >> 2].load(std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+
+Use LastUse(VAddr address, u64 size) noexcept {
+    if (!g_used_pages || !g_used_fine || size == 0 || address >= kUsedEnd || size > kUsedEnd - address) return {};
+    std::array<u32, 4> last{}; ///< by kind
+    const auto note = [&](u32 use) { last[use >> 6 & 3] = std::max(last[use >> 6 & 3], use); };
+    for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) note(g_used_pages[page].load(std::memory_order_relaxed));
+    for (u64 at = address >> 6; at <= (address + size - 1) >> 6; ++at) {
+        if (g_fine_there[at >> 14].load(std::memory_order_acquire)) note(g_used_fine[at].load(std::memory_order_relaxed));
+    }
+    return {.card = last[0] >> 8, .made = last[1] >> 8, .bits = last[0] & 63, .label = last[2] >> 8};
+}
+
+void Expect(u32 submission, const u64* progress) {
+    Expected next{.submission = submission, .progress = {}};
+    std::copy_n(progress, next.progress.size(), next.progress.begin());
+    std::scoped_lock lock{g_expected_mutex};
+    g_expected.push_back(next);
+    g_expects.store(true, std::memory_order_release);
+}
+
+u32 Made() noexcept {
+    return g_made.load(std::memory_order_acquire);
+}
+u32 Through() noexcept {
+    return g_through.load(std::memory_order_acquire);
+}
+} // namespace Flight
 
 u64 Progress(u32 queue) noexcept {
     return g_progress[queue & 63].load(std::memory_order_acquire);
@@ -822,7 +937,7 @@ void Submit(u32 count, const u32* const* draws, const u32* draw_bytes, const u32
 }
 
 void DingDong(u32 queue, VAddr ring, u32 ring_words, u32 from, u32 to) noexcept {
-    NativeRenderer::ReplayMarkRead(ring, u64{ring_words} * 4);
+    NativeRenderer::ReplayMarkRead(ring, u64{ring_words} * 4, false);
     if (!g_on.load(std::memory_order_acquire)) return;
     NoteSignals(false);
     LookAtHot(false);
@@ -872,7 +987,8 @@ void Refuse(const char* why) noexcept {
 
 void Label(u32 queue, VAddr address, const u8* value, u64 size) noexcept {
     Count(queue);
-    NativeRenderer::ReplayMarkRead(address, 8);
+    NativeRenderer::ReplayMarkRead(address, 8, false);
+    Flight::Used(address, 8, Flight::By::Label);
     if (!g_on.load(std::memory_order_acquire)) return;
     // Its job has yet to run, so what is there now is what was there before.
     File::LabelWrite label{.address = address, .bytes = u32(size), .before_bytes = u32(size ? size : 8)};
@@ -914,6 +1030,12 @@ void Rewind(u32 queue, const u32* packet, u64 count, bool waited) noexcept {
 
 void Wait(u32 queue, const AmdGpu::PM4CmdWaitRegMem& wait) noexcept {
     Count(queue);
+    if (wait.mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory) {
+        const auto label = reinterpret_cast<VAddr>(wait.Address<u32*>());
+        if (Flight::LeavesLabelOut(label)) LOG_ERROR(Render, "DIAG-SGT-522: queue {} waits for a label that is left out: {:#x}", queue, label);
+        Flight::Used(label, 8, Flight::By::Writer); // it is read again when the recorder comes to it
+        Flight::NoteWaited(label);
+    }
     if (!g_on.load(std::memory_order_acquire)) return;
     const bool memory = wait.mem_space.Value() == AmdGpu::PM4CmdWaitRegMem::MemSpace::Memory;
     File::WaitPacket packet{.address = memory ? reinterpret_cast<u64>(wait.Address<u32*>()) : wait.Reg(), .reference = wait.ref,
