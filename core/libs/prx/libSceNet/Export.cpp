@@ -1623,8 +1623,72 @@ __attribute__((sysv_abi)) void* probe_upload_task(void* task, void* state_refere
     return g_upload_task(task, state_reference, c, d, e, f);
 }
 
-// The country of the account, which the game asks for the flag on helmets and suits too. Only while signed in
-// (RyGT online): empty otherwise. Two libraries have this function; the game takes the first one it loads.
+// FIX-GT7-916: the country chosen in the launcher (player 1's np_country in user/users.json), in capitals. Empty
+// for "us": that is the launcher's Default, which leaves GT7 its globe offline.
+std::string read_chosen_country() {
+    char path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return {};
+    std::string file(path, length);
+    file.resize(file.find_last_of("\\/") + 1);
+    file += "user/users.json";
+    std::FILE* const in = std::fopen(file.c_str(), "rb");
+    if (!in) return {};
+    std::string text(0x10000, '\0');
+    text.resize(std::fread(text.data(), 1, text.size(), in));
+    std::fclose(in);
+    // The value of a key of one player, without quotes.
+    const auto value = [](const std::string& player, const char* key) -> std::string {
+        std::size_t at = player.find(key);
+        if (at == std::string::npos || (at = player.find(':', at)) == std::string::npos) return {};
+        const std::size_t first = player.find_first_not_of(" \t\r\n\"", at + 1);
+        if (first == std::string::npos) return {};
+        return player.substr(first, player.find_first_of(" \t\r\n\",}", first) - first);
+    };
+    // A player is an object without objects in it.
+    for (std::size_t end = text.find('}'); end != std::string::npos; end = text.find('}', end + 1)) {
+        const std::size_t start = text.rfind('{', end);
+        if (start == std::string::npos) continue;
+        const std::string player = text.substr(start, end - start + 1);
+        if (value(player, "\"player_index\"") != "1") continue;
+        std::string code = value(player, "\"np_country\"");
+        if (code.size() != 2) return {};
+        for (char& c : code) {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            if (c < 'A' || c > 'Z') return {};
+        }
+        return code == "US" ? std::string{} : code;
+    }
+    return {};
+}
+const std::string& chosen_country() {
+    static const std::string country = read_chosen_country();
+    return country;
+}
+
+// Offline GT7 writes "UN" (a globe) for the player in the race list, the results and on the helmet. The launcher
+// puts the chosen country there in 1.71 (loader/PlayerProfile.cs); this is the same place in 1.73:
+// lea rsi, ["UN"]; mov edx, 4; mov rdi, r15; call memcpy becomes mov dword [r15], "<CC>"; jmp behind it.
+bool write_chosen_country() {
+    static const unsigned char before[] = {0x48, 0x8d, 0x35, 0x41, 0x54, 0x97, 0x00, 0xba, 0x04, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xff, 0xe8, 0x25, 0x61, 0x47, 0x00};
+    unsigned char after[] = {0x41, 0xc7, 0x07, 0, 0, 0, 0, 0xe9, 0x83, 0xfd, 0xff, 0xff, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static_assert(sizeof(before) == sizeof(after));
+    const std::string& country = chosen_country();
+    if (country.empty()) return false;
+    after[3] = static_cast<unsigned char>(country[0]);
+    after[4] = static_cast<unsigned char>(country[1]);
+    auto* const code = reinterpret_cast<unsigned char*>(GetModuleHandleA(nullptr)) + 0x10000 + 0x3b4e947;
+    if (!readable_code(code, sizeof(before)) || std::memcmp(code, before, sizeof(before)) != 0) return false;
+    DWORD old = 0;
+    if (!VirtualProtect(code, sizeof(after), PAGE_EXECUTE_READWRITE, &old)) return false;
+    std::memcpy(code, after, sizeof(after));
+    VirtualProtect(code, sizeof(after), old, &old);
+    FlushInstructionCache(GetCurrentProcess(), code, sizeof(after));
+    return true;
+}
+
+// The account's country while signed in (RyGT online), which the game asks for the flag on helmets and suits too,
+// else the chosen one. Two libraries have this function; the game takes the first one it loads.
 std::string account_country() {
     for (const char* library : {"libSceNpAuth.prx", "libSceNpManager.prx"}) {
         const HMODULE module = GetModuleHandleA(library);
@@ -1632,11 +1696,11 @@ std::string account_country() {
             reinterpret_cast<void*>(GetProcAddress(module, "JT+t00a3TxA"))) : nullptr;  // sceNpGetAccountCountryA
         if (!get) continue;
         char code[16] = {};
-        if (get(0x10000000, code) != 0 || ::strnlen(code, sizeof(code)) != 2) return {};
+        if (get(0x10000000, code) != 0 || ::strnlen(code, sizeof(code)) != 2) return chosen_country();
         for (int i = 0; i < 2; ++i) code[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(code[i])));
         return code;
     }
-    return {};
+    return chosen_country();
 }
 
 // The offline patch's answer to "get user profile": fourth argument, the profile at +8, with an optional
@@ -1914,6 +1978,8 @@ void install_offline_profile() {
                             hook_gt7(kGt7Profile.word_check, reinterpret_cast<const void*>(&probe_word_check), &g_word_check) &&
                             hook_gt7(kGt7Profile.update_profile, reinterpret_cast<const void*>(&probe_update_profile), &g_update_profile);
         photo_log("GT7 1.73: profile photos and texts %s", hooked ? "on" : "could not be set up");
+        if (write_chosen_country())
+            photo_log("FIX-GT7-916: offline the player's country is %s", chosen_country().c_str());
     });
 }
 }  // namespace
