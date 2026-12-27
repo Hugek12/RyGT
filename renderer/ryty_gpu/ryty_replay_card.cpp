@@ -228,6 +228,7 @@ struct CardPages { ///< 4 KB each, 512 in a group
     std::mutex mutex;
     struct Group {
         std::bitset<512> written, may;
+        std::bitset<512> ever; ///< the card wrote there once: words of it may be the card's though the game wrote others since
     };
     std::unordered_map<u64, Group> groups;
 
@@ -262,6 +263,7 @@ void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
     g_card_pages.ForEachGroup(address, address + size, [sure](u64 group, const std::bitset<512>& pages) {
         auto& of = g_card_pages.groups[group];
         (sure ? of.written : of.may) |= pages;
+        if (sure) of.ever |= pages;
     });
 }
 
@@ -294,7 +296,8 @@ int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context,
     }
     if (!buffer) return 1;
 
-    // Buffers. Pages the CPU has written since are left to the game's memory.
+    // Buffers. A page both write (particles and their counters) is saved as the renderer has it once the CPU's words are taken in, by the
+    // rule of any use of it: left to the game's memory, the card's words in it were lost, and the spray of a replay went its own way.
     std::vector<std::pair<VAddr, VAddr>> found;
     {
         std::scoped_lock lock{mutex};
@@ -314,6 +317,9 @@ int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context,
                     ++left_out; // a thread of the game unmapped it
                     break;
                 }
+                Begin();
+                GlobalBarrier();
+                RefreshRegion(region->second, at, size);
                 auto& s = Begin();
                 GlobalBarrier();
                 s.cmd.copyBuffer(vk::Buffer{Handle<VkBuffer_T>(region->second.buffer->NativeHandle())}, vk::Buffer{Handle<VkBuffer_T>(buffer->NativeHandle())},
@@ -331,7 +337,7 @@ int NativeRenderer::ReplayCardMemory(RytyReplay::MemorySink sink, void* context,
                         const u64 page = (at >> 12) + number;
                         const auto it = g_card_pages.groups.find(page >> 9);
                         if (it == g_card_pages.groups.end()) continue;
-                        kinds[number] = it->second.written.test(page & 511) ? u8(RytyReplay::Written) : it->second.may.test(page & 511) ? u8(RytyReplay::MayWrite) : u8(0);
+                        kinds[number] = (it->second.written | it->second.ever).test(page & 511) ? u8(RytyReplay::Written) : it->second.may.test(page & 511) ? u8(RytyReplay::MayWrite) : u8(0);
                     }
                 }
                 for (const VAddr page : region->second.dirty_pages) note(page, page + 4096);
