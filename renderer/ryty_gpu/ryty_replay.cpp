@@ -154,6 +154,7 @@ bool NativeRenderer::ReplayCardReads(VAddr page) noexcept {
 
 void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);
+    if (write) ReplayRecord::Flight::CardWrites(address, size); // (a job that is repeated as it was is noted nowhere else)
     if (!NoteReads() || !FirstNote(frame, {program, address, size, write})) return;
     // What a small one holds now: for a program's constants that is what it gets.
     std::string holds;

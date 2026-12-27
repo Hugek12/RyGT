@@ -6,6 +6,7 @@
 // reading files, comparing, or waiting for the card, but for one thing: as the game does, it writes over memory only once the card is
 // through with what used it last. Included by replay_recording.inl.
 
+constexpr u64 kJobHeap = 0x1000000000, kJobHeapEnd = 0x1020200000; ///< small blocks, given to the next job as soon as one is done: what comes there early spoils what that one reads
 constexpr u64 kFrameMemory = 0x200000000, kFrameMemoryEnd = 0x208000000; ///< GT7's, for a frame's data (as in ryty_replay_record.cpp)
 
 struct Tape {
@@ -19,6 +20,9 @@ struct Tape {
         u32 from = 0; ///< of Write: Tape::from then
         u32 made_in = 0; ///< of such a one: the last submission before it
         u32 until = 0; ///< of Write over what was used in the same picture: the submission that uses it next, or 0
+        /// Of Write: the job handed in last has it bound for writing, so it may well be the card's own result, taken for the game's (in this
+        /// run the job may come to another one: the spray). It is written at once, not after the job: that one writes over what is its own.
+        bool own = false;
     };
     std::vector<Step> steps;
     std::vector<u32> words;
@@ -184,7 +188,7 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
         while (at < bytes && !same(at)) at += 4;
         const u64 count = (at - first) / 4;
         u32 need = 0, its = 0;
-        bool same_picture = false;
+        bool same_picture = false, own = false;
         if (!ring) {
             static std::array<u32, 66> labels;
             g_tape.not_followed += !g_tape_guest->last_use(address + first, count * 4, labels.data());
@@ -200,13 +204,15 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
             if (fresh) g_tape.needs.push_back(wanted);
             need = place->second;
             its = g_tape.from | (g_tape_guest->card_wrote((address + first) & ~u64{4095}) ? 8 : 0);
+            own = g_tape.from == 2 && labels[65] == g_tape.submission && !(address + first >= kJobHeap && address + first < kJobHeapEnd);
+            for (u64 of = first; own && of < at; of += 4) own = g_tape_guest->card_wrote_now(address + of);
             const bool now = !g_tape.labels.empty() && std::ranges::any_of(wanted, [](const auto& one) { return one.number > g_tape.labels.back()[one.queue]; });
             g_tape.sums[{its, now}] += count;
             same_picture = now || std::ranges::any_of(wanted, [](const auto& one) { return one.submission > g_tape.picture_before; });
         }
         const u32 made = ring ? *ring : 0;
         Tape::Step* const before = g_tape.steps.empty() ? nullptr : &g_tape.steps.back();
-        if (before && before->what == Tape::Do::Write && before->number == need && before->made == made && before->from == its && g_tape.next == address + first) { // it goes on
+        if (before && before->what == Tape::Do::Write && before->number == need && before->made == made && before->from == its && before->own == own && g_tape.next == address + first) { // it goes on
             g_tape.Keep(from + first, count);
             const bool tracked = !g_tape.to_use.empty() && g_tape.to_use.back() == g_tape.steps.size() - 1;
             if (tracked) g_tape.Lines(*before, false);
@@ -214,7 +220,7 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
             if (tracked) g_tape.Lines(*before, true);
         } else {
             const std::array<u32, 2> place{u32(address + first), u32((address + first) >> 32)};
-            g_tape.steps.push_back({.what = Tape::Do::Write, .number = need, .made = made, .at = g_tape.Keep(place.data(), 2), .count = count, .from = its, .made_in = g_tape.submission});
+            g_tape.steps.push_back({.what = Tape::Do::Write, .number = need, .made = made, .at = g_tape.Keep(place.data(), 2), .count = count, .from = its, .made_in = g_tape.submission, .own = own});
             // Only what waits for the drawing alone. With what jobs use, too, a flight had draws without end (the card stood for a second).
             // And not what the game's processor alone writes, nor in its memory for a frame's data: the decoder reads tables there, of which there is no
             // note, before anything else does; and two pictures never have the same of it (Complete in gt7_late_frames.cpp).
@@ -772,7 +778,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (step.until != 0) break; // on the side
             if (step.number != 0 && step.number != last_need) {
                 for (const auto& need : g_tape.needs[step.number]) {
-                    if (not_known(step, need)) {
+                    if (not_known(step, need) || (step.own && need.queue != 0 && need.submission == step.made_in)) {
                         ++not_waited;
                         continue;
                     }
@@ -786,7 +792,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                     auto& [ms, times_here] = who[{address >> 12, need.queue, picture - std::min(of, picture), step.from}];
                     ms += waited - before, ++times_here;
                 }
-                last_need = std::ranges::any_of(g_tape.needs[step.number], [&](const auto& need) { return not_known(step, need); }) ? 0 : step.number;
+                last_need = std::ranges::any_of(g_tape.needs[step.number], [&](const auto& need) { return step.own || not_known(step, need); }) ? 0 : step.number;
             }
             for (u64 i = 0; i < step.count; ++i) Word(address + i * 4) = words[2 + i];
             break;
