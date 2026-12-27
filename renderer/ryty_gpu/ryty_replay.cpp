@@ -61,11 +61,15 @@ void NativeRenderer::ReplayDrain() {
             if (std::ranges::find(writebacks, entry) == writebacks.end()) writebacks.push_back(entry);
         }
         frame_writebacks.clear();
+        // What GT7's culling jobs wrote is held until another kind of job comes (PERF-GT7-833): here none may, and who looks into the
+        // game's memory for the card's results took them for the processor's.
+        CloseHeldWritebacks();
         if (!writebacks.empty()) {
             Begin();
             GlobalBarrier();
         }
     }
+    SubmitAsync(); // the last compute jobs may be in a list that is still open: nobody waited for those
     r.scheduler.Finish();
     if (Semaphore* const lanes = r.scheduler.lanes_timeline.load(std::memory_order_acquire)) {
         lanes->Wait(lanes->CurrentTick() - 1);
