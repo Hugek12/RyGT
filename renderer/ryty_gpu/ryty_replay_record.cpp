@@ -27,9 +27,11 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <fmt/format.h>
+#include <xxhash.h>
 
 #include "common/game_title.h"
 #include "common/guest_clock.h"
@@ -48,6 +50,7 @@
 #include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/ryty_replay_share.h"
 #include "ryty_gpu/ryty_vr.h"
+#include "video_core/renderer_vulkan/vk_rasterizer_native.h"
 #include "shader_recompiler/info.h"
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/liverpool.h"
@@ -1390,6 +1393,52 @@ struct DrawSum {
 std::map<std::pair<std::array<u64, 3>, u32>, DrawSum> g_draw_times; ///< (g_answers_mutex)
 } // namespace
 namespace {
+using DrawnKey = std::array<u64, 5>;
+struct DrawnHash {
+    size_t operator()(const DrawnKey& key) const noexcept { return XXH3_64bits(key.data(), sizeof(key)); }
+};
+u64 g_left_out = 0, g_looked_at = 0;
+} // namespace
+bool ShowsNothing(u64 colour, u64 depth, u64 indices, u32 count, u32 instances, u32 offset, u64 picture) noexcept {
+    static const char* const file = std::getenv("RYTY_REPLAY_SKIP");
+    if (!file || !NativeRenderer::replay_quiet.load(std::memory_order_relaxed)) return false;
+    static const auto pictures = [] { // by picture: each draw, and whether all like it were empty
+        std::map<u64, std::unordered_map<DrawnKey, bool, DrawnHash>> all;
+        if (std::FILE* const in = std::fopen(file, "r")) {
+            unsigned long long frame, c, z, p, i, pixels, there;
+            unsigned w, h, n, inst, off, flags;
+            while (std::fscanf(in, "%llu,%llx,%llx,%llx,%llx,%u,%u,%u,%u,%u,%u,%llu,%llu\n", &frame, &c, &z, &p, &i, &w, &h, &n, &inst, &off, &flags, &pixels, &there) == 13) {
+                auto& empty = all[frame].try_emplace(DrawnKey{c, z, i, u64{n} << 32 | inst, off}, true).first->second;
+                empty = empty && there && pixels == 0;
+            }
+            std::fclose(in);
+        }
+        return all;
+    }();
+    const DrawnKey key{colour, depth, indices, u64{count} << 32 | instances, offset};
+    // Which of the file's pictures this one is: the one that has the most of its draws, tried on the first few.
+    static s64 by = 0;
+    static bool known = false;
+    static u64 first = picture;
+    static std::map<s64, u32> alike;
+    if (!known) {
+        for (const auto& [number, draws] : pictures) if (number < pictures.begin()->first + 12 && draws.contains(key)) ++alike[s64(number) - s64(picture)];
+        if (picture < first + 6) return false;
+        by = std::ranges::max_element(alike, {}, [](const auto& one) { return one.second; })->first, known = true;
+        std::vector<std::pair<u32, s64>> best;
+        for (const auto& [offset_, times] : alike) best.push_back({times, offset_});
+        std::ranges::sort(best, std::greater{});
+        for (size_t k = 0; k < std::min<size_t>(3, best.size()); ++k) std::printf("skipping: picture %+lld fits %u draws\n", (long long)best[k].second, best[k].first);
+    }
+    const auto at = pictures.find(u64(s64(picture) + by));
+    ++g_looked_at;
+    if (at == pictures.end()) return false;
+    const auto it = at->second.find(key);
+    const bool nothing = it != at->second.end() && it->second;
+    g_left_out += nothing;
+    return nothing;
+}
+namespace {
 std::map<std::pair<u32, u32>, u32> g_passes_begun; ///< (g_answers_mutex)
 } // namespace
 void CountPass(u32 width, u32 height) noexcept {
@@ -1449,6 +1498,7 @@ void LaneList(u64 value, u32 stage, bool waits) noexcept {
     for (u32 i = 0; i < 3; ++i) sum[i + 1] += double(at[i + 1] - at[i]) / 1e6;
 }
 void TellWent(double pictures) noexcept {
+    if (g_tell_pixels) g_tell_pixels();
     std::scoped_lock lock{g_answers_mutex};
     std::map<std::pair<u32, std::string>, std::pair<u32, std::string>> sums;
     for (const auto& [key, count] : g_went) {
@@ -1463,6 +1513,7 @@ void TellWent(double pictures) noexcept {
     }
     u32 begun = 0;
     for (const auto& [size, count] : g_passes_begun) begun += count;
+    if (g_looked_at != 0) std::printf("skipping: %.0f of %.0f draws a picture left out\n", g_left_out / pictures, g_looked_at / pictures);
     std::printf("passes begun, a picture: %.1f;", begun / pictures);
     for (const auto& [size, count] : g_passes_begun) if (count / pictures >= 0.9) std::printf(" %ux%u %.1f;", size.first, size.second, count / pictures);
     std::printf("\n");
@@ -1502,7 +1553,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
-    if (anew) g_passes_begun.clear(), g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
+    if (anew) g_passes_begun.clear(), g_left_out = g_looked_at = 0, g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};

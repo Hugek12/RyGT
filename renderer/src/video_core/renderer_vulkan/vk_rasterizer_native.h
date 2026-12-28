@@ -2019,6 +2019,9 @@ private:
     bool IsWetView() const; ///< the open pass draws it
     bool LeaveOutOfWetView(bool is_indexed, u32 index_offset); ///< true: the draw is done with
     class WetQuery;
+#ifdef RYGT_REPLAY
+    class PixelCount; ///< DIAG-SGT-522
+#endif
     /// Records the draw from the one before; false: nothing was done, the full way it is.
     bool RepeatDraw(bool is_indexed, u32 index_offset, const IndirectDraw* indirect);
     /// PERF-GT7-714: puts the draw into the one before, the same for the other eye; false: nothing was done.

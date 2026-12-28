@@ -1,4 +1,7 @@
 // REFACTOR-SGT-308: NativeRenderer's RecordDraw and indirect draws, moved from vk_rasterizer_native.cpp.
+#ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_record.h"
+#endif
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h" // DIAG-GT7-419
 #include "ryty_gpu/ryty_vr_focus.h"
@@ -1183,6 +1186,72 @@ bool NativeRenderer::LeaveOutOfWetView(bool is_indexed, u32 index_offset) {
     if (say == HiddenDraws::Say::DrawAndAsk) w.asks = plain && !WritesMemory(*selected->pipeline); // (never asked: never left out)
     return false;
 }
+#ifdef RYGT_REPLAY
+/// DIAG-SGT-522 (RYTY_REPLAY_PIXELS=<file>, one recorder): asks the card for each draw of a flight whether it shows a pixel, and writes them down.
+/// RYTY_REPLAY_PIXELS_FREE=1: without the depth test, for what is hidden behind something, not outside or too small. (The pictures are wrong then.)
+class NativeRenderer::PixelCount {
+public:
+    PixelCount(NativeRenderer& n, const GraphicsPipeline& pipeline, bool is_indexed, u32 index_offset) : renderer{n} {
+        static const char* const file = std::getenv("RYTY_REPLAY_PIXELS");
+        static const bool free = std::getenv("RYTY_REPLAY_PIXELS_FREE") != nullptr;
+        if (!file || !ReplayQuiet() || n.in_async || n.Ctx().section || !n.OcclusionIdle()) return;
+        const vk::Device device = n.r.instance.GetDevice();
+        if (!pool) {
+            const auto [result, made] = device.createQueryPool({.queryType = vk::QueryType::eOcclusion, .queryCount = Slots});
+            if (result != vk::Result::eSuccess) return;
+            pool = made, asked = device, device.resetQueryPool(pool, 0, Slots), drawn.reserve(Slots);
+            ReplayRecord::Flight::g_tell_pixels = &Tell;
+        }
+        if (drawn.size() >= Slots) return;
+        const auto& regs = n.r.liverpool->DrawRegs();
+        const Stream& s = n.Ctx().stream;
+        slot = u32(drawn.size());
+        const auto address = [](const auto& buffer) { return buffer ? u64(buffer.Address()) : 0; };
+        drawn.push_back({n.frame, (regs.color_target_mask.raw & 0xf) != 0 ? address(regs.color_buffers[0]) : 0, regs.depth_buffer.DepthValid() ? regs.depth_buffer.DepthAddress() : 0,
+                         u64(&pipeline), is_indexed ? regs.index_base_address.Address<u64>() : 0, s.render.width, s.render.height, regs.num_indices, regs.num_instances.NumInstances(), index_offset,
+                         u32(regs.depth_control.depth_enable) | u32(regs.depth_control.depth_write_enable) << 1 | u32(regs.depth_control.stencil_enable) << 2});
+        const CmdBuf cmd{s.cmd};
+        if (free) cmd.setDepthCompareOp(vk::CompareOp::eAlways), cmd.setDepthWriteEnable(false), freed = true;
+        cmd.beginQuery(pool, slot);
+    }
+    ~PixelCount() {
+        if (slot == ~0u) return;
+        Stream& s = renderer.Ctx().stream;
+        CmdBuf{s.cmd}.endQuery(pool, slot);
+        if (freed) s.dynamic.Invalidate();
+    }
+    PixelCount(const PixelCount&) = delete;
+    PixelCount& operator=(const PixelCount&) = delete;
+
+private:
+    struct Drawn {
+        u64 frame, colour, depth, pipeline, indices;
+        u32 width, height, count, instances, offset, flags;
+    };
+    static constexpr u32 Slots = 400'000;
+    static inline vk::QueryPool pool{};
+    static inline vk::Device asked{};
+    static inline std::vector<Drawn> drawn;
+    static void Tell() noexcept {
+        std::vector<u64> pixels(drawn.size() * 2);
+        for (size_t at = 0; at < drawn.size(); at += 4096) { // (with whether there is an answer)
+            const u32 count = u32(std::min<size_t>(4096, drawn.size() - at));
+            (void)asked.getQueryPoolResults(pool, u32(at), count, count * 16, &pixels[at * 2], 16, vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
+        }
+        std::FILE* const out = std::fopen(std::getenv("RYTY_REPLAY_PIXELS"), "w");
+        if (!out) return;
+        for (size_t i = 0; i < drawn.size(); ++i) {
+            const Drawn& d = drawn[i];
+            std::fprintf(out, "%llu,%llx,%llx,%llx,%llx,%u,%u,%u,%u,%u,%u,%llu,%llu\n", (unsigned long long)d.frame, (unsigned long long)d.colour, (unsigned long long)d.depth, (unsigned long long)d.pipeline,
+                         (unsigned long long)d.indices, d.width, d.height, d.count, d.instances, d.offset, d.flags, (unsigned long long)pixels[i * 2], (unsigned long long)pixels[i * 2 + 1]);
+        }
+        std::fclose(out);
+    }
+    NativeRenderer& renderer;
+    u32 slot = ~0u;
+    bool freed = false;
+};
+#endif
 /// Around the draw's own command.
 class NativeRenderer::WetQuery {
 public:
@@ -6675,6 +6744,9 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         } else {
             const WetQuery wet_query{*this};
+#ifdef RYGT_REPLAY
+            const PixelCount pixel_count{*this, *pipeline, is_indexed, index_offset};
+#endif
             numbers = cmdbuf.drawKept({regs.num_indices, instances, instance_offset, s32(vertex_offset), is_indexed}, numbers_at);
         }
         };

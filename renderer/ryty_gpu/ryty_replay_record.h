@@ -98,6 +98,9 @@ struct DrawTime {
     std::array<u64, 3> where;
     s64 from;
 };
+inline void (*g_tell_pixels)() noexcept = nullptr; ///< writes down which draws showed a pixel (RYTY_REPLAY_PIXELS)
+/// A what-if (RYTY_REPLAY_SKIP=<file of RYTY_REPLAY_PIXELS>): whether this draw showed no pixel in this very picture when that was written. Command thread.
+[[gnu::noinline]] bool ShowsNothing(u64 colour, u64 depth, u64 indices, u32 count, u32 instances, u32 offset, u64 picture) noexcept;
 /// Passes the card begins, by size.
 [[gnu::noinline]] void CountPass(u32 width, u32 height) noexcept;
 /// A place a compute job writes to for the first time (RYTY_REPLAY_EVENTS=1).

@@ -1271,6 +1271,14 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
         if (Vulkan::RytyVr::SkipMirrorDraw(target.width, target.height)) {
             return;
         }
+#ifdef RYGT_REPLAY
+        { // DIAG-SGT-522
+            const auto& colour = regs.color_buffers[0];
+            if (direct_draw && Vulkan::ReplayRecord::Flight::ShowsNothing((regs.color_target_mask.raw & 0xf) != 0 && colour ? colour.Address() : 0, regs.depth_buffer.DepthValid() ? regs.depth_buffer.DepthAddress() : 0,
+                                                                          staged_index_offset ? regs.index_base_address.Address<u64>() : 0, regs.num_indices, regs.num_instances.NumInstances(),
+                                                                          staged_index_offset.value_or(0), frames_decoded)) return;
+        }
+#endif
         if (Vulkan::RytyVr::IsMirrorPicture(target.width, target.height, 2) && RightEyesLamps()) { // FIX-GT7-1193
             views_back.views = {regs.reg_array[ColorViewReg], regs.reg_array[DepthViewReg]};
             const u32 color = (*views_back.views)[0] | 1, depth = (*views_back.views)[1] | 1; // the first layer: the right eye's
