@@ -40,6 +40,9 @@ struct Tape {
     /// By drawing: how many labels each compute queue had come to when the game handed it in. The game waits for what its jobs work out
     /// for the drawing (its view matrices), and writes nothing then: of such a wait there is no other trace.
     std::map<u32, std::array<u32, 64>> before_drawing;
+    std::map<u32, std::pair<u32, u64>> handed_at;       ///< by submission: its queue, and when the game handed it in (the processor's clock)
+    std::array<std::vector<u64>, 64> label_read_at;     ///< by queue: when the decoder read its labels in the game, one after the other
+    std::array<std::map<s32, u32>, 64> labels_first{};  ///< and how many had come before the first of them, as counted at each submission
     u64 again = 0;        ///< words that were right already
     u64 not_followed = 0; ///< writes over what no label has followed yet
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
@@ -800,11 +803,81 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::printf("%zu kinds of labels to wait for; %llu writes over what no label has followed\n", g_tape.needs.size() - 1, g_tape.not_followed);
     std::vector<std::array<u32, 64>> needed(g_tape.submission + 1); ///< by submission; before the labels are counted anew
     u64 needs_known = 0;
+    const u64 tsc_from = __rdtsc();
+    Sleep(30);
+    LARGE_INTEGER ticks_from, ticks_to, ticks_a_second;
+    QueryPerformanceFrequency(&ticks_a_second), QueryPerformanceCounter(&ticks_from);
+    const u64 tsc_at = __rdtsc();
+    Sleep(50);
+    QueryPerformanceCounter(&ticks_to);
+    const double tsc_per_ms = double(__rdtsc() - tsc_at) / (double(ticks_to.QuadPart - ticks_from.QuadPart) * 1e3 / double(ticks_a_second.QuadPart));
+    (void)tsc_from;
+    std::map<std::pair<u32, u32>, std::vector<double>> gaps; ///< by the job's queue and the other's: ms
+    std::array<s32, 64> labels_first{};
+    for (u32 queue = 0; queue < 64; ++queue) {
+        u32 most = 0, all = 0;
+        for (const auto& [first, count] : g_tape.labels_first[queue]) {
+            all += count;
+            if (count > most) most = count, labels_first[queue] = first;
+        }
+        if (!g_tape.label_read_at[queue].empty()) std::printf("labels of queue %u: %zu on the tape, %d before it (%u of %u submissions say so)\n", queue, g_tape.label_read_at[queue].size(), labels_first[queue], most, all);
+    }
     for (u32 submission = 1; submission <= g_tape.submission; ++submission) {
         guest.waits_for(submission, needed[submission].data());
         needs_known += std::ranges::count_if(needed[submission], [](u32 number) { return number != 0; });
+        // Did the game wait for what a job uses, before it handed the job in? Not if the job before was only just read then.
+        if (const auto handed = g_tape.handed_at.find(submission); handed != g_tape.handed_at.end()) {
+            for (u32 queue = 1; queue < 64; ++queue) {
+                const auto jobs = g_tape.before_drawing.find(submission);
+                const s32 number = s32(std::min(needed[submission][queue], jobs->second[queue])), first = labels_first[queue];
+                if (needed[submission][queue] == 0 || number <= first || size_t(number - first) > g_tape.label_read_at[queue].size()) continue;
+                gaps[{handed->second.first, queue}].push_back((double(handed->second.second) - double(g_tape.label_read_at[queue][number - first - 1])) / tsc_per_ms);
+            }
+        }
     }
     std::printf("%llu labels of other queues' jobs are needed by the results used, %.1f a picture\n", needs_known, double(needs_known) / std::max<size_t>(g_tape.labels.size(), 1));
+    // The same of what the game writes over: into memory a job or a drawing before still reads, by the replay's reckoning. It was written before the
+    // submission behind it was handed in; if that was before the other's label was even read, the game did not wait for it.
+    struct Over {
+        std::vector<double> ms;
+        std::map<u64, u32> soon; ///< places written too soon to have been waited for, by 64 KB
+    };
+    std::map<std::pair<u32, u32>, Over> over;
+    {
+        std::set<std::pair<u32, u32>> seen; // (one of each kind of need in a submission)
+        std::pair<u32, u64> next{};
+        for (u32 i = u32(g_tape.steps.size()); i-- > 0;) {
+            const auto& step = g_tape.steps[i];
+            if (step.what == Tape::Do::Submit || step.what == Tape::Do::DingDong) {
+                next = g_tape.handed_at.at(step.number), seen.clear();
+                continue;
+            }
+            if (step.what != Tape::Do::Write || next.second == 0) continue;
+            for (const auto& need : g_tape.needs[step.number]) {
+                const s32 at = s32(need.number) - labels_first[need.queue] - 1;
+                if (at < 0 || size_t(at) >= g_tape.label_read_at[need.queue].size()) continue;
+                const double ms = (double(next.second) - double(g_tape.label_read_at[need.queue][at])) / tsc_per_ms;
+                auto& its = over[{next.first, need.queue}];
+                if (ms < 0.3) ++its.soon[(g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32) >> 16];
+                if (seen.insert({need.queue, need.number}).second) its.ms.push_back(ms);
+            }
+        }
+    }
+    for (auto& [queues, its] : over) {
+        std::ranges::sort(its.ms);
+        std::printf("the game: writes before a submission of queue %u over what one of queue %u reads: %zu times; %.2f ms behind its label's being read (middle; the shortest tenth %.2f), %zu less than 0.3 ms;", queues.first, queues.second,
+                    its.ms.size(), its.ms[its.ms.size() / 2], its.ms[its.ms.size() / 10], size_t(std::ranges::lower_bound(its.ms, 0.3) - its.ms.begin()));
+        std::vector<std::pair<u32, u64>> places;
+        for (const auto& [place, count] : its.soon) places.push_back({count, place});
+        std::ranges::sort(places, std::greater{});
+        for (size_t i = 0; i < places.size() && i < 5; ++i) std::printf(" %llx (%u)", (unsigned long long)places[i].second << 16, places[i].first);
+        std::printf("\n");
+    }
+    for (auto& [queues, its] : gaps) {
+        std::ranges::sort(its);
+        std::printf("the game: a job of queue %u uses what one of queue %u has worked out: %zu times; handed in %.2f ms behind its label's being read (middle; the shortest tenth %.2f), %zu before it was read, %zu less than 0.3 ms after\n",
+                    queues.first, queues.second, its.size(), its[its.size() / 2], its[its.size() / 10], size_t(std::ranges::lower_bound(its, 0.0) - its.begin()), size_t(std::ranges::lower_bound(its, 0.3) - std::ranges::lower_bound(its, 0.0)));
+    }
     guest.labels_anew();
     guest.reset_progress();
     const u32 base = guest.through(); // (0 at the first flight)
@@ -925,6 +998,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     // What each player waits for right now, for the one that watches them (Chain): what it is << 56 | of whom << 32 | which.
     enum Waits : u64 { Works, Another, Drawing, Recorder, Label, Card, Decoder };
     std::array<std::atomic<u64>, Shares::kPlayers> waits_now{};
+    std::array<std::atomic<u64>, Shares::kPlayers> writes_now{}; ///< and where it is about to write (0: it hands a job in)
     struct Waiting {
         std::atomic<u64>& now;
         Waiting(std::atomic<u64>& now_, u64 what, u64 whom, u64 which) : now{now_} { now.store(what << 56 | whom << 32 | u32(which), std::memory_order_release); }
@@ -1177,6 +1251,10 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             wait_until(player, 0, "step", step, [&] { return positions[other].at.load(std::memory_order_acquire) >= step; }, other);
         }
     };
+    static const bool watched = std::getenv("RYTY_REPLAY_CHAIN") != nullptr;
+    std::array<u32, Shares::kPlayers> queue_of{}; // (99: what the drawing uses, or nobody)
+    queue_of.fill(99);
+    for (const auto& step : g_tape.steps) if (several && step.what == Tape::Do::DingDong) queue_of[shares.owner[&step - g_tape.steps.data()]] = step.queue;
     const auto their_write = [&](u32 player, u32 index) {
         const auto& step = g_tape.steps[index];
         const u32* const words = g_tape.words.data() + step.at;
@@ -1184,6 +1262,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         if (step.made != 0) wait_until(player, 2, "the recorder at", step.made, [&] { return guest.made() >= step.made; });
         if (step.own && !(strict & 32) && ((address >= kSpray && address < kSprayEnd) || (address >= kRain && address < kRainEnd))) return;
         const bool drawn_then = shares.gates[index] > shares.pictures[index]; // this picture's drawing is before it
+        if (watched) writes_now[player].store(address | u64(step.from & 15) << 56, std::memory_order_relaxed);
         for (const auto& need : g_tape.needs[step.number]) {
             // As not_known: what the game wrote before it knew of a drawing's end.
             if (!(strict & 2) && need.queue == 0 && ((address >= kFrameMemory && address < kFrameMemoryEnd) || (address >= kRain && address < kRainEnd))) {
@@ -1192,6 +1271,16 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                 if (need.number > known && ((step.from & 7) == 1 || step.until == 0)) continue;
             }
             if (step.until == ~0u - 1 && need.queue == 0) continue; // nobody uses it any more
+            // GT7 takes a free block of its work memory for a job, and never waits for a certain one. The tape has the blocks it took then, so here another
+            // queue's job may still have it. What the renderer has recorded it has copied: until then, not until the card is through.
+            // RYTY_REPLAY_RECORDED: 0 no such place, 1 the work memory under other queues' jobs, 2 and what a drawing has used, elsewhere too;
+            // 3 as 2, but not waited for at all: wrong pictures, a what-if for the pace.
+            static const u32 recorded = [] { const char* const env = std::getenv("RYTY_REPLAY_RECORDED"); return env && *env ? u32(std::strtoul(env, nullptr, 10)) : 0u; }();
+            const bool heap = address >= kJobHeap && address < kJobHeapEnd;
+            if (need.submission != ~0u && ((recorded >= 1 && heap && need.queue != queue_of[player]) || (recorded >= 2 && need.queue == 0))) {
+                if (recorded < 3) wait_until(player, 2, "the recorder at", need.submission, [&] { return guest.made() >= need.submission; });
+                continue;
+            }
             wait_until(player, 2, "a label of queue", need.queue, [&] { return come(need); }, need.queue == 0 ? 64 : need.queue);
         }
         for (u64 i = 0; i < step.count; ++i) Word(address + i * 4) = words[2 + i];
@@ -1233,7 +1322,12 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                     what = now >> 56 == Works ? "player " + std::to_string(who) + " works" : now >> 56 == Drawing ? "player " + std::to_string(who) + " waits for a drawing's turn"
                            : now >> 56 == Recorder ? "the recorder" : now >> 56 == Label ? (whom == 64 ? "a label of the drawing" : "an answer of queue " + std::to_string(whom))
                            : now >> 56 == Card ? "the card, the drawing before" : "the decoder, the drawing";
-                    if (who != 0 && now >> 56 == Label) what += " (player " + std::to_string(who) + ")";
+                    if (who != 0 && now >> 56 == Label) {
+                        const u64 at = writes_now[who].load(std::memory_order_relaxed);
+                        char text[96];
+                        std::snprintf(text, sizeof(text), " (the player of queue %u, %s %llx, kind %u)", queue_of[who], at ? "before it writes at" : "before it hands a job in", (unsigned long long)(at & 0xffffffffff0000), u32(at >> 56));
+                        what += text;
+                    }
                     break;
                 }
                 ++chain[{drawing_in.load(std::memory_order_relaxed), what}], ++chain_looks;
@@ -1253,6 +1347,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                 if (step.what == Tape::Do::Write) {
                     their_write(player, index);
                 } else if (step.what == Tape::Do::DingDong) {
+                    writes_now[player].store(0, std::memory_order_relaxed);
                     their_jobs(player, step.number, 8), their_left(step.number), guest.handed(step.queue), guest.ding_dong(step.queue, u32(step.count));
                 }
             }

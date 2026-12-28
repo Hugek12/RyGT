@@ -1364,6 +1364,9 @@ int Play(const Options& options) {
             case Kind::Signals: tape_signals(Recorded::As<RytyReplay::SignalState>(body)); break;
             case Kind::Memory: writes.push_back({body, event.queue == 1}); break;
             case Kind::Label:
+                if (g_tape.on) g_tape.label_read_at[event.queue & 63].push_back(event.tsc);
+                ++decoded[event.queue & 63];
+                break;
             case Kind::CommandBuffer:
             case Kind::Rewind:
             case Kind::Wait: ++decoded[event.queue & 63]; break;
@@ -1375,8 +1378,10 @@ int Play(const Options& options) {
                     catch_up(event.number), TapeSubmission(guest);
                     guest.submission(g_tape.submission), g_tape.drawing = g_tape.submission;
                     g_frame_memory.mapped = &mapped, g_frame_memory.Keep();
+                    g_tape.handed_at[g_tape.submission] = {0, event.tsc};
+                    ++g_tape.labels_first[0][s32(guest.labels_come(0)) - s32(g_tape.label_read_at[0].size())];
                     auto& jobs = g_tape.before_drawing[g_tape.submission];
-                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue);
+                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue), ++g_tape.labels_first[queue][s32(jobs[queue]) - s32(g_tape.label_read_at[queue].size())];
                     g_tape.steps.push_back({.what = Tape::Do::Submit, .number = g_tape.submission, .at = g_tape.Keep(body + sizeof(head), head.count * sizeof(RytyReplay::Pair) / 4), .count = head.count});
                 }
                 std::vector<const u32*> draws(head.count), constants(head.count);
@@ -1414,8 +1419,10 @@ int Play(const Options& options) {
                 if (g_tape.on) {
                     catch_up(event.number), TapeSubmission(guest);
                     guest.submission(g_tape.submission);
+                    g_tape.handed_at[g_tape.submission] = {event.queue, event.tsc};
+                    ++g_tape.labels_first[0][s32(guest.labels_come(0)) - s32(g_tape.label_read_at[0].size())];
                     auto& jobs = g_tape.before_drawing[g_tape.submission];
-                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue);
+                    for (u32 queue = 1; queue < 64; ++queue) jobs[queue] = guest.labels_come(queue), ++g_tape.labels_first[queue][s32(jobs[queue]) - s32(g_tape.label_read_at[queue].size())];
                     g_tape.steps.push_back({.what = Tape::Do::DingDong, .queue = event.queue, .number = g_tape.submission, .count = head.to});
                 }
                 guest.ding_dong(event.queue, head.to);
