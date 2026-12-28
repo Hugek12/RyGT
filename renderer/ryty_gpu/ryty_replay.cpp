@@ -206,12 +206,12 @@ static void NotePrint(VAddr address, u64 size, u32 write, u64 program) {
     std::scoped_lock lock{mutex};
     std::fwrite(&print, sizeof(print), 1, file);
 }
-void NativeRenderer::ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) {
+void NativeRenderer::ReplayNoteSourceIn(VAddr address, u64 size, u32 bound, u64 program) {
     NotePrint(address, size, 16 + bound, program);
 }
 [[maybe_unused]] static const bool g_prints_too = (ReplayRecord::Flight::g_print = &NotePrint, true);
 
-void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+void NativeRenderer::ReplayNoteReadIn(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);
     NotePrint(address, size, write, program);
     ReplayRecord::Flight::NoteBound(address, size, write, program);
@@ -229,7 +229,7 @@ void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 pro
                  holds.empty() ? "" : " holds ", holds.c_str());
 }
 
-void NativeRenderer::ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
+void NativeRenderer::ReplayNotePictureIn(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
     const u64 version = entry.write_version.load();
     ReplayMarkRead(entry.info.guest_address, entry.info.guest_size);
     if (!NoteReads() || !FirstNote(frame, {program, u64(uintptr_t(&entry)), version, 2 + u64(write)})) return;
@@ -527,6 +527,11 @@ __declspec(dllexport) void RytyReplayResetProgress() {
 
 __declspec(dllexport) void RytyReplayNote(int on) {
     Vulkan::ReplayRecord::Flight::Note(on != 0);
+    // What is asked for by a switch is noted in the flight, too.
+    bool asked = false;
+    for (const char* const name : {"RYTY_REPLAY_PRINTS", "RYTY_REPLAY_DONE", "RYTY_REPLAY_KEPT", "RYTY_REPLAY_WORDS", "RYTY_REPLAY_READS", "RYTY_REPLAY_SPY", "RYTY_REPLAY_DUMP", "RYTY_REPLAY_EVENTS", "RYTY_REPLAY_LOUD"}) asked |= std::getenv(name) != nullptr;
+    Vulkan::NativeRenderer::replay_quiet.store(!on && !asked, std::memory_order_relaxed);
+    Shader::g_replay_tables = !on && !asked ? nullptr : Shader::g_replay_tables;
 }
 /// Whether the card has written in that page since the game did.
 __declspec(dllexport) int RytyReplayCardWrote(u64 page) {

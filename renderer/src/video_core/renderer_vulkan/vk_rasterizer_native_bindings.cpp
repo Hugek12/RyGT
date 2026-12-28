@@ -663,7 +663,7 @@ void NativeRenderer::BindBuffers(const Shader::Info& stage, const AmdGpu::Regs& 
                 const bool open = !desc.is_written && vsharp.num_records == UINT32_MAX;
                 ReplayNoteRead(base, open ? std::min<u64>(size, ReplayOpenRead) : size, desc.is_written, stage.pgm_hash, frame);
             }
-            for (const u64 from : stage.flattened_ud_src) {
+            if (!ReplayQuiet()) for (const u64 from : stage.flattened_ud_src) {
                 if (from > 0x100000000) ReplayNoteRead(from & ~u64{4095}, 4096, false, stage.pgm_hash, frame);
             }
 #endif

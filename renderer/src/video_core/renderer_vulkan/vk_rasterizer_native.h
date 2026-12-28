@@ -2329,12 +2329,24 @@ public:
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
     void ReplayDisturb(VAddr address, u64 size, u32 kind);
     static bool ReplayForeign(VAddr address, u64 size, bool write, u64 program);
-    static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
+    /// A flight needs none of the notes the careful run is there for: they took the recorder 1 to 2 ms a picture of it.
+    static inline std::atomic<bool> replay_quiet{false};
+    static bool ReplayQuiet() noexcept { return replay_quiet.load(std::memory_order_relaxed); }
+    static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
+        if (!ReplayQuiet()) ReplayNoteReadIn(address, size, write, program, frame);
+    }
+    static void ReplayNoteReadIn(VAddr address, u64 size, bool write, u64 program, u64 frame);
     /// Of a read through a bare pointer, which has no end of its own: what is taken for read.
     static constexpr u64 ReplayOpenRead = 64_KB;
     static constexpr u64 ReplayAnyRead = 0x5eed; ///< for a program: a read as NoteGraphicsUse hears of it
-    static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program);
-    static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
+    static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) {
+        if (!ReplayQuiet()) ReplayNoteSourceIn(address, size, bound, program);
+    }
+    static void ReplayNoteSourceIn(VAddr address, u64 size, u32 bound, u64 program);
+    static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
+        if (!ReplayQuiet()) ReplayNotePictureIn(entry, write, program, frame);
+    }
+    static void ReplayNotePictureIn(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
     static void ReplayMarkRead(VAddr address, u64 size, bool card = true) noexcept;
     static bool ReplayCardReads(VAddr page) noexcept;
     /// `small`: only what is kept of each picture of a series. ryty_replay_card.cpp

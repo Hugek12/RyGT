@@ -665,7 +665,7 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
         // a job could write there while the card still drew from it. (A copy is the draw's own.)
         if (out.mode != 0 && base != 0 && !out.copy) NoteGraphicsUse(base, out.size);
 #ifdef RYGT_REPLAY // DIAG-SGT-522: these read as the full binds do
-        if (out.mode != 0 && base != 0) {
+        if (out.mode != 0 && base != 0 && !ReplayQuiet()) {
             // Reads of a place the jobs write to that nobody would have told the lanes of.
             static std::atomic<u64> planned{}, meets{}, missed{};
             ++planned;
