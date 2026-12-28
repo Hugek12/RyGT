@@ -80,6 +80,43 @@ namespace RyGT
             Check(!OfflinePatch.Current171(Gt7Update173.Stamp, path), "A 1.73 stamp matched 1.71");
         }
 
+        // FEAT-GT7-915: synthetic locale fields at arbitrary alignment, without game files.
+        static void ThaiChecks()
+        {
+            Check(Gt7Thai.Requested("CUSA24769", true, "27"), "Thai selected");
+            Check(!Gt7Thai.Requested("CUSA24767", true, "27"), "Wrong region");
+            Check(!Gt7Thai.Requested("CUSA24769", false, "27"), "Wrong version");
+            Check(!Gt7Thai.Requested("CUSA24769", true, "1"), "English selected");
+            Check(!Gt7Thai.Requested("CUSA24769", true, null), "No selection");
+            byte[] table = new byte[547];
+            Encoding.ASCII.GetBytes("GB,FR,DE,IT,ES,PT,NL,RU,PL,TR,EL,CZ,AR,JP").CopyTo(table, 17);
+            Encoding.ASCII.GetBytes("US,FR,JP,BP,MS").CopyTo(table, 209);
+            Encoding.ASCII.GetBytes("US,TW,KR,TH,CN").CopyTo(table, 401);
+            var expected = (byte[])table.Clone();
+            var duplicate = table.Concat(table).ToArray();
+            Reject(() => Gt7Thai.IncludeThai(duplicate), "Ambiguous list accepted");
+            Check(duplicate.SequenceEqual(table.Concat(table)), "Partial edit on failure");
+            var dirty = (byte[])table.Clone();
+            dirty[225] = 1;
+            Reject(() => Gt7Thai.IncludeThai(dirty), "Nonzero padding accepted");
+            Reject(() => Gt7Thai.IncludeThai(table.Take(510).ToArray()), "Truncated field accepted");
+            Reject(() => Gt7Thai.IncludeThai(new byte[0]), "Empty data accepted");
+            var other = (byte[])table.Clone();
+            other[401] = 0;
+            Reject(() => Gt7Thai.IncludeThai(other), "Missing Asian field accepted");
+            Encoding.ASCII.GetBytes(",TH").CopyTo(expected, 223);
+            Check(Gt7Thai.IncludeThai(table) && table.SequenceEqual(expected), "Only TH should be appended");
+            Check(!Gt7Thai.IncludeThai(table) && table.SequenceEqual(expected), "Thai repeated");
+            string name = "\u0e2a\u0e21\u0e0a\u0e32\u0e22";
+            Check(PlayerProfile.ValidLocalName(name, GameKind.GT7), "15 byte Thai name");
+            Check(PlayerProfile.ValidLocalName(name + "1", GameKind.GT7), "16 byte mixed name");
+            Check(!PlayerProfile.ValidLocalName(name + "12", GameKind.GT7), "17 bytes accepted");
+            Check(!PlayerProfile.ValidLocalName("\u0e48" + name, GameKind.GT7), "Leading tone mark accepted");
+            Check(!PlayerProfile.ValidName(name), "Online ID changed");
+            Check(!PlayerProfile.ValidLocalName(name, GameKind.GTSport), "GT Sport changed");
+            Check(PlayerProfile.ValidLocalName("Abc-123_", GameKind.GT7), "ASCII ID rejected");
+        }
+
         static void Update173Checks(string root)
         {
             // FEAT-GT7-313: a modified input requires a validated local reference.
@@ -817,6 +854,7 @@ namespace RyGT
                     Console.WriteLine("PASS: " + checks + " bundled GT7 profile checks");
                     return 0;
                 }
+                ThaiChecks();
                 Update173Checks(root);
                 Nightly173Checks(root);
                 SaveGuard171Checks(root);

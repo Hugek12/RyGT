@@ -9,6 +9,8 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-GT7-915: GT7 US 1.73 can show menus in Thai. Choose Thai on the Display page and run Set up once.
+  GT7 also accepts Thai letters in local player names up to 16 UTF-8 bytes.
 * FEAT-RT-173: both games' Graphics pages have the same Picture card: texture sharpness, shadow resolution, wet road
   reflections, car reflections and spectators, and in GT7 shadow distance. New are lower steps for weak graphics cards
   (shadows 512, car reflections 64 and 128, wet road reflections off or at half size, in GT7 shadows at half the distance),

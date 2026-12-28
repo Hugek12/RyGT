@@ -10,6 +10,56 @@ using System.Xml;
 
 namespace RyGT
 {
+    // FEAT-GT7-915: experimental Thai menu for US 1.73. Only edit the list of
+    // locales in the verified, staged conversion. The source dump stays intact.
+    internal static class Gt7Thai
+    {
+        internal const string Language = "27";
+        internal const string Us = "US,FR,JP,BP,MS";
+        const int Stride = 192, Field = 128;
+        const string Asia = "US,TW,KR,TH,CN";
+        const string Europe = "GB,FR,DE,IT,ES,PT,NL,RU,PL,TR,EL,CZ,AR,JP";
+
+        internal static bool Requested(string edition, bool verified173, string language)
+        {
+            return verified173 && edition == GameLayout.TitleId && language == Language;
+        }
+
+        static bool Matches(byte[] data, int pos, string text)
+        {
+            for (int i = 0; i < Field; ++i)
+                if (data[pos + i] != (i < text.Length ? text[i] : 0)) return false;
+            return true;
+        }
+
+        internal static bool IncludeThai(byte[] data)
+        {
+            int found = -1;
+            for (int pos = Stride; pos <= data.Length - Stride - Field; ++pos)
+            {
+                if (data[pos] != 'U' || data[pos + 1] != 'S' ||
+                    !Matches(data, pos - Stride, Europe) || !Matches(data, pos + Stride, Asia))
+                    continue;
+                if (found >= 0) throw new InvalidDataException("GT7 Thai: ambiguous language tables. No conversion installed.");
+                found = pos;
+            }
+            if (found >= 0 && Matches(data, found, Us + ",TH")) return false;
+            if (found < 0 || !Matches(data, found, Us))
+                throw new InvalidDataException("GT7 Thai: unexpected US language table. Select English (US) and run Set up again.");
+            Encoding.ASCII.GetBytes(",TH").CopyTo(data, found + Us.Length);
+            return true;
+        }
+
+        internal static void Prepare(string staged, Action<string> log)
+        {
+            byte[] data = File.ReadAllBytes(staged);
+            bool changed = IncludeThai(data);
+            if (changed) File.WriteAllBytes(staged, data);
+            log("GT7 Thai: US 1.73 language list " + (changed ? "extended" : "already enabled") +
+                " (TH). In-game text depends on the installed game data.");
+        }
+    }
+
     // FEAT-GT7-275: check the Windows module without loading it. The guest also opens it via /app0.
     internal static class MozaModule
     {
