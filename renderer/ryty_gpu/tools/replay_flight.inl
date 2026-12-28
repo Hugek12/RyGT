@@ -681,7 +681,7 @@ struct Shares {
         u32 submission, lane;
         u64 address, size;
     };
-    static constexpr u32 kPlayers = 16;
+    static constexpr u32 kPlayers = 24;
     std::vector<u8> owner;                                          ///< by step
     std::array<std::vector<u32>, kPlayers> steps;                   ///< by player
     std::vector<u32> gates;                                         ///< by step: so many drawings are handed in before it
@@ -703,12 +703,19 @@ struct Shares {
             const auto& step = all[i];
             if (step.what == Tape::Do::Submit) step_of[step.number] = i, of_queue[0].push_back(step.number), ++drawings;
             if (step.what == Tape::Do::DingDong) {
-                if (player_of[step.queue] == 0) player_of[step.queue] = u8(count < kPlayers - 1 ? count++ : kPlayers - 2);
+                if (player_of[step.queue] == 0) player_of[step.queue] = u8(count < 12 ? count++ : 11);
                 owner[i] = player_of[step.queue], step_of[step.number] = i, of_queue[step.queue].push_back(step.number);
             }
             if (step.what == Tape::Do::Picture) ++picture;
         }
-        const u8 nobody = u8(count++); // what no submission was seen to use
+        // What no submission was seen to use, and what the drawing uses: 74,000 pieces a picture, too much for the one that hands it in (it took
+        // 6 ms a picture, and all else waited for it). By page, so that hardly any order is between two of them. RYTY_REPLAY_WRITERS=0: as before.
+        const u32 writers = [] { const char* const env = std::getenv("RYTY_REPLAY_WRITERS"); return env && *env ? std::min(std::strtoul(env, nullptr, 10), 6ul) : 4ul; }();
+        const u8 nobody = u8(count);
+        count += writers == 0 ? 1 : 2;
+        const u8 for_drawing = u8(count);
+        count += writers;
+        const auto writer = [&](u8 of, u64 page) { return writers == 0 ? of : of == 0 ? u8(for_drawing + (page * 0x9E3779B1u >> 16) % writers) : of == nobody ? u8(nobody + (page >> 1 & 1)) : of; };
         // The uses, by the submission whose they are. What the drawing uses is told while later jobs are handed in already.
         const void* raw = nullptr;
         const u64 seen_count = guest.uses(&raw);
@@ -750,7 +757,7 @@ struct Shares {
                 u32 next = 0;
                 const auto [first, last] = lines(step);
                 each_line(first, last, false, [&](u32& its) { if (its != 0 && (next == 0 || its < next)) next = its; });
-                owner[i] = next != 0 ? owner[next - 1] : nobody;
+                owner[i] = writer(next != 0 ? owner[next - 1] : nobody, first >> 7);
                 const u64 address = first << 5;
                 for (size_t ring = 0; ring < g_tape.rings.size(); ++ring) { // a queue's own commands
                     if (address < g_tape.rings[ring].first || address >= g_tape.rings[ring].second) continue;
@@ -915,8 +922,17 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         while (done.size() < ends.size() && guest.through() >= ends[done.size()]) done.push_back(Clock::now());
     };
     u32 last = 0; ///< the submission handed in last
+    // What each player waits for right now, for the one that watches them (Chain): what it is << 56 | of whom << 32 | which.
+    enum Waits : u64 { Works, Another, Drawing, Recorder, Label, Card, Decoder };
+    std::array<std::atomic<u64>, Shares::kPlayers> waits_now{};
+    struct Waiting {
+        std::atomic<u64>& now;
+        Waiting(std::atomic<u64>& now_, u64 what, u64 whom, u64 which) : now{now_} { now.store(what << 56 | whom << 32 | u32(which), std::memory_order_release); }
+        ~Waiting() { now.store(0, std::memory_order_release); }
+    };
     const auto wait_for = [&](u32 submission, double& sum, u32 (*reached)()) {
         if (reached() >= submission) return;
+        const Waiting waiting{waits_now[0], reached == guest.made ? Recorder : Card, 0, submission};
         const auto from = Clock::now();
         const auto limit = from + std::chrono::milliseconds{options.limit_ms};
         auto push = from + std::chrono::microseconds{500};
@@ -947,6 +963,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     static const bool waits_on = [] { const char* const env = std::getenv("RYTY_REPLAY_WAITS"); return !env || *env != '0'; }();
     const auto wait_label = [&](const Tape::Need& need) {
         if (!waits_on || come(need)) return;
+        const Waiting waiting{waits_now[0], Label, need.queue, need.number};
         const auto from = Clock::now();
         const auto limit = from + std::chrono::milliseconds{options.limit_ms};
         auto push = from + std::chrono::microseconds{500};
@@ -1064,6 +1081,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         if (drawing_before == 0 || drawn_to == g_tape.through.end()) return;
         const auto first = g_tape.by_itself.find(drawing_before);
         const u64 to = all || first == g_tape.by_itself.end() ? drawn_to->second[0] : first->second;
+        const Waiting waiting{waits_now[0], Decoder, 0, 0};
         const auto from = Clock::now();
         while (guest.progress(0) < to && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
         waited_flips += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
@@ -1128,8 +1146,9 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::atomic<u32> gates_open{0};
     std::atomic<bool> all_stop{false};
     std::array<std::array<double, 4>, Shares::kPlayers> theirs{}; ///< ms: for another player, for a drawing, for labels, all of it
-    const auto wait_until = [&](u32 player, u32 kind, const char* what, u64 number, const auto& ready) {
+    const auto wait_until = [&](u32 player, u32 kind, const char* what, u64 number, const auto& ready, u32 whom = 0) {
         if (ready()) return;
+        const Waiting waiting{waits_now[player], kind == 0 ? Another : kind == 1 ? Drawing : whom == 0 ? Recorder : Label, whom, number};
         const auto from = Clock::now();
         const auto limit = from + std::chrono::milliseconds{options.limit_ms};
         auto push = from + std::chrono::microseconds{500};
@@ -1155,7 +1174,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         wait_until(player, 1, "drawing", shares.gates[index], [&] { return gates_open.load(std::memory_order_acquire) >= shares.gates[index]; });
         for (u32 at = shares.hangs_at[index]; at != 0 && shares.hangs[at][0] != ~0u; ++at) {
             const auto [other, step] = shares.hangs[at];
-            wait_until(player, 0, "step", step, [&] { return positions[other].at.load(std::memory_order_acquire) >= step; });
+            wait_until(player, 0, "step", step, [&] { return positions[other].at.load(std::memory_order_acquire) >= step; }, other);
         }
     };
     const auto their_write = [&](u32 player, u32 index) {
@@ -1173,7 +1192,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
                 if (need.number > known && ((step.from & 7) == 1 || step.until == 0)) continue;
             }
             if (step.until == ~0u - 1 && need.queue == 0) continue; // nobody uses it any more
-            wait_until(player, 2, "a label of queue", need.queue, [&] { return come(need); });
+            wait_until(player, 2, "a label of queue", need.queue, [&] { return come(need); }, need.queue == 0 ? 64 : need.queue);
         }
         for (u64 i = 0; i < step.count; ++i) Word(address + i * 4) = words[2 + i];
     };
@@ -1183,7 +1202,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const auto& its = strict & unless ? needed[submission] : jobs->second;
         for (u32 queue = 1; queue < 64; ++queue) {
             const Tape::Need need{queue, std::min(its[queue], jobs->second[queue]), ~0u};
-            if (need.number != 0) wait_until(player, 2, "a job of queue", queue, [&] { return come(need); });
+            if (need.number != 0) wait_until(player, 2, "a job of queue", queue, [&] { return come(need); }, queue);
         }
     };
     const auto their_left = [&](u32 submission) {
@@ -1191,6 +1210,36 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             for (const auto& [address, value] : its->second) if (Word(address) != value) Word(address) = value;
         }
     };
+    // RYTY_REPLAY_CHAIN=1: every 50 us, what the drawing's player hangs on in the end: through all who wait for one another down to the
+    // one that works, or to what the renderer has not answered yet.
+    std::map<std::pair<bool, std::string>, u32> chain;
+    u32 chain_looks = 0;
+    std::atomic<bool> drawing_in{false}, chain_on{false};
+    std::jthread watcher;
+    if (const char* const env = std::getenv("RYTY_REPLAY_CHAIN"); several && env && *env == '1') {
+        watcher = std::jthread{[&](std::stop_token stop) {
+            for (auto next = Clock::now(); !stop.stop_requested(); next += std::chrono::microseconds{50}) {
+                while (Clock::now() < next) YieldProcessor();
+                if (!chain_on.load(std::memory_order_relaxed)) continue;
+                u32 who = 0;
+                std::string what = "goes round";
+                for (u32 depth = 0; depth < 12; ++depth) {
+                    const u64 now = waits_now[who].load(std::memory_order_acquire);
+                    const u32 whom = u32(now >> 32) & 0xffffff;
+                    if (now >> 56 == Another) {
+                        who = whom;
+                        continue;
+                    }
+                    what = now >> 56 == Works ? "player " + std::to_string(who) + " works" : now >> 56 == Drawing ? "player " + std::to_string(who) + " waits for a drawing's turn"
+                           : now >> 56 == Recorder ? "the recorder" : now >> 56 == Label ? (whom == 64 ? "a label of the drawing" : "an answer of queue " + std::to_string(whom))
+                           : now >> 56 == Card ? "the card, the drawing before" : "the decoder, the drawing";
+                    if (who != 0 && now >> 56 == Label) what += " (player " + std::to_string(who) + ")";
+                    break;
+                }
+                ++chain[{drawing_in.load(std::memory_order_relaxed), what}], ++chain_looks;
+            }
+        }};
+    }
     std::vector<std::jthread> players;
     for (u32 player = 1; several && player < shares.count; ++player) {
         players.emplace_back([&, player] {
@@ -1284,7 +1333,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (guest.submit(count, draws.data(), draw_bytes.data(), constants.data(), constant_bytes.data()) != 0) Fail("a submission");
             g_frame_memory.Compare(picture, index);
             if (told != ~0u) std::fprintf(stderr, "[flight] picture %u, its drawing is submission %u; the recorder is at %u, the card at %u\n", picture, step.number, guest.made(), guest.through());
-            last = step.number, drawn = true, last_need = 0;
+            last = step.number, drawn = true, last_need = 0, drawing_in = true;
             // As GT7's submit thread: with this drawing handed in it waits for the one before, and only then is the picture after this
             // one built, in that one's memory (Complete in gt7_late_frames.cpp). What the decoder reads there is in no note of ours.
             wait_for(std::exchange(drawing_before, step.number), waited_pace, guest.through);
@@ -1307,7 +1356,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             wait_decoded(true);
             guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
-            drawn = false;
+            drawn = false, drawing_in = false, chain_on = picture >= 20;
             ends.push_back(last), handed_in.push_back(Clock::now());
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
@@ -1320,6 +1369,13 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     positions[0].at.store(~0u, std::memory_order_release);
     if (stopped) all_stop.store(true);
     players.clear(); // (joins them)
+    chain_on = false, watcher = {};
+    if (chain_looks != 0) {
+        const double each = std::chrono::duration<double, std::milli>(Clock::now() - from_20).count() / std::max(1u, picture - 20) / chain_looks;
+        std::vector<std::pair<std::pair<bool, std::string>, u32>> its{chain.begin(), chain.end()};
+        std::ranges::sort(its, [](const auto& a, const auto& b) { return a.second > b.second; });
+        for (const auto& [what, count] : its) if (count * each >= 0.02) std::printf("chain: %.2f ms a picture, %s its drawing is in: %s\n", count * each, what.first ? "after" : "before", what.second.c_str());
+    }
     if (several && !stopped) {
         std::printf("players, ms a picture (for another player | for a drawing | for answers | all):");
         for (u32 player = 0; player < shares.count; ++player) std::printf(" %u: %.1f | %.1f | %.1f | %.1f;", player, theirs[player][0] / picture, theirs[player][1] / picture, theirs[player][2] / picture, theirs[player][3] / picture);
