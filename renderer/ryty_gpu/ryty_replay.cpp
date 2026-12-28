@@ -564,6 +564,12 @@ __declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
     }
     for (size_t i = 0; i < waits.size(); ++i) *out++ = double(waits[i]->load(std::memory_order_relaxed) - before[i]) / ticks_a_ms;
 }
+__declspec(dllexport) void RytyReplayHanded(u32 queue) {
+    Vulkan::ReplayRecord::Flight::Handed(queue);
+}
+__declspec(dllexport) void RytyReplayAnswers(double* out, int anew) {
+    Vulkan::ReplayRecord::Flight::AnswerTimes(out, anew != 0);
+}
 __declspec(dllexport) double RytyReplaySlowed() {
     return Vulkan::ReplayTest::SlowedMs();
 }

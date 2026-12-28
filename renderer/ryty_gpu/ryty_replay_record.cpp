@@ -1153,8 +1153,13 @@ void Submission(u32 number) noexcept {
     g_submission_now.store(number);
 }
 
+namespace {
+void AnswerAt(const Ticket& ticket, u32 stage);
+}
 Ticket NewLabel(u32 queue, u32 lane) noexcept {
-    return {.queue = queue & 63, .number = g_labels_decoded[queue & 63].fetch_add(1, std::memory_order_acq_rel) + 1, .lane = std::min(lane, 31u)};
+    const Ticket ticket{.queue = queue & 63, .number = g_labels_decoded[queue & 63].fetch_add(1, std::memory_order_acq_rel) + 1, .lane = std::min(lane, 31u)};
+    AnswerAt(ticket, 0);
+    return ticket;
 }
 namespace {
 std::mutex g_bound_mutex;
@@ -1303,8 +1308,56 @@ void NoteBound(VAddr address, u64 size, bool write, u64 program) noexcept {
     if (auto& its = g_bound[lane]; std::ranges::find(its, one) == its.end()) its.push_back(one);
 }
 
+namespace {
+/// How long the answer to a job of a compute queue takes, by queue: from the hand-in to the decoder, from there to the recorder, from there
+/// until its label has come.
+struct Answers {
+    std::atomic<s64> handed{};              ///< ns: the last hand-in that is not decoded yet
+    std::array<std::pair<u32, std::array<s64, 3>>, 1024> labels{}; ///< by number
+    u64 count = 0;
+    std::array<double, 3> ms{};
+};
+std::array<Answers, 64> g_answers;
+std::mutex g_answers_mutex;
+s64 NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void AnswerAt(const Ticket& ticket, u32 stage) {
+    if (ticket.queue == 0) return;
+    auto& its = g_answers[ticket.queue];
+    const s64 now = NowNs();
+    std::scoped_lock lock{g_answers_mutex};
+    auto& [number, at] = its.labels[ticket.number % its.labels.size()];
+    if (stage == 0) {
+        number = ticket.number, at = {its.handed.load(std::memory_order_relaxed), now, 0};
+    } else if (number == ticket.number) {
+        if (stage == 1) {
+            at[2] = now;
+        } else if (at[0] != 0 && at[2] != 0) {
+            ++its.count;
+            its.ms[0] += double(at[1] - at[0]) / 1e6, its.ms[1] += double(at[2] - at[1]) / 1e6, its.ms[2] += double(now - at[2]) / 1e6;
+        }
+    }
+}
+} // namespace
+void Handed(u32 queue) noexcept {
+    g_answers[queue & 63].handed.store(NowNs(), std::memory_order_relaxed);
+}
+void AnswerTimes(double* out, bool anew) noexcept {
+    std::scoped_lock lock{g_answers_mutex};
+    for (auto& its : g_answers) {
+        if (anew) {
+            its.count = 0, its.ms = {};
+            continue;
+        }
+        *out++ = double(its.count);
+        for (const double ms : its.ms) *out++ = its.count ? ms / double(its.count) : 0.0;
+    }
+}
+
 LabelScope::LabelScope(const Ticket& ticket) noexcept {
     LabelMade(ticket);
+    AnswerAt(ticket, 1);
     t_label = ticket, t_put_off = false;
     std::scoped_lock lock{g_labels_mutex};
     auto& lane = g_lanes[ticket.lane];
@@ -1323,6 +1376,7 @@ void PutOff() noexcept {
     t_put_off = true;
 }
 void Come(const Ticket& ticket) noexcept {
+    AnswerAt(ticket, 2);
     LookAtDone(ticket);
     if (KeptOn()) LookAtKept(ticket);
     std::scoped_lock lock{g_labels_mutex};

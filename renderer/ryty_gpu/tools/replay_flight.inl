@@ -1036,7 +1036,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (strict & 16) wait_decoded(false);
             break;
         }
-        case Tape::Do::DingDong: slow(), bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: slow(), bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.handed(step.queue), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
@@ -1055,7 +1055,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
-            if (++picture == 20) slowed_then = guest.slowed() + slowed_here, guest.times(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
+            if (++picture == 20) slowed_then = guest.slowed() + slowed_here, guest.times(nullptr, 1), guest.answers(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
             stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
@@ -1103,6 +1103,12 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const double* const w = now.data() + 10;
         std::printf("pace: the main recorder waited %.2f ms a picture for draws (%.2f in a shared pass, %.2f for the others at its end, %.2f alone in one); all of them %.2f for room in the ring\n", (w[0] + w[1] + w[3]) / of, w[1] / of, w[2] / of, w[3] / of,
                     w[4] / of);
+        std::array<double, 256> answers{};
+        guest.answers(answers.data(), 0);
+        for (u32 queue = 1; queue < 64; ++queue) {
+            const double* const its = answers.data() + queue * 4;
+            if (its[0] >= of * 0.5) std::printf("answer of queue %u: %.1f a picture; %.2f ms each: %.2f to the decoder, %.2f to the recorder, %.2f until it has come\n", queue, its[0] / of, its[1] + its[2] + its[3], its[1], its[2], its[3]);
+        }
         std::printf("pace: the Vulkan thread waited %.2f ms a picture for commands, %.2f for a chunk; the command thread %.2f for the recorder\n", w[5] / of, w[6] / of, w[7] / of);
     }
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);

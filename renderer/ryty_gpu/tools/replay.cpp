@@ -209,6 +209,8 @@ struct Guest {
     u64 (*left)(const u64**){};
     void (*times)(double*, int){};
     double (*slowed)(){};
+    void (*handed)(u32){};
+    void (*answers)(double*, int){};
     void (*make_region)(u64, u64){};
     void (*next_picture)(){};
     void (*submission)(u32){};
@@ -268,6 +270,8 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayLeft", guest.left);
     find(gpu, "RytyReplayTimes", guest.times);
     find(gpu, "RytyReplaySlowed", guest.slowed);
+    find(gpu, "RytyReplayHanded", guest.handed);
+    find(gpu, "RytyReplayAnswers", guest.answers);
     find(gpu, "RytyReplayMakeRegion", guest.make_region);
     find(gpu, "RytyReplayNextPicture", guest.next_picture);
     find(gpu, "RytyReplaySubmission", guest.submission);

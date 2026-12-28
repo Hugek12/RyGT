@@ -76,7 +76,9 @@ void NextPicture() noexcept;
 u64 Left(const u64** words) noexcept;
 void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
 bool CardWroteNow(VAddr address) noexcept;
-bool CardWroteLately(VAddr address) noexcept; ///< in this picture, by 64 bytes
+bool CardWroteLately(VAddr address) noexcept;
+void Handed(u32 queue) noexcept;                  ///< the player hands in a job there now
+void AnswerTimes(double* out, bool anew) noexcept; ///< 64 queues: answers, ms to the decoder, to the recorder, until the label has come ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;
 /// The labels a submission has to have seen: of the jobs of other compute queues that wrote last what it uses. By queue: 64 numbers.
