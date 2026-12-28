@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <map>
+#include <string>
 #include <string_view>
 #include <chrono>
 #include <cstdlib>
@@ -1399,6 +1401,54 @@ std::unique_ptr<Buffer> VulkanDevice::ImportHostMemory(void* memory, u64 size, u
                                           address, static_cast<u8*>(memory));
 }
 
+#ifdef RYGT_REPLAY
+/// DIAG-SGT-522 (RYTY_REPLAY_POISON=all, or <width>x<height>,..): new pictures begin bright green. What is read before anything has written it
+/// is seen each time then, not only where old bytes happen to lie there.
+namespace {
+std::mutex g_poison_mutex;
+std::map<VkImage, std::string> g_poisonable; ///< colour, plain or packed floats: its size and format
+bool Poisons(const std::string& size) {
+    static const std::string wanted = [] { const char* const env = std::getenv("RYTY_REPLAY_POISON"); return std::string{env ? env : ""}; }();
+    return wanted == "all" || (!wanted.empty() && ("," + wanted + ",").find("," + size + ",") != std::string::npos);
+}
+void NotePoisonable(VkImage image, const VkImageCreateInfo& info) {
+    if (info.samples != VK_SAMPLE_COUNT_1_BIT || (info.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0 || (info.usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) return;
+    const std::string kind = vk::to_string(vk::Format(info.format));
+    if (kind.find("float") == kind.npos && kind.find("norm") == kind.npos) {
+        if (kind.find("Sfloat") == kind.npos && kind.find("Ufloat") == kind.npos && kind.find("Unorm") == kind.npos) return;
+    }
+    if (kind.find("Block") != kind.npos) return;
+    const std::string size = std::to_string(info.extent.width) + "x" + std::to_string(info.extent.height);
+    std::scoped_lock lock{g_poison_mutex};
+    if (Poisons(size)) g_poisonable[image] = size + " " + kind;
+    else g_poisonable.erase(image);
+}
+void Poison(Vulkan::CmdBuf cmd, const std::vector<std::pair<vk::Image, vk::ImageAspectFlags>>& images) {
+    std::vector<vk::Image> its;
+    {
+        std::scoped_lock lock{g_poison_mutex};
+        for (const auto& [image, aspect] : images) {
+            const auto at = g_poisonable.find(VkImage(image));
+            if (at == g_poisonable.end()) continue;
+            its.push_back(image);
+            static std::map<std::string, u32> told;
+            if (told[at->second]++ == 0) std::fprintf(stderr, "[poison] %s\n", at->second.c_str());
+            g_poisonable.erase(at);
+        }
+    }
+    if (its.empty()) return;
+    const vk::ClearColorValue green{std::array<float, 4>{0.0f, 200.0f, 0.0f, 1.0f}};
+    const vk::ImageSubresourceRange all{vk::ImageAspectFlagBits::eColor, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    for (const vk::Image image : its) cmd.clearColorImage(image, vk::ImageLayout::eGeneral, green, all);
+    const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                  .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                  .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                  .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+    cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &done});
+}
+} // namespace
+#endif
+
 void VulkanDevice::InitImageLayout(vk::Image image, vk::ImageAspectFlags aspect) {
     std::scoped_lock lock{init_mutex};
     pending_init.emplace_back(image, aspect);
@@ -1434,6 +1484,9 @@ void VulkanDevice::RecordImageInit(Vulkan::CmdBuf cmd,
             .pImageMemoryBarriers = barriers.data(),
         });
     }
+#ifdef RYGT_REPLAY
+    Poison(cmd, images);
+#endif
     images.clear();
 }
 
@@ -1575,6 +1628,9 @@ std::unique_ptr<Image> VulkanDevice::CreateImageFrom(const VkImageCreateInfo& im
 
     TraceResourceChurn("allocate", "image", reinterpret_cast<u64>(image), allocation_info.size,
                        allocation_start, desc.name);
+#endif
+#ifdef RYGT_REPLAY
+    NotePoisonable(image, image_ci);
 #endif
     InitImageLayout(image, AspectOf(static_cast<vk::Format>(image_ci.format)));
     Vulkan::RytyVr::FocusNoteImage(image, image_ci);

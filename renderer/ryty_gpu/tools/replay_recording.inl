@@ -1550,7 +1550,7 @@ int Play(const Options& options) {
             const auto it = flown.pictures.find(name);
             if (it == flown.pictures.end()) {
                 ++missing;
-            } else if (it->second != hash && ++other <= 12) {
+            } else if (it->second != hash && ++other <= (std::getenv("RYTY_REPLAY_ALL") ? 1000u : 12u)) {
                 std::printf("  other after the flight: %s\n", name.c_str());
             }
         }
