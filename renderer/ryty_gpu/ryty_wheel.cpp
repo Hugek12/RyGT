@@ -99,6 +99,7 @@ std::mutex g_shaper_mutex;
 ForceShaper g_shaper{ForceSettings{}};
 std::atomic<bool> g_smooth{};   ///< this file plays the constant force
 std::atomic<bool> g_reports{};  ///< the game has sent one
+std::atomic<bool> g_menu_spring{}; ///< FfbMenuSpring: the game's spring in menus and pauses stays
 struct Slot {
     int level{};
     bool playing{};
@@ -139,9 +140,9 @@ int PS4_SYSV_ABI OutputHook(u64 handle, u64 id, u64 report, u64 length) {
             Report(bytes, length);
         }
         // FIX-GT7-1107: in menus and pauses the game plays a spring to the middle, as stiff as it goes and held to a tenth of the wheel's
-        // force. A direct drive wheel swings to and fro on it. It gets the command the game itself sends for driving: no stiffness.
-        static const bool keep = Set("RYGT_WHEEL_MENU_SPRING");
-        if (g_smooth && !keep && length >= 8 && (bytes[1] & 0x0f) == 1 && bytes[2] == 0x0b && bytes[5]) {
+        // force. A strong direct drive wheel can swing to and fro on it. Unless the player wants it (FfbMenuSpring), the wheel gets the
+        // command the game itself sends for driving: no stiffness.
+        if (g_smooth && !g_menu_spring && length >= 8 && (bytes[1] & 0x0f) == 1 && bytes[2] == 0x0b && bytes[5]) {
             u8 calm[64];
             std::memcpy(calm, bytes, length);
             calm[5] = 0;
@@ -713,7 +714,7 @@ std::atomic<bool> g_fanatec{true}; ///< the game is told it has a Fanatec wheel 
 u64 g_settings_version = 0; ///< of the settings in use; only the start and then the guard's thread touch it
 
 /// `whole`: false if a line that the launcher always writes is missing, as in a file still being written.
-ForceSettings Settings(const std::string& path, float& feel, bool& whole) {
+ForceSettings Settings(const std::string& path, float& feel, bool& menu_spring, bool& whole) {
     ForceSettings result;
     bool gain_said = false, invert_said = false;
     std::ifstream file{path};
@@ -733,6 +734,7 @@ ForceSettings Settings(const std::string& path, float& feel, bool& whole) {
         else if (key == "ffbdamping") result.damping = float(std::clamp(value, 0, 100)) / 100.0f;
         else if (key == "ffbdetail") result.detail = float(std::clamp(value, 0, 200)) / 100.0f;
         else if (key == "ffbfeel") feel = float(std::clamp(value, 0, 100)) / 100.0f;
+        else if (key == "ffbmenuspring") menu_spring = value != 0;
         else if (key == "ffbsmoothing") result.smoothing = float(std::clamp(value, 0, 100)) / 100.0f;
     }
     whole = gain_said && invert_said;
@@ -740,8 +742,8 @@ ForceSettings Settings(const std::string& path, float& feel, bool& whole) {
     return result;
 }
 void Say(const ForceSettings& now, float feel) {
-    std::fprintf(stderr, "[wheel] strength %.0f %%, damping %.0f %%, road detail %.0f %%, smoothing %.0f %%, grip feel %.0f %%%s\n", std::fabs(now.gain) * 100, now.damping * 100,
-                 now.detail * 100, now.smoothing * 100, feel * 100, now.gain < 0.0f ? ", reversed" : "");
+    std::fprintf(stderr, "[wheel] strength %.0f %%, damping %.0f %%, road detail %.0f %%, smoothing %.0f %%, grip feel %.0f %%, menu spring %s%s\n", std::fabs(now.gain) * 100, now.damping * 100,
+                 now.detail * 100, now.smoothing * 100, feel * 100, g_menu_spring ? "on" : "off", now.gain < 0.0f ? ", reversed" : "");
 }
 
 /// FEAT-GT7-1102: the launcher's sliders during a race: looks once a second whether there is another version of the file.
@@ -753,13 +755,14 @@ void Reread() {
     if (!file.version || file.version == g_settings_version) return;
     still = std::exchange(seen, file.version) == file.version ? still + 1 : 0;
     if (still < 1) return; // it may still be being written
-    float feel = 0.5f;
-    bool whole = false;
-    const ForceSettings now = Settings(file.path, feel, whole);
+    float feel = 0.0f;
+    bool menu_spring = false, whole = false;
+    const ForceSettings now = Settings(file.path, feel, menu_spring, whole);
     // Half a file would mean full strength, and the wrong way round for a reversed wheel. One written by hand may lack those lines: it counts
     // once it has stayed the same for some seconds.
     if ((!whole && still < 4) || FindSettings().version != file.version) return;
     g_settings_version = file.version;
+    g_menu_spring = menu_spring;
     Say(now, feel);
     std::scoped_lock lock{g_shaper_mutex};
     g_shaper.settings = now;
@@ -842,8 +845,9 @@ void Start(u8* exe_base) {
         Trace(0, &rate, 8);
     }
     const SettingsFile file = FindSettings();
-    bool whole = false;
-    g_shaper.settings = Settings(file.path, g_feel.amount, whole);
+    bool menu_spring = false, whole = false;
+    g_shaper.settings = Settings(file.path, g_feel.amount, menu_spring, whole);
+    g_menu_spring = menu_spring;
     Say(g_shaper.settings, g_feel.amount);
     // If the launcher was writing it just now, the guard reads it again.
     g_settings_version = FindSettings().version == file.version && whole ? file.version : 0;

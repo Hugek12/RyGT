@@ -1134,7 +1134,6 @@ RYGT_SWITCH_EXPORT const char* const RyGT_SwitchDescriptions[] = {
     "RYGTSW1|RYGT_WHEEL_DRY|flag|Diagnostics & tracing|off|1 = on|GT7: no force can reach a wheel, every effect is a stand-in; for tests with nobody at the wheel (DIAG-GT7-450).",
     "RYGTSW1|RYGT_WHEEL_TRACE|string|Diagnostics & tracing|unset (off)|path of a file|GT7: writes every force the game sends, every reading of the wheel and every force played, with their times (DIAG-GT7-450).",
     "RYGTSW1|RYGT_WHEEL_FAKE|string|Diagnostics & tracing|unset (off)|path of a file|GT7: a test driver; the file holds gas, brake, degrees, seconds a swing and degrees to hold (DIAG-GT7-450).",
-    "RYGTSW1|RYGT_WHEEL_MENU_SPRING|flag|Rendering workarounds|off|1 = keep it|GT7: the spring to the middle that the game sends to the wheel in every menu and pause; a direct drive wheel can swing around the middle with it, so it is left out (FIX-GT7-1107).",
     "RYGTSW1|RYGT_WHEEL_LINE|string|Diagnostics & tracing|unset (off)|path of a file|GT7: a test driver that follows a recorded line (DIAG-GT7-1101).",
     "RYGTSW1|RYGT_TEST_BRAKE_STEP|flag|Diagnostics & tracing|off|1 = on|With RYGT_WHEEL_FAKE: the test driver's brake jumps to a new value at once, not over 0.3 s (FIX-GT7-895).",
     "RYGTSW1|RYGT_TEST_STEP_COUNTS|flag|Diagnostics & tracing|off|1 = on; test builds only|GT7 in the headset: once a second, how often the counters of the slipstream and of light damage went on (FIX-GT7-895).",

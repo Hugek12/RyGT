@@ -1963,9 +1963,12 @@ namespace RyGT
             Check(new Wheel(folder, GameInfo.GT7).Smoothing == 50, "Smoothing starts at half");
             new Wheel(folder, GameInfo.GT7) { Smoothing = 40 }.Save();
             Check(new Wheel(folder, GameInfo.GT7).Smoothing == 40, "Smoothing is saved and read back");
-            Check(new Wheel(folder, GameInfo.GT7).Feel == 50, "The grip feel starts at half");
+            Check(new Wheel(folder, GameInfo.GT7).Feel == 0, "The grip feel is off at first");
             new Wheel(folder, GameInfo.GT7) { Feel = 80 }.Save();
             Check(new Wheel(folder, GameInfo.GT7).Feel == 80, "The grip feel is saved and read back");
+            Check(!new Wheel(folder, GameInfo.GT7).MenuSpring, "The menu spring is off at first");
+            new Wheel(folder, GameInfo.GT7) { MenuSpring = true }.Save();
+            Check(new Wheel(folder, GameInfo.GT7).MenuSpring, "The menu spring is saved and read back");
         }
 
         static void WheelBindingChecks(string root)

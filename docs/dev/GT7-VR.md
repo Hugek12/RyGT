@@ -1516,7 +1516,7 @@ Also found:
 - PERF-GT7-925 (`SHADGT_STAGE_PREFETCH=0`: off, letter `=`): with them there, the recorder asks for the next draw's stages through their pointers: 1633 -> 1585 ns, -2.8 % (+-1.7), pictures +3.2 % (+-1.3).
 - At SUGO: 921 1833 -> 1783 ns, -2.7 % (+-1.2); 925 no difference (+0.35 % +-1.2). Build 992 (all numbers of 920 to 925) read the values of queued labels from an object already gone: FIX-GT7-926, from 993 on.
 - PERF-GT7-922 (no look at each sampled picture in a frame without a skipped draw), 923 (the job queue as a vector: MSVC's deque has two jobs a block), 924 (`pending_labels.h`: a waited label is looked up, not searched): not measured alone.
-- The grip feel of the wheel's force (FEAT-GT7-1102, `FfbFeel`, 50; 0: off) is in `ryty_wheel_feel.h`: worked out from the car's motion, with and without a headset. In menus and pauses the game's spring to the middle is left out, since it made a strong wheel swing (FIX-GT7-1107). Both, and the sliders' effect in a running race, need the game to be given a Fanatec wheel (`Present`).
+- The grip feel of the wheel's force (FEAT-GT7-1102, `FfbFeel`, off by default) is in `ryty_wheel_feel.h`: worked out from the car's motion, with and without a headset. In menus and pauses the game's spring to the middle is left out, since it made a strong wheel swing (FIX-GT7-1107; `FfbMenuSpring = 1` keeps it). Both, and the sliders' effect in a running race, need the game to be given a Fanatec wheel (`Present`).
 
 ### Made-up pictures for refreshes without one (PERF-GT7-930, `SHADGT_VR_FILL=1`, letter `t`, 2026-12-25)
 
