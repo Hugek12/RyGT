@@ -39,6 +39,7 @@
 #include "sdl_window.h"
 #ifdef RYTY_GPU
 #include "ryty_gpu/ryty_camera.h"
+#include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_camera_input.h"
 #endif
 #include "video_core/renderdoc.h"
@@ -293,7 +294,8 @@ void WindowSDL::WaitEvent() {
 #ifdef RYTY_GPU
     if ((event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) &&
         event.key.scancode == SDL_SCANCODE_F4) {
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+            !Vulkan::RytyVr::MonitorHidden()) { // FEAT-GT7-1191
             const bool was_open = Ryty::Camera::OverlayOpen();
             if (event.key.mod & SDL_KMOD_CTRL) Ryty::Camera::ResetOverlayLayout();
             else Ryty::Camera::ToggleOverlay();
@@ -319,7 +321,8 @@ void WindowSDL::WaitEvent() {
         return;
     }
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) Ryty::Camera::CloseOverlay();
-    const auto route = Ryty::Camera::RouteInput(Ryty::Camera::OverlayOpen(), event.type);
+    const auto route = Ryty::Camera::RouteInput(
+        Ryty::Camera::OverlayOpen() && !Vulkan::RytyVr::MonitorHidden(), event.type);
     if (route != Ryty::Camera::InputRoute::Normal) {
         ImGui::Core::ProcessEvent(&event);
         if (route == Ryty::Camera::InputRoute::ReleaseBinding) OnKeyboardMouseInput(&event);
@@ -373,6 +376,9 @@ void WindowSDL::WaitEvent() {
         is_open = false;
         break;
     case SDL_EVENT_QUIT_DIALOG:
+#ifdef RYTY_GPU
+        if (Vulkan::RytyVr::MonitorHidden()) break; // FEAT-GT7-1191: nobody would see the question
+#endif
         Overlay::ToggleQuitWindow();
         break;
     case SDL_EVENT_TOGGLE_FULLSCREEN: {

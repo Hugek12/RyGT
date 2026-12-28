@@ -2,6 +2,9 @@
 
 #pragma once
 
+#ifdef RYGT_REPLAY
+#include "shader_recompiler/info.h" // DIAG-SGT-522
+#endif
 #include <algorithm>
 #include <array>
 #include <bit>
