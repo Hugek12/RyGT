@@ -1373,7 +1373,7 @@ Also found:
   very files that were taken at the last good start (`base.txt` in the pipelines folder). One taken: all is well. All refused, at least 4: everything is built once more on the splash
   screen into files with a number in their names (`<key>-g1.vkpc`); nothing is deleted, and an earlier generation is used again when its files are taken again. Generation 0 is the
   names and the precompile record of the builds before. With bindless on a monitor nothing is asked; the generation in `base.txt` is used.
-  Bindless in the headset asks with its own recipes and keeps them in `base-bindless.txt` (since 2026-12-26, not tried in the game yet); the first time it goes on from the generation in
+  Bindless in the headset asks with its own recipes and keeps them in `base-bindless.txt` (since 2026-12-26); the first time it goes on from the generation in
   `base.txt`, which it never writes. A first start of all has nothing known to be taken, so a loss before the second one is not noticed.
   All refused but no room for new ones (less than 20 GB free), another copy of the game writing the store, or `base.txt` not writable: nothing is built, and for that start no refused
   file is removed or written over and no compute pipeline gets a new file, so the store stays whole and the next start notices the loss again. Until there is room the shaders are
@@ -1613,19 +1613,24 @@ next, and the scenery jumped 0.4 to 0.8 times a second, nearly always when the d
 - `SHADGT_VR_HEAD_CALM` (mm, off): leaves a quick shake of a rig out of the head's place.
 
 Bindless in the headset (FIX-GT7-951): two of our shader patches (TAA, spray) used descriptor sets on the heap and restarted the PC twice. What
-does not fit the heap is left out now (`heap_fit.h`). Six dry races ran since; rain only 20 s. It stays off: a job takes 2.6 to 2.8 us, with
-sets 2.0 to 2.2 (dry SUGO, both without the sharp view, quiet PC): its own shortcuts are off in the headset, ours are off with it.
+does not fit the heap is left out now (`heap_fit.h`). Six dry races ran since; rain only 20 s. A job took 2.6 to 2.8 us then, with
+sets 2.0 to 2.2 (dry SUGO, both without the sharp view, quiet PC): its own shortcuts are off in the headset, ours were off with it.
 
-PERF-GT7-992 to 994 (`SHADGT_BINDLESS_REPEAT=0`: off; letter `@`; not measured yet): with bindless in the headset a draw is repeated from the
+**On by default in the headset since PERF-GT7-1260 (2026-12-28), in GT7 only; `SHADGT_BINDLESS=0`: descriptor sets as before.** What was missing came with FIX-GT7-951, 995 to 997 and
+PERF-GT7-992 to 994 and 1155 (below). One race each at rainy Suzuka on the XR-4 (1143): 89.7 and 89.4 pictures/s with and without, the recorder 6.69 and 7.10 ms a picture, the processor about one core less, the card some 20 W more.
+It has a store of shaders of its own, empty at first: expect stutter and missing objects in the first races until they are there. The old store stays, and `SHADGT_BINDLESS=0` goes back to it.
+Without effect until the rain cull is made for it too: `SHADGT_VR_RAIN_CULL`, `SHADGT_VR_RAIN_FAINT`, `SHADGT_VR_RAIN_FINE`. Tried on an RTX 5090 only; a card that lacks what it needs goes back to sets by itself.
+
+PERF-GT7-992 to 994 (`SHADGT_BINDLESS_REPEAT=0`: off; letter `@`; not measured on its own): with bindless in the headset a draw is repeated from the
 one before it (384, 404, 761, 768) and choices of a pipeline are remembered (396). The tables of the draw before are changed in place: a row stays
 if the four descriptor words it was made from are the same, a table without a new row is not uploaded again. `SHADGT_DRAW_REPEAT=c` compares each
 with the full way, table words too. The two eyes' draws are joined into one (714, 837) from PERF-GT7-1155 on (below). The line after the recorder's in the log (`[vr] draws in that time`) has the draws repeated and those recorded in full.
 
 ### Bindless: the sharp view, our own shaders, the mirrors (FIX-GT7-995 to 997, 2026-12-26)
 
-All of it needs `SHADGT_VR=1` and `SHADGT_BINDLESS=1`; with descriptor sets nothing changes, nor on a monitor, where bindless is GT7's default.
+All of it needs `SHADGT_VR=1` and bindless; with descriptor sets nothing changes, nor on a monitor, where bindless is GT7's default.
 
-Here since 2026-12-26 (992 to 999, 1155), off unless `SHADGT_BINDLESS=1` is set. The figures and races are from a development build that also had several
+Here since 2026-12-26 (992 to 999, 1155). The figures and races are from a development build that also had several
 recorders and the replay tool; those are not here. Together with PERF-GT7-1160 (on by itself with NVIDIA) it has run with the simulated headset only; `SHADGT_VR_FOLD_PASS=0` parts the two.
 A first start with an empty store leaves draws out for a while (56,079 in 22 s in one): judge neither the picture nor the speed by it. What keeps the two ways apart on disk: the store of translated shaders is looked for by its version text
 (cache_storage.cpp, StoreVersion), which has ", bindless uniform tables" and more in it with bindless; a store of another text is never renamed, emptied or written
@@ -1660,7 +1665,7 @@ nor the table told to the sharp view. `SHADGT_DRAW_REPEAT=u` draws them and read
 Run both, then judge the picture. Reading that memory back is slow: no speed numbers with either.
 
 PERF-GT7-1155, both eyes' draws in one command with bindless too (`SHADGT_VR_BINDLESS_PAIRS=0`: off, and the shaders stay as they were; nothing without
-`SHADGT_BINDLESS=1` and the sharp view; run in the game in a development build only, 1149: one lap in rain on the XR-4, no lost card, nothing to compare its speed with). A shader reads its flat words through one pointer, made at main's start from the
+bindless and the sharp view; run in the game in a development build only, 1149: one lap in rain on the XR-4, no lost card, nothing to compare its speed with). A shader reads its flat words through one pointer, made at main's start from the
 address in the stage's table ("flat_constants", PERF-SGT-478). `EyesPatchCode` (ryty_vr_eyes_patch.h) adds the eye's distance to that address; the reads stay as
 they are. The eye comes from the layer (pixels; its lowest bit only, as these reads are not checked and a cube has six layers) or the instance (vertices), as with
 sets. A shader that takes its words another way as well is left alone and its draws are not joined, also with `SHADGT_BINDLESS_CONSTANTS=0`. The bind lays the words

@@ -65,7 +65,7 @@ void PipelineCache::WarmComputePipelines(std::stop_token stop) {
 
 // FIX-GT7-897: see vk_driver_base_guard.h. The recipes say how to make the pipelines before the game
 // asks for any; with bindless on a monitor they are not asked here (FIX-SGT-506 builds them ahead, no
-// more), and the generation base.txt names is used. Bindless in the headset (SHADGT_BINDLESS=1) asks, and
+// more), and the generation base.txt names is used. Bindless in the headset asks, and
 // keeps what it finds in base-bindless.txt: base.txt is then only read, and only before the first such file.
 void PipelineCache::CheckDriverBase() {
     if (!Common::IsGt7() || instance.GetVendorID() != 0x10de || instance.IsPipelineBinarySupported() ||
