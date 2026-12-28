@@ -2771,7 +2771,7 @@ namespace RyGT
             pathBoxes.Clear();
             log = null;
             setup = addDlss = downloadDlss = null;
-            controls = null;
+            controls = rig = null;
             uiHiresBox = null;
             rendererCombo = null;
             showAdvanced = null;
@@ -2780,7 +2780,7 @@ namespace RyGT
             CustomEnvironment.ExeName = info.ExeName;
             pageNames = !ready ? new[] { "Game", "About" }
                       : target == GameKind.GT7 ? new[] { "Game", "Display", "Graphics", "Shaders", "Controls", "Rig", "Account", "Trophies", "Online", "Advanced", "About" }
-                      : new[] { "Game", "Display", "Graphics", "Shaders", "Controls", "Advanced", "About" };
+                      : new[] { "Game", "Display", "Graphics", "Shaders", "Controls", "Rig", "Advanced", "About" };
 
             // The sidebar: the game's logo, or its title as text.
             var logoImage = LoadLogo();
@@ -2830,7 +2830,7 @@ namespace RyGT
                 else
                     BuildGtsPages(graphicsPage, pro, upscaling, frameGen);
                 BuildShadersPage(shadersPage);
-                if (target == GameKind.GT7) BuildRigPage(); // FEAT-GT7-793
+                BuildRigPage(); // FEAT-GT7-793, FEAT-RT-176
             }
             BuildAboutPage(ready);
             if (ready) BuildAdvancedPage();
@@ -3859,8 +3859,8 @@ namespace RyGT
         ControlsPage controls;
 
 
-        /// FEAT-RT-062: the Controls page, the same for both games (it was GT7's): the controller, keyboard
-        /// and wheel drawn, with the HD rumble and the adaptive triggers; the controller ports open from it.
+        /// FEAT-RT-062: the Controls page, the same for both games (it was GT7's): the controller and
+        /// keyboard drawn, with the HD rumble and the adaptive triggers; the controller ports open from it.
         /// It saves as you change things. Its Input settings are the ones both games share
         /// (SharedControls); the wheel is still the game's own (<serial>.ryty-wheel.ini).
         void BuildControlsPage()
@@ -3896,10 +3896,11 @@ namespace RyGT
         }
 
 
-        /// For --snapshot: the Controls page's tab (0 controller, 1 keyboard, 2 wheel).
-        public void ShowControlsTab(int index)
+        /// For --snapshot: the Controls page's tab (0 controller, 1 keyboard), or the Rig page's (0 wheel, 1 pedals, 2 shifter, 3 GT7's).
+        public void ShowControlsTab(int index, bool onRig = false)
         {
-            if (controls != null) controls.ShowTab(index);
+            var page = onRig ? rig : controls;
+            if (page != null) page.ShowTab(index);
         }
 
 
@@ -5069,7 +5070,7 @@ namespace RyGT
                 // Renders the window's contents to a PNG (for checking the layout); a third argument
                 // picks the view: home, settings or controls, or a settings page (game, display,
                 // graphics, shaders, advanced, about; GT7 also account and online), or GT7's Controls
-                // page's keyboard or wheel tab.
+                // page's keyboard tab or the Rig page's wheel, pedals, shifter or extras tab.
                 using (var form = new LoaderForm(forced, null))
                 {
                     form.StartPosition = FormStartPosition.Manual;
@@ -5079,9 +5080,10 @@ namespace RyGT
                     if (args.Length == 3)
                     {
                         int known = Array.IndexOf(new[] { "home", "settings", "controls" }, args[2]);
-                        int tab = Array.IndexOf(new[] { "keyboard", "wheel" }, args[2]);
+                        int rigTab = Array.IndexOf(new[] { "wheel", "pedals", "shifter", "extras" }, args[2]);
                         if (known >= 0) form.ShowPage(known);
-                        else if (tab >= 0) { form.ShowPage(2); form.ShowControlsTab(tab + 1); }
+                        else if (args[2] == "keyboard") { form.ShowPage(2); form.ShowControlsTab(1); }
+                        else if (rigTab >= 0) { form.ShowSettings("Rig", false); form.ShowControlsTab(rigTab, true); }
                         else form.ShowSettings(char.ToUpperInvariant(args[2][0]) + args[2].Substring(1), false);
                     }
                     Application.DoEvents();
