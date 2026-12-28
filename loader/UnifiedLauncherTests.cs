@@ -596,7 +596,7 @@ namespace RyGT
             {
                 CheckSceneSelector(form, GameInfo.GTSport, gts);
                 var pages = Pages(form);
-                Check(pages.Contains("Display") && pages.Contains("Graphics") && pages.Contains("Shaders") && pages.Contains("Controls") &&
+                Check(pages.Contains("Display") && pages.Contains("Graphics") && pages.Contains("Shaders") && pages.Contains("Controls") && pages.Contains("Rig") &&
                       pages.Contains("Advanced") && !pages.Contains("Online") && !pages.Contains("Account"), "GT Sport's pages");
                 Check(Dark.Accent.ToArgb() == GameInfo.GTSport.Accent.ToArgb(), "GT Sport's accent");
                 Check(form.Text == GameInfo.GTSport.WindowTitle, "GT Sport's window title");
@@ -610,7 +610,7 @@ namespace RyGT
             {
                 CheckSceneSelector(form, GameInfo.GT7, gt7);
                 var pages = Pages(form);
-                Check(pages.Contains("Online") && pages.Contains("Account") && pages.Contains("Controls") && pages.Contains("Graphics"), "GT7's pages");
+                Check(pages.Contains("Online") && pages.Contains("Account") && pages.Contains("Controls") && pages.Contains("Rig") && pages.Contains("Graphics"), "GT7's pages");
                 // ryGT7's defaults are written into GT7's own config, as ryGT7's launcher did.
                 // GAME-004: GT7's config follows its own serial.
                 string config = File.ReadAllText(Path.Combine(gt7, "user", "custom_configs", "CUSA24769.json"));
@@ -1346,6 +1346,101 @@ namespace RyGT
             Check(File.ReadAllText(legacy) == oldSettings, "Saving preserves the shared wheel settings");
             Check(File.ReadAllText(Wheel.SettingsPath(folder, GameInfo.GT7)).Contains("Capability = 0x10"),
                 "The per-game file keeps settings that are not edited by the launcher");
+
+            // FEAT-RT-176: the player's own wheel
+            Check(gt7.Choice == "", "No wheel is picked at first");
+            Check(Wheel.CleanId("0x36E6/0x400D") == "36e6:400d" && Wheel.CleanId("346e:0") == "346e:0000", "Both ways to write an ID are read");
+            Check(Wheel.CleanId("") == "" && Wheel.CleanId("wheel") == "" && Wheel.CleanId("0000:0000") == "" && Wheel.CleanId("12345:1") == "", "What is no ID picks nothing");
+            foreach (var line in new[] { "devices", "device 0 346e 0004 1 1 6 20 1 MOZA shifter", "device 1 346e 0002 1 1 6 20 1 MOZA base",
+                                         "device 2 36e6 4010 0 1 4 16 1 PXN wheel", "state 2 0,0,0,0 - - 0,0,0,0" }) gt7.OnProbeLine(line);
+            Check(gt7.Primary().Name == "MOZA shifter" && !gt7.Devices.Any(d => d.Chosen), "Automatic takes the first wheel with force feedback");
+            gt7.Choose("346e:0002");
+            Check(gt7.Primary().Name == "MOZA base", "The picked one of two wheels is used");
+            gt7.Choose("36e6:4010");
+            Check(gt7.Primary().Name == "PXN wheel" && gt7.Primary().IsWheel && !gt7.Primary().Listed, "A joystick becomes the wheel when picked");
+            Check(gt7.Devices[0].Name == "PXN wheel", "The picked wheel comes first in the list");
+            Check(gt7.Present == 0, "A wheel without a profile of its own is a Fanatec base to the game");
+            gt7.Choose("046d:c24f");
+            Check(gt7.Present == 1, "A Logitech is a G29 to the game");
+            gt7.Choose("044f:b66e");
+            Check(gt7.Present == 2, "A T300RS is one to the game");
+            gt7.Choose("044f:b696");
+            Check(gt7.Present == 0, "Another Thrustmaster is not");
+            gt7.Choose("046d:c24f");
+            gt7.Present = 0;
+            gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Present == 0, "What the player sets after picking stays");
+            gt7.Choose("36e6:4010");
+            gt7.OnProbeLine("devices");
+            gt7.OnProbeLine("device 5 36e6 4010 0 1 4 16 1 PXN wheel");
+            Check(gt7.Primary().Chosen, "The choice holds when the wheel is plugged in again");
+            gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Choice == "36e6:4010" && new Wheel(folder, GameInfo.GTSport).Choice == "", "The picked wheel is saved for its own game");
+            gt7.Choose("");
+            gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Choice == "", "Automatic is saved too");
+            Check(gt7.PedalDeadzone == 2 && !gt7.RestartForce, "The deadzone and the force fix start as the game has them");
+            gt7.PedalDeadzone = 8;
+            gt7.RestartForce = true;
+            gt7.Save();
+            var saved = new Wheel(folder, GameInfo.GT7);
+            Check(saved.PedalDeadzone == 8 && saved.RestartForce, "The deadzone and the force fix are saved");
+        }
+
+        static void PedalAndShifterChecks(string root) // FEAT-RT-176
+        {
+            var folder = Path.Combine(root, "wheel-parts");
+            Directory.CreateDirectory(folder);
+            var input = Path.Combine(folder, "ryty-input.ini");
+            var wheel = new Wheel(folder, GameInfo.GTSport);
+            Action<string> send = wheel.OnProbeLine;
+            Func<string, string> at = action => Wheel.Describe(wheel.Effective(wheel.RowOf(action)));
+            foreach (var line in new[] { "devices", "device 0 346e 0011 1 1 3 12 1 Shifter base", "device 1 346e 0002 1 1 4 20 1 Wheel base", "device 2 1234 0001 0 0 3 0 0 Pedal set",
+                                         "state 0 0,0,0 - - 0,0,0", "state 1 0,-32768,-32768,0 - - 0,-32768,-32768,0", "state 2 32767,-32768,-32768 - - 32767,-32768,-32768" }) send(line);
+            Check(wheel.Primary().Name == "Shifter base", "Automatic takes the first with force feedback");
+            wheel.Choose(Wheel.Role.Shifter, "346e:0011");
+            Check(wheel.Primary().Name == "Wheel base", "The picked shifter is not taken for the wheel");
+            Check(at("Steering") == "Axis 0 (automatic)" && at("Throttle") == "Axis 1 (automatic)" && at("Clutch") == "Axis 0 on Pedal set (automatic)", "What the game maps by itself is shown");
+            Check(wheel.RowOf("Throttle").Source == null, "Showing it maps nothing");
+            wheel.Choose(Wheel.Role.Pedals, "1234:0001");
+            Check(at("Throttle") == "Axis 0 on Pedal set (automatic)" && at("Clutch") == "Axis 2 on Pedal set (automatic)", "The picked pedals are used alone");
+            send("state 2 0,-32768,-32768 - - 32767,-32768,-32768");
+            int half = wheel.Live(wheel.RowOf("Throttle"));
+            Check(half > 450 && half < 560 && wheel.Live(wheel.RowOf("Brake")) == 0, "A pedal that rests high fills from there");
+            send("state 2 32767,-32768,-32768 - - 32767,-32768,-32768");
+
+            wheel.DetectAll(Wheel.Role.Pedals);
+            send("state 1 0,32767,-32768,0 - - 0,-32768,-32768,0");
+            Check(!wheel.StepDetect(), "Only the picked pedals are listened to");
+            send("state 2 32767,32767,-32768 - - 32767,-32768,-32768");
+            Check(wheel.StepDetect() && wheel.Detecting.Action == "Brake", "After the throttle comes the brake");
+            send("state 2 32767,-32768,-32768 - - 32767,-32768,-32768");
+            Check(!wheel.StepDetect(), "Letting go of the last pedal is not the next one");
+            send("state 2 -32768,-32768,-32768 - - 32767,-32768,-32768");
+            Check(wheel.StepDetect() && wheel.Detecting.Action == "Clutch", "After the brake comes the clutch");
+            wheel.CancelDetect();
+            Check(wheel.Detecting == null && !wheel.StepDetect(), "Cancelled as a whole");
+            Check(at("Throttle") == "Axis 1 on Pedal set" && at("Brake") == "Axis 0 on Pedal set", "Pedals in another order");
+
+            wheel.DetectAll(Wheel.Role.Shifter);
+            for (int gear = 0; gear < 8; ++gear)
+            {
+                send("state 0 0,0,0 " + (gear + 3) + " - 0,0,0");
+                Check(wheel.StepDetect(), "Gear found");
+            }
+            Check(wheel.Detecting == null && at("Gear1") == "Button 3 on Shifter base" && at("GearR") == "Button 10 on Shifter base", "All gears in one go");
+            wheel.Save();
+            var text = File.ReadAllText(input);
+            Check(text.Contains("Throttle = JOYAXIS:1 @ Pedal set") && text.Contains("GearR = JOYBUTTON:10 @ Shifter base"), "Saved with their devices");
+            var again = new Wheel(folder, GameInfo.GTSport);
+            Check(again.ChoiceOf(Wheel.Role.Pedals) == "1234:0001" && again.ChoiceOf(Wheel.Role.Shifter) == "346e:0011" && again.Choice == "", "The picks are saved");
+
+            wheel.Choose(Wheel.Role.Pedals, "346e:0002");
+            Check(at("Throttle") == "Axis 1 (automatic)" && at("Gear1") == "Button 3 on Shifter base", "Other pedals clear the old ones' mapping, not the gears'");
+            Check(wheel.Primary().Name == "Wheel base", "Pedals on the wheel base leave it the wheel");
+            wheel.Save();
+            text = File.ReadAllText(input);
+            Check(!text.Contains("Throttle") && text.Contains("Gear1 = JOYBUTTON:3 @ Shifter base"), "Cleared in the file too");
         }
 
         /// FIX-RT-063: the setup log line names each applied custom variable and its value.
@@ -1915,6 +2010,7 @@ namespace RyGT
                 SettingsChecks(root);
                 WheelSettingsChecks(root);
                 WheelBindingChecks(root);
+                PedalAndShifterChecks(root);
                 SimucubeChecks(root);
                 PowerPackChecks(root);
                 RigChecks(root);

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include "common/diagnostics.h"
 #include "common/elf_info.h"
+#include "common/game_title.h"
 #include "common/io_file.h"
 #include "common/polyfill_thread.h"
 #include "common/scm_rev.h"
@@ -339,7 +340,8 @@ void DataBase::Open() {
                     parts += ", relaxed float";
                 }
                 if (Shader::JoinedMad()) { // PERF-SGT-479
-                    parts += ", joined mad";
+                    // FIX-GT7-912
+                    parts += Common::IsGt7() ? ", joined mad v2" : ", joined mad";
                 }
                 if (Shader::InterpByAttribute()) {
                     parts += ", interp by attribute (switch)";
