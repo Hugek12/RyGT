@@ -567,6 +567,10 @@ __declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
 __declspec(dllexport) void RytyReplayHanded(u32 queue) {
     Vulkan::ReplayRecord::Flight::Handed(queue);
 }
+__declspec(dllexport) void RytyReplayWent(double pictures) {
+    Vulkan::ReplayRecord::Flight::TellWent(pictures);
+    std::fflush(stdout);
+}
 __declspec(dllexport) void RytyReplayAnswers(double* out, int anew) {
     Vulkan::ReplayRecord::Flight::AnswerTimes(out, anew != 0);
 }

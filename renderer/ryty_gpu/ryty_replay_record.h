@@ -77,7 +77,9 @@ u64 Left(const u64** words) noexcept;
 void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
 bool CardWroteNow(VAddr address) noexcept;
 bool CardWroteLately(VAddr address) noexcept;
+void WentWhere(u32 queue, u64 program, const char* how) noexcept; ///< a job of a compute queue: which of the card's it goes to, and why
 void Handed(u32 queue) noexcept;                  ///< the player hands in a job there now
+void TellWent(double pictures) noexcept;
 void AnswerTimes(double* out, bool anew) noexcept; ///< 64 queues: answers, ms to the decoder, to the recorder, until the label has come ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;

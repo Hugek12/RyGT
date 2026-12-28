@@ -1340,11 +1340,27 @@ void AnswerAt(const Ticket& ticket, u32 stage) {
     }
 }
 } // namespace
+static std::map<std::tuple<u32, std::string, u64>, u32> g_went; ///< (g_answers_mutex)
+void WentWhere(u32 queue, u64 program, const char* how) noexcept {
+    std::scoped_lock lock{g_answers_mutex};
+    ++g_went[{queue, how, program}];
+}
+void TellWent(double pictures) noexcept {
+    std::scoped_lock lock{g_answers_mutex};
+    std::map<std::pair<u32, std::string>, std::pair<u32, std::string>> sums;
+    for (const auto& [key, count] : g_went) {
+        auto& [all, programs] = sums[{std::get<0>(key), std::get<1>(key)}];
+        all += count;
+        if (programs.size() < 90) programs += fmt::format(" {:x}", std::get<2>(key));
+    }
+    for (const auto& [key, sum] : sums) std::printf("went: queue %u, %.1f a picture: %s;%s\n", key.first, sum.first / pictures, key.second.c_str(), sum.second.c_str());
+}
 void Handed(u32 queue) noexcept {
     g_answers[queue & 63].handed.store(NowNs(), std::memory_order_relaxed);
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
+    if (anew) g_went.clear();
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};

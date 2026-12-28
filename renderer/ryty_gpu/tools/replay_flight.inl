@@ -85,9 +85,31 @@ Tape g_tape;
 /// before. So every job gets a copy of its blocks elsewhere (with --flight, in the careful run, too): the blocks lie to one another as
 /// they did, and what points into them is moved along. No job waits for a label of another there; one page holds the last labels of many
 /// jobs side by side, so a label is looked for in the copy of its own job.
+/// Elsewhere in the heap some thirty pages are given from job to job, too (Learn finds them in the recording): 5 of the 8 ms a picture a
+/// flight waited were for those. The game never waits there: what is still in use it does not take.
+using s16 = std::int16_t;
 constexpr u64 kBlocks = 0x10201e0000, kBlocksEnd = 0x1020200000;
 struct Blocks {
-    static constexpr u64 kAt = 0x1100000000, kSize = u64{512} << 20, kEach = kBlocksEnd - kBlocks;
+    static constexpr u64 kAt = 0x1100000000, kSize = u64{512} << 20;
+    /// By page of the heap where it lies in a copy, in pages; or -1. Pages side by side stay so, and others are kept apart.
+    static inline std::vector<s16> slots = [] {
+        std::vector<s16> all((kJobHeapEnd - kJobHeap) >> 12, s16{-1});
+        for (u64 page = kBlocks; page < kBlocksEnd; page += 4096) all[(page - kJobHeap) >> 12] = s16((page - kBlocks) >> 12);
+        return all;
+    }();
+    static inline u64 each = kBlocksEnd - kBlocks; ///< bytes of a copy
+    static s16 Slot(u64 address) { return address >= kJobHeap && address < kJobHeapEnd ? slots[(address - kJobHeap) >> 12] : s16{-1}; }
+    static u64 In(u64 address) { return u64(Slot(address)) << 12 | (address & 4095); } ///< its place in a copy
+    static u64 Address(u32 low) { return (kBlocks & ~u64{0xffffffff}) | low; }
+    static void Learn(const std::map<u64, u32>& pages) { ///< sorted
+        u64 last = 0;
+        for (const auto& [page, times] : pages) {
+            if (Slot(page) >= 0) continue;
+            if (page != last + 4096) each += 4096;
+            slots[(page - kJobHeap) >> 12] = s16(each >> 12), each += 4096, last = page;
+        }
+        each = (each + 0xffff) & ~u64{0xffff};
+    }
     struct Copy {
         u64 to = 0;
         std::set<u64> pages;
@@ -105,9 +127,9 @@ struct Blocks {
     std::map<u64, std::set<u64>> points_to; ///< by page of the blocks: entries
 
     static bool Points(const u32* words) { // an address, or a buffer's description with its stride
-        return words[0] >= u32(kBlocks) && words[0] < u32(kBlocksEnd - 1) && (words[1] & 0xffff) == u32(kBlocks >> 32);
+        return (words[1] & 0xffff) == u32(kBlocks >> 32) && Inside(Address(words[0]));
     }
-    static bool Inside(u64 address) { return address >= kBlocks && address < kBlocksEnd; }
+    static bool Inside(u64 address) { return Slot(address) >= 0; }
     void CopyPage(u64 page, u64 to, const std::set<u64>& reached);
     static void Turn(u32* words, size_t count, u64 to, const std::set<u64>& reached);
     void Enter(u64 at, u64 to, const std::set<u64>& reached);
@@ -122,7 +144,7 @@ struct Blocks {
     u64 There(u64 address, u64 label) const {
         const auto job = job_of.find(label);
         const auto copy = job == job_of.end() ? copies.end() : copies.find(job->second);
-        return copy == copies.end() || !copy->second.pages.contains(address & ~u64{4095}) ? address : copy->second.to + (address - kBlocks);
+        return copy == copies.end() || !copy->second.pages.contains(address & ~u64{4095}) ? address : copy->second.to + In(address);
     }
     /// The job's words in its queue's ring, changed to where its copy is.
     void Move(std::vector<u32>& ring, u64 event);
@@ -253,7 +275,7 @@ void Put(u64 address, const void* data, u64 bytes, const u32* ring = nullptr) {
             }
         } else if (g_blocks.on && (address < Blocks::kAt || address >= Blocks::kAt + Blocks::kSize)) {
             for (u64 of = first; of < at; of += 4) {
-                if (word(of) >= u32(kBlocks) && word(of) < u32(kBlocksEnd - 1)) g_blocks.entries.push_back(address + of);
+                if (Blocks::Inside(Blocks::Address(word(of)))) g_blocks.entries.push_back(address + of);
                 if ((word(of) & 0xffff) == u32(kBlocks >> 32) && ((address + of) & 4095) != 0) g_blocks.entries.push_back(address + of - 4);
             }
         }
@@ -292,7 +314,7 @@ void Blocks::Move(std::vector<u32>& ring, u64 event) {
                 const u64 page = PageOf(two[0]);
                 if (opened.insert(page).second) open.push_back(page);
                 reached.insert(page);
-                if (page + 4096 < kBlocksEnd) reached.insert(page + 4096); // (what begins near a page's end goes on in the next)
+                if (Inside(page + 4096)) reached.insert(page + 4096); // (what begins near a page's end goes on in the next)
                 if (from != 0) there.push_back(from + i * 4);
             } else if ((two[0] & 0xffffff00) == 0xc0023f00 && i + 3 < count) { // a call
                 const u64 address = two[1] | u64{word(i + 2) & 0xffff} << 32;
@@ -316,7 +338,7 @@ void Blocks::Move(std::vector<u32>& ring, u64 event) {
         ++without;
         return;
     }
-    const u64 to = kAt + u64{jobs++} * kEach % kSize;
+    const u64 to = kAt + u64{jobs++} % (kSize / each) * each;
     for (const u64 page : reached) CopyPage(page, to, reached);
     Turn(ring.data(), ring.size(), to, reached);
     for (const u64 at : there) Enter(at, to, reached);
@@ -339,7 +361,7 @@ void Blocks::Enter(u64 at, u64 to, const std::set<u64>& reached) {
 void Blocks::Turn(u32* words, size_t count, u64 to, const std::set<u64>& reached) {
     for (size_t i = 0; i + 1 < count; ++i) {
         if (!Points(words + i) || !reached.contains(PageOf(words[i]))) continue;
-        const u64 now = to + ((kBlocks & ~u64{0xffffffff} | words[i]) - kBlocks);
+        const u64 now = to + In(Address(words[i]));
         words[i] = u32(now), words[i + 1] = (words[i + 1] & ~0xffffu) | u32(now >> 32);
     }
 }
@@ -348,7 +370,7 @@ void Blocks::CopyPage(u64 page, u64 to, const std::set<u64>& reached) {
     alignas(64) std::array<u32, 1024> copy;
     std::memcpy(copy.data(), reinterpret_cast<const void*>(page), sizeof(copy));
     Turn(copy.data(), copy.size(), to, reached);
-    Put(to + (page - kBlocks), copy.data(), sizeof(copy));
+    Put(to + In(page), copy.data(), sizeof(copy));
     ++pages;
 }
 
@@ -365,11 +387,11 @@ void Blocks::Tables() {
         if (!Points(words.data()) || words[1] >> 16 == 0) continue; // (without a stride: the game's own books)
         found.push_back(at);
         for (const u64 page : {PageOf(words[0]), PageOf(words[0]) + 4096}) {
-            if (page < kBlocksEnd) reached.insert(page);
+            if (Inside(page)) reached.insert(page);
         }
     }
     if (found.empty()) return;
-    const u64 to = kAt + u64{jobs++} * kEach % kSize;
+    const u64 to = kAt + u64{jobs++} % (kSize / each) * each;
     for (const u64 page : reached) CopyPage(page, to, reached);
     for (const u64 at : found) {
         Enter(at, to, reached);
@@ -1080,6 +1102,18 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::vector<std::pair<double, std::array<u64, 4>>> longest;
     for (const auto& [place, sum] : who) longest.emplace_back(sum.first, place);
     std::ranges::sort(longest, std::greater{});
+    // The same by queue and by what the memory is.
+    std::map<std::pair<u64, std::string>, std::pair<double, u32>> kinds;
+    for (const auto& [place, sum] : who) {
+        const u64 at = place[0] << 12;
+        const char* const what = at >= kFrameMemory && at < kFrameMemoryEnd ? "a picture's data" : at >= kJobHeap && at < kJobHeapEnd ? "the job heap" : at >= kRain && at < kRainEnd ? "the rain's" : at >= kSpray && at < kSprayEnd ? "the spray's" : "else";
+        auto& of_kind = kinds[{place[1], what}];
+        of_kind.first += sum.first, of_kind.second += sum.second;
+    }
+    std::vector<std::pair<double, std::string>> told_kinds;
+    for (const auto& [kind, sum] : kinds) told_kinds.emplace_back(sum.first / (picture > 20 ? picture - 20 : picture), "queue " + std::to_string(kind.first) + ", " + kind.second + ", " + std::to_string(sum.second) + " times");
+    std::ranges::sort(told_kinds, std::greater{});
+    for (size_t i = 0; i < std::min<size_t>(told_kinds.size(), 16); ++i) std::printf("waits: %.2f ms a picture for %s\n", told_kinds[i].first, told_kinds[i].second.c_str());
     for (size_t i = 0; i < std::min<size_t>(longest.size(), 24); ++i) {
         const auto& [ms, place] = longest[i];
         std::printf("  waited %.2f ms a picture, %u times, to write at %#llx, for queue %llu, %llu pictures ago, from %llu\n", ms / (picture > 20 ? picture - 20 : picture), who[place].second, place[0] << 12, place[1], place[2], place[3]);
@@ -1109,6 +1143,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             const double* const its = answers.data() + queue * 4;
             if (its[0] >= of * 0.5) std::printf("answer of queue %u: %.1f a picture; %.2f ms each: %.2f to the decoder, %.2f to the recorder, %.2f until it has come\n", queue, its[0] / of, its[1] + its[2] + its[3], its[1], its[2], its[3]);
         }
+        std::fflush(stdout), guest.went(of);
         std::printf("pace: the Vulkan thread waited %.2f ms a picture for commands, %.2f for a chunk; the command thread %.2f for the recorder\n", w[5] / of, w[6] / of, w[7] / of);
     }
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
@@ -1124,7 +1159,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         for (size_t i = 20; i < std::min(done.size(), recorded.size()); ++i) {
             const std::array<double, 4> now{ms(handed_in[i]) - ms(first_in[i]), ms(recorded[i]) - ms(handed_in[i]), ms(done[i]) - ms(recorded[i]), ms(done[i]) - ms(done[i - 1])};
             for (size_t of = 0; of < now.size(); ++of) parts[of].push_back(now[of]);
-            if (i < 36) std::printf("way %zu: %.1f | %.1f | %.1f | %.1f | %.1f\n", i, ms(first_in[i]), now[0], now[1], now[2], now[3]);
+            std::printf("way %zu: %.1f | %.1f | %.1f | %.1f | %.1f\n", i, ms(first_in[i]), now[0], now[1], now[2], now[3]);
         }
         for (auto& part : parts) std::ranges::sort(part);
         std::printf("way, the middle one of each from picture 20 on: %.1f | %.1f | %.1f | %.1f\n", parts[0][parts[0].size() / 2], parts[1][parts[1].size() / 2], parts[2][parts[2].size() / 2], parts[3][parts[3].size() / 2]);
