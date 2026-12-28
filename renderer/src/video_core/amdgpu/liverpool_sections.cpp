@@ -127,9 +127,11 @@ struct Liverpool::Sections {
     std::vector<u32> arms{};  ///< in turns: how many record together in each, the fewest first
     std::vector<u32> windows{}; ///< or, with always as many recorders: SHADGT_READ_AHEAD_TURNS, read_ahead_window in each
     u32 Turns() const noexcept {
+        if (share_turns) return 2;
         return u32(windows.empty() ? arms.size() : windows.size());
     }
     std::string ArmName(u32 arm) const {
+        if (share_turns) return arm ? "display shared" : "display alone";
         if (!windows.empty()) return fmt::format("window {} ms", windows[arm]);
         return arms[arm] == 1 ? std::string{"one recorder"} : fmt::format("{} together", arms[arm]);
     }
@@ -167,6 +169,8 @@ struct Liverpool::Sections {
     u32 depth_use{}, mrt_mask{}, pass_key{};
     SectionCut bad_target{}; ///< why no section draws into these targets
     bool plain_display{}; ///< PERF-SGT-528: asked each picture
+    bool share_turns{};     ///< SHADGT_SHARE_DISPLAY=4, always with as many recorders: every other 16 pictures without
+    bool share_now{true};
     const bool share_depth_alone = [] {
         const char* const env = std::getenv("SHADGT_SHARE_DISPLAY");
         return !(env && (*env == '0' || *env == '2'));
@@ -311,7 +315,7 @@ SectionCut Liverpool::CutByRegisters(bool direct_draw) {
         // PERF-SGT-528: what writes no colour does not draw into the display that is still set from before (a shadow map's 122 draws in GT7's race), and
         // on a plain screen the HUD's 320 are draws like others.
         const bool draws_there = (regs.color_target_mask.raw & 0xf) != 0;
-        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address()) && (draws_there ? !s.plain_display : !s.share_depth_alone)
+        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address()) && (draws_there ? !s.plain_display : !(s.share_depth_alone && s.share_now))
                            ? SectionCut::Display
                        : (s.smooth_mirror || (s.test & 8) != 0) && Vulkan::SmoothMirror::Is(regs) ? SectionCut::SmoothMirror
                        : (s.test & 16) != 0 && cb && cb.NumSamples() > 1 && last_cb_extent[0].width <= 1024 &&
@@ -917,6 +921,8 @@ void Liverpool::MakeSections() {
         }
     }
     read_ahead_in_turns = !sections->windows.empty();
+    const char* const share = std::getenv("SHADGT_SHARE_DISPLAY");
+    sections->share_turns = share && *share == '4' && sections->arms.size() == 1 && sections->windows.empty();
     sections->in_turns = sections->Turns() > 1;
     sections->turns = FrameTurns{sections->Turns(), 16};
     sections->pairs = TurnPairs{16, sections->Turns()};
@@ -1014,13 +1020,14 @@ void Liverpool::SectionFrame() {
     const auto now = std::chrono::steady_clock::now();
     if (s.tests.size() > 1) NextTest(now);
     s.on_frames += s.on; // the one that just ended
-    if (const bool plain = Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display) {
-        EndSection(SectionCut::Display);
-        s.plain_display = plain, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
-    }
     const u32 arm = s.in_turns ? s.turns.Begin(frames_decoded, now) : 0;
+    const bool share = !s.share_turns || arm == 1;
+    if (const bool plain = share && Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display || share != s.share_now) {
+        EndSection(SectionCut::Display);
+        s.plain_display = plain, s.share_now = share, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
+    }
     if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
-    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() ? s.arms[arm] : s.arms[0];
+    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns ? s.arms[arm] : s.arms[0];
     if (s.on && together != s.together) EndSection(SectionCut::Turn);
     s.together = together;
     const bool on = together > 1;
