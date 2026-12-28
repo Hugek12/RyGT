@@ -211,6 +211,28 @@ void NativeRenderer::ReplayNoteSourceIn(VAddr address, u64 size, u32 bound, u64 
 }
 [[maybe_unused]] static const bool g_prints_too = (ReplayRecord::Flight::g_print = &NotePrint, true);
 
+void NativeRenderer::ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) noexcept {
+    if (!ReplayQuiet()) ReplayNoteReadIn(address, size, write, program, frame);
+}
+void NativeRenderer::ReplayNoteBound(VAddr base, u64 size, u32 records, u64 program, u64 frame) noexcept {
+    ReplayNoteRead(base, records == UINT32_MAX ? std::min<u64>(size, ReplayOpenRead) : size, false, program, frame);
+}
+void NativeRenderer::ReplayNoteBuffer(bool bindable, VAddr base, u64 size, u32 records, bool written, const Shader::Info& stage, u64 frame) noexcept {
+    if (ReplayQuiet()) return;
+    if (bindable) ReplayNoteReadIn(base, !written && records == UINT32_MAX ? std::min<u64>(size, ReplayOpenRead) : size, written, stage.pgm_hash, frame);
+    for (const u64 from : stage.flattened_ud_src) {
+        if (from > 0x100000000) ReplayNoteReadIn(from & ~u64{4095}, 4096, false, stage.pgm_hash, frame);
+    }
+}
+void NativeRenderer::ReplayNoteCards(const std::pair<VAddr, u64>* writes, size_t count) noexcept {
+    for (size_t i = 0; i < count; ++i) ReplayNoteCard(writes[i].first, writes[i].second, false);
+}
+void NativeRenderer::ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) noexcept {
+    if (!ReplayQuiet()) ReplayNoteSourceIn(address, size, bound, program);
+}
+void NativeRenderer::ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) noexcept {
+    if (!ReplayQuiet()) ReplayNotePictureIn(entry, write, program, frame);
+}
 void NativeRenderer::ReplayNoteQuick(VAddr address, u64 size, u64 frame) noexcept {
     ReplayNoteRead(address, size, false, ReplayAnyRead, frame);
 }

@@ -2385,9 +2385,7 @@ public:
     /// A flight needs none of the notes the careful run is there for: they took the recorder 1 to 2 ms a picture of it.
     static inline std::atomic<bool> replay_quiet{false};
     static bool ReplayQuiet() noexcept { return replay_quiet.load(std::memory_order_relaxed); }
-    static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) {
-        if (!ReplayQuiet()) ReplayNoteReadIn(address, size, write, program, frame);
-    }
+    [[gnu::noinline]] static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame) noexcept;
     static void ReplayNoteReadIn(VAddr address, u64 size, bool write, u64 program, u64 frame);
     /// The same in the hottest functions, without a branch in them: with one their speed profile (pgo/renderer.profdata) could not be made in the replay.
     [[gnu::noinline]] static void ReplayNoteQuick(VAddr address, u64 size, u64 frame) noexcept;
@@ -2395,13 +2393,13 @@ public:
     /// Of a read through a bare pointer, which has no end of its own: what is taken for read.
     static constexpr u64 ReplayOpenRead = 64_KB;
     static constexpr u64 ReplayAnyRead = 0x5eed; ///< for a program: a read as NoteGraphicsUse hears of it
-    static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) {
-        if (!ReplayQuiet()) ReplayNoteSourceIn(address, size, bound, program);
-    }
+    /// What BindBuffers binds: `records` of its V#, ~0 without an end; and the pages its program's arguments were read from.
+    [[gnu::noinline]] static void ReplayNoteBound(VAddr base, u64 size, u32 records, u64 program, u64 frame) noexcept;
+    [[gnu::noinline]] static void ReplayNoteBuffer(bool bindable, VAddr base, u64 size, u32 records, bool written, const Shader::Info& stage, u64 frame) noexcept;
+    [[gnu::noinline]] static void ReplayNoteCards(const std::pair<VAddr, u64>* writes, size_t count) noexcept;
+    [[gnu::noinline]] static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program) noexcept;
     static void ReplayNoteSourceIn(VAddr address, u64 size, u32 bound, u64 program);
-    static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) {
-        if (!ReplayQuiet()) ReplayNotePictureIn(entry, write, program, frame);
-    }
+    [[gnu::noinline]] static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame) noexcept;
     static void ReplayNotePictureIn(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
     static void ReplayMarkRead(VAddr address, u64 size, bool card = true) noexcept;
     static bool ReplayCardReads(VAddr page) noexcept;
@@ -2412,8 +2410,8 @@ public:
     int ReplayCardMemory(void (*sink)(void* context, u64 address, const u8* bytes, u64 size, u64 kind), void* context, u32& left_out); ///< ryty_replay_card.cpp
     u64 ReplaySections() const noexcept { return sections_ever; } ///< passes several recorders took part in, or could
     /// Not `exact`: a shader may write anywhere in the range, and in a large one hardly does.
-    static void ReplayNoteCard(VAddr address, u64 size, bool exact); ///< the card writes there: a page is its own until the game writes it again
-    static void ReplayNoteGame(VAddr begin, VAddr end);
+    [[gnu::noinline]] static void ReplayNoteCard(VAddr address, u64 size, bool exact) noexcept; ///< the card writes there: a page is its own until the game writes it again
+    [[gnu::noinline]] static void ReplayNoteGame(VAddr begin, VAddr end) noexcept;
     static bool ReplayCardWrote(VAddr page, bool or_may = false);
     bool ReplayLeavesOut(u64 program); ///< asked for with ryty-replay --without
     static bool ReplayListsUses() noexcept; ///< RYTY_REPLAY_USES=<file>

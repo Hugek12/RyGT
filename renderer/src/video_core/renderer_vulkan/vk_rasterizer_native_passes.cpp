@@ -201,7 +201,7 @@ NativeRenderer::Stream& NativeRenderer::Begin() {
     s.run_queue = ~0u; // PERF-SGT-245
     s.run_texels.Clear(); // PERF-GT7-057
     GpuTimeBegin(s); // DIAG-GT7-001: the first segment is the wait for earlier GPU work
-#ifdef RYGT_REPLAY // DIAG-SGT-522: more for the card
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN) // DIAG-SGT-522: more for the card
     if (static const u64 more = u64(ReplayTest::SlowBy(ReplayTest::Stage::Card) * 1024) * 1024; more != 0) {
         static const auto scratch = device->CreateBuffer({.size = more, .usage = Native::Rhi::BufferUsageTransferDst, .memory = Native::Rhi::MemoryKind::DeviceLocal, .name = "replay slow"});
         if (scratch) {
@@ -539,7 +539,7 @@ void NativeRenderer::GpuTimeCollect() {
         if (result == vk::Result::eNotReady) {
             break; // the GPU has not run it yet (later lists come after it)
         }
-#ifdef RYGT_REPLAY // DIAG-SGT-522: how long the card has worked
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN) // DIAG-SGT-522: how long the card has worked
         if (result == vk::Result::eSuccess && t.used >= 2) {
             auto& its = ReplayRecord::g_card_time[t.compute ? 1 : 0];
             const u64 from = stamps[0], to = stamps[t.used - 1];

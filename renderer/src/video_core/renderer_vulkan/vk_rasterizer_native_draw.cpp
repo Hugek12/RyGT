@@ -6703,7 +6703,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                      &b.push.buf_offsets[Shader::PushData::Sample0OffsetsByte]);
             }
         };
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         if (ReplayLeavesOut(std::hash<GraphicsPipelineKey>{}(pipeline->GetGraphicsKey()))) return;
         if (ReplayListsUses()) {
             const auto* const fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -6744,7 +6744,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         } else {
             const WetQuery wet_query{*this};
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
             const PixelCount pixel_count{*this, *pipeline, is_indexed, index_offset};
 #endif
             numbers = cmdbuf.drawKept({regs.num_indices, instances, instance_offset, s32(vertex_offset), is_indexed}, numbers_at);

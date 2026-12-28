@@ -255,7 +255,7 @@ bool NotesCard() {
 }
 } // namespace
 
-void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) {
+void NativeRenderer::ReplayNoteCard(VAddr address, u64 size, bool exact) noexcept {
     ReplayRecord::Flight::Used(address, size);
     ReplayRecord::Flight::CardWrites(address, size);
     if (size == 0 || !NotesCard()) return;
@@ -276,7 +276,7 @@ bool NativeRenderer::ReplayCardWrote(VAddr page, bool or_may) {
     return it->second.written.test(at) || (or_may && it->second.may.test(at));
 }
 
-void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) {
+void NativeRenderer::ReplayNoteGame(VAddr begin, VAddr end) noexcept {
     if (!NotesCard()) return;
     std::scoped_lock lock{g_card_pages.mutex};
     g_card_pages.ForEachGroup(begin, end, [](u64 group, const std::bitset<512>& pages) {

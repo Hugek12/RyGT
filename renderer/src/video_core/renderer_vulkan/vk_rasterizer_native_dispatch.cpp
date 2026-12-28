@@ -175,10 +175,10 @@ static std::optional<u64> SameTexelKey(const Shader::Info& cs,
 
 void NativeRenderer::GpuWrote(VAddr address, u64 size, const std::array<u32, 2>* pattern,
                               bool exact) {
+    const u64 clock = ++write_clock; // NAT-148: when the memory was rewritten
 #ifdef RYGT_REPLAY
     ReplayNoteCard(address, size, exact); // DIAG-SGT-522
 #endif
-    const u64 clock = ++write_clock; // NAT-148: when the memory was rewritten
     // PERF-GT7-909: a job beside the drawing doesn't end its pass, nor does a fill or copy the processor makes. If it writes where a target of
     // that pass lies, the next draw notes its writes anew. (While a lane is recorded the graphics list is the other stream.)
     if (auto& kept = in_async ? Ctx().async_stream.kept_pass : Ctx().stream.kept_pass; kept.registers != 0) {
@@ -1043,7 +1043,7 @@ void NativeRenderer::DispatchDirect() {
     LeanTimer lean_timer{&Native::DrawTicks::dispatches, Native::MemoLeanDispatchTicks}; // PERF-SGT-472
     Native::MemoCount(Native::MemoLeanDispatches);
     AmdGpu::RecorderParts::Scope recorder_part{AmdGpu::RecorderParts::Part::Dispatches};
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     ReplayRecord::Flight::JobTime job_time; // DIAG-SGT-522
 #endif
 #if !defined(NDEBUG)
@@ -1088,7 +1088,7 @@ void NativeRenderer::DispatchDirect() {
             pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,
             reinterpret_cast<std::uintptr_t>(pipeline), 0);
 #endif
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     if (ReplayLeavesOut(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash)) return; // DIAG-SGT-522
     if (ReplayListsUses()) ReplayNoteUse(frame, 'c', pipeline->KeyHash(), pipeline->GetStage(Shader::SwStage::Compute).pgm_hash, nullptr);
 #endif
@@ -1108,14 +1108,14 @@ void NativeRenderer::DispatchDirect() {
     }
 #endif
     const bool may_repeat = RepeatedJobs() != 0 && RytyVr::Ab::Side('j') && RepeatsJobs(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash);
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     {
         const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
         job_time.program = cs.pgm_hash, job_time.parts = u32(cs.buffers.size()) | u32(cs.images.size()) << 8;
     }
 #endif
     if (may_repeat && RepeatJob(*pipeline, cs_program.dim_x, cs_program.dim_y, cs_program.dim_z)) { // PERF-GT7-835
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         job_time.repeated = true;
 #endif
         Report();
@@ -1181,14 +1181,14 @@ void NativeRenderer::DispatchDirect() {
     } recent_scope{all_pages_recent};
 #endif
     {
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         const ReplayRecord::Flight::JobPart job_part{5}; // DIAG-SGT-522
 #endif
         BindStagesStable(pipeline->GetStages(), regs, true, b);
     }
     u64 bound_regions = regions_taken_in; // PERF-GT7-833: a job without a plan of its own is bound anew when they change after this
     {
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         const ReplayRecord::Flight::JobPart job_part{3}; // DIAG-SGT-522
 #endif
         WritebacksAfterSide(b);
@@ -1288,7 +1288,7 @@ void NativeRenderer::DispatchDirect() {
     }
     if (b.region_writeback) ValidateRegionPlan(*b.region_writeback);
     const u64 program = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     job_time.Bound();
 #endif
     // PERF-SGT-496: on the second queue what was recorded for this job ran before the whole list.

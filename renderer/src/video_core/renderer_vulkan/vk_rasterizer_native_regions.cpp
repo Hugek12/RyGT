@@ -9,7 +9,7 @@ namespace Vulkan {
 
 /// DIAG-SGT-522 (RYTY_REPLAY_EVENTS=1): where the recorder makes and drops its own copies of the game's memory.
 static void ReplayEvent([[maybe_unused]] const char* what, [[maybe_unused]] VAddr begin, [[maybe_unused]] VAddr end, [[maybe_unused]] u64 taken = 0) {
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     static const bool on = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
     if (on) std::fprintf(stderr, "[event] %s %llx to %llx, %llu taken in\n", what, (unsigned long long)begin, (unsigned long long)end, (unsigned long long)taken);
 #endif

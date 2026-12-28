@@ -1271,7 +1271,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
         if (Vulkan::RytyVr::SkipMirrorDraw(target.width, target.height)) {
             return;
         }
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         { // DIAG-SGT-522
             const auto& colour = regs.color_buffers[0];
             if (direct_draw && Vulkan::ReplayRecord::Flight::ShowsNothing((regs.color_target_mask.raw & 0xf) != 0 && colour ? colour.Address() : 0, regs.depth_buffer.DepthValid() ? regs.depth_buffer.DepthAddress() : 0,
@@ -4024,7 +4024,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             case PM4ItOpcode::MemSemaphore: {
                 const auto* mem_semaphore = reinterpret_cast<const PM4CmdMemSemaphore*>(header);
+#ifndef RYGT_REPLAY_TRAIN
                 RYTY_JOURNAL(Refuse("a memory semaphore")); // DIAG-SGT-522
+#endif
                 if (mem_semaphore->IsSignaling()) {
                     Record([semaphore = *mem_semaphore] { semaphore.Signal(); }, "memory semaphore");
                 } else {
@@ -4079,7 +4081,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     }
                     YIELD_GFX();
                 }
+#ifndef RYGT_REPLAY_TRAIN
                 RYTY_JOURNAL(Rewind(0, live_dcb.data() + rewind_offset, live_dcb.size() - rewind_offset, rewind_waited)); // DIAG-SGT-522
+#endif
                 if (rewind_waited) {
                     RecordFrontendWait(FrontendWait::GfxRewind, reinterpret_cast<uintptr_t>(header),
                                        rewind_start);
@@ -5007,7 +5011,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
         case PM4ItOpcode::MemSemaphore: {
             const auto* mem_semaphore = reinterpret_cast<const PM4CmdMemSemaphore*>(header);
+#ifndef RYGT_REPLAY_TRAIN
                 RYTY_JOURNAL(Refuse("a memory semaphore")); // DIAG-SGT-522
+#endif
             if (mem_semaphore->IsSignaling()) {
                 Record([semaphore = *mem_semaphore] { semaphore.Signal(); }, "memory semaphore");
             } else {

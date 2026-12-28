@@ -367,7 +367,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
     }
     const CbDbExtent target = (regs.color_target_mask.raw & 0xf) != 0 ? last_cb_extent[0] : last_db_extent;
     if (Vulkan::RytyVr::SkipMirrorDraw(target.width, target.height)) return;
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     { // DIAG-SGT-522
         const auto& colour = regs.color_buffers[0];
         if (direct_draw && Vulkan::ReplayRecord::Flight::ShowsNothing((regs.color_target_mask.raw & 0xf) != 0 && colour ? colour.Address() : 0, regs.depth_buffer.DepthValid() ? regs.depth_buffer.DepthAddress() : 0,
