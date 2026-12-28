@@ -43,6 +43,7 @@ struct Tape {
     u64 again = 0;        ///< words that were right already
     u64 not_followed = 0; ///< writes over what no label has followed yet
     std::vector<std::pair<u32, std::array<u64, 64>>> through; ///< by submission: how far the decoder was with each queue
+    std::map<u32, u64> by_itself; ///< by drawing: how far the decoder comes with it before the jobs behind it are there
     std::array<u64, 64> before{}; ///< in the pictures before this one
     u32 submission = 0;
     u32 drawing = 0; ///< the last one that was
@@ -594,6 +595,11 @@ void TapeSubmission(const Guest& guest) {
 void TapePicture(const Guest& guest) {
     if (!g_tape.on) return;
     for (u32 of = 0; of < g_tape.before.size(); ++of) g_tape.before[of] += guest.progress(of);
+    // A drawing is still being decoded when the next job is handed in: two fifths in, it waits for jobs that come behind it. A flight took
+    // that for all, and showed the picture before its display was drawn. All of it is what the queue has come to at the picture's end.
+    if (const auto drawn = std::ranges::find(g_tape.through, g_tape.drawing, [](const auto& entry) { return entry.first; }); drawn != g_tape.through.end()) g_tape.by_itself[g_tape.drawing] = drawn->second[0];
+    static const bool all_of_it = [] { const char* const env = std::getenv("RYTY_REPLAY_COUNTS"); return !env || *env != '0'; }();
+    for (auto entry = g_tape.through.rbegin(); all_of_it && entry != g_tape.through.rend() && entry->first >= g_tape.drawing; ++entry) entry->second[0] = g_tape.before[0];
     g_tape.picture_before = std::exchange(g_tape.picture_end, g_tape.submission);
     auto& labels = g_tape.labels.emplace_back();
     for (u32 of = 0; of < labels.size(); ++of) labels[of] = guest.labels_come(of);
@@ -844,12 +850,14 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         const u32 from = step.from & 7;
         return need.queue == 0 && need.number > before && (from == 1 || step.until == 0);
     };
-    /// Until the command thread has read all of the drawing handed in last.
-    const auto wait_decoded = [&] {
+    /// Until the command thread has read the drawing handed in last: all of it, or as much as it can without the jobs behind it.
+    const auto wait_decoded = [&](bool all) {
         const auto drawn_to = std::ranges::find(g_tape.through, drawing_before, [](const auto& entry) { return entry.first; });
         if (drawing_before == 0 || drawn_to == g_tape.through.end()) return;
+        const auto first = g_tape.by_itself.find(drawing_before);
+        const u64 to = all || first == g_tape.by_itself.end() ? drawn_to->second[0] : first->second;
         const auto from = Clock::now();
-        while (guest.progress(0) < drawn_to->second[0] && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
+        while (guest.progress(0) < to && Clock::now() - from < std::chrono::milliseconds{options.limit_ms}) YieldProcessor();
         waited_flips += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
     };
     const auto wait_jobs = [&](u32 submission, u32 unless) {
@@ -948,7 +956,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             // As GT7's submit thread: with this drawing handed in it waits for the one before, and only then is the picture after this
             // one built, in that one's memory (Complete in gt7_late_frames.cpp). What the decoder reads there is in no note of ours.
             wait_for(std::exchange(drawing_before, step.number), waited_pace, guest.through);
-            if (strict & 16) wait_decoded();
+            if (strict & 16) wait_decoded(false);
             break;
         }
         case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
@@ -956,7 +964,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
             // (Gt7LateFrames::EndsAtDecode). Shown before, the last of it was missing: the display with the speed and the map.
-            wait_decoded();
+            wait_decoded(true);
             guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
             drawn = false;
