@@ -8,6 +8,9 @@
 
 #ifdef RYGT_REPLAY
 
+#include <vector>
+#include <mutex>
+#include <array>
 #include <filesystem>
 
 #include "common/types.h"
@@ -52,6 +55,15 @@ void ResetProgress() noexcept;
 /// that comes is the renderer's affair: with the card's work or, for a compute queue's, often before. So while the series is played
 /// carefully each piece of the game's memory notes the label that comes next on the queue that uses it, and in the flight that one is
 /// waited for, no more.
+/// With SHADGT_DIAG_GPU_TIME=1: what the card's own clock says of the lists it has run, of the drawing's queue and of the compute queue.
+struct CardTime {
+    double busy_ms = 0, window_ms = 0; ///< in lists; from the first one's begin to the last one's end
+    u64 first = 0, last = 0, lists = 0;
+    std::vector<float> gaps; ///< ms between two lists with nothing on this queue
+};
+extern std::array<CardTime, 2> g_card_time;
+extern std::mutex g_card_time_mutex;
+
 namespace Flight {
 void Note(bool on) noexcept;
 void Used(VAddr address, u64 size) noexcept;                   ///< by the job the recorder is at
@@ -63,7 +75,8 @@ void NextPicture() noexcept;
 /// Words the card had left and the game has written since, with nothing changed: submission, address, value of each (of the careful run).
 u64 Left(const u64** words) noexcept;
 void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
-bool CardWroteNow(VAddr address) noexcept; ///< in this picture, by 64 bytes
+bool CardWroteNow(VAddr address) noexcept;
+bool CardWroteLately(VAddr address) noexcept; ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;
 /// The labels a submission has to have seen: of the jobs of other compute queues that wrote last what it uses. By queue: 64 numbers.

@@ -812,6 +812,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     Sampler sampler;
     u32 picture = 0;
     const auto began = Clock::now();
+    auto from_20 = began; ///< the 20th picture was handed in
     std::map<std::string, double> work_before;
     std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
     double waited_jobs = 0, waited_flips = 0;
@@ -1043,7 +1044,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
-            if (++picture == 20) work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
+            if (++picture == 20) guest.times(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
             stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
@@ -1077,6 +1078,21 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::printf("%.1f KB a picture were read where the card had written for an earlier one; %llu words of it were other here and put right\n", double(left_known) / 256 / picture, left_other);
     std::printf("%.1f KB a picture of spray and rain were left to the card\n", double(own_words) / 256 / picture);
     for (const auto& line : diary) std::printf("%s\n", line.c_str());
+    if (picture > 24) { // who had work all the time sets the pace
+        std::array<double, 18> now{};
+        guest.times(now.data(), 0);
+        const double of = picture - 20, span = std::chrono::duration<double, std::milli>(Clock::now() - from_20).count() / of;
+        std::printf("pace: %.2f ms a picture from the 20th on\n", span);
+        for (u32 queue = 0; queue < 2 && now[queue * 5 + 1] > 0; ++queue) {
+            const double* const its = now.data() + queue * 5;
+            std::printf("pace: the card's %s queue: at work %.2f ms a picture, %.0f %% of the time; %.1f lists; nothing to do %.2f ms in gaps under 0.1 ms, %.2f in longer ones\n", queue ? "compute" : "drawing", its[0] / of,
+                        its[0] * 100 / its[1], its[2] / of, its[3] / of, its[4] / of);
+        }
+        const double* const w = now.data() + 10;
+        std::printf("pace: the main recorder waited %.2f ms a picture for draws (%.2f in a shared pass, %.2f for the others at its end, %.2f alone in one); all of them %.2f for room in the ring\n", (w[0] + w[1] + w[3]) / of, w[1] / of, w[2] / of, w[3] / of,
+                    w[4] / of);
+        std::printf("pace: the Vulkan thread waited %.2f ms a picture for commands, %.2f for a chunk; the command thread %.2f for the recorder\n", w[5] / of, w[6] / of, w[7] / of);
+    }
     std::printf("%.0f draws a picture\n", double(guest.draws() - draws_before) / picture);
     std::printf("the recorder was waited for %llu times, %.2f ms a picture\n", waits_made, waited_made / picture);
     // Each picture's way: where a flight is slower than the game it shows which part of it is.

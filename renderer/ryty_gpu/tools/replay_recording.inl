@@ -686,7 +686,7 @@ const std::set<u64>& DrawnPages(const std::filesystem::path& folder) {
 struct Drawn {
     std::vector<u64> ranges = std::vector<u64>(2 * 8192); ///< begin, end; sorted
     u32 count = 0;
-    u64 left = 0; ///< words
+    u64 left = 0, jobs = 0; ///< words; those of jobs' results
     void Look(const Guest& guest) {
         static const bool leave = [] { const char* const env = std::getenv("RYTY_REPLAY_DRAWN"); return !env || *env != '0'; }();
         if (leave) count = guest.drawn(ranges.data(), u32(ranges.size() / 2));
@@ -1183,6 +1183,14 @@ int Play(const Options& options) {
                         if (changed[word] && g_drawn.Holds(at + word * 4)) changed.reset(word), ++g_drawn.left;
                     }
                 }
+                // And what a job of this picture has worked out in the memory for its data: no two pictures share that, and the game's processor has
+                // no part in it. A flight waited for the job, 4 ms a picture, to write what the job had written. RYTY_REPLAY_JOBS=0: as before.
+                static const bool leave_jobs = [] { const char* const env = std::getenv("RYTY_REPLAY_JOBS"); return !env || *env != '0'; }();
+                if (leave_jobs && cards && g_tape.on && at >= kFrameMemory && at < kFrameMemoryEnd) {
+                    for (u32 word = 0; word < 1024; ++word) {
+                        if (changed[word] && guest.card_wrote_lately(at + word * 4)) changed.reset(word), ++g_drawn.jobs;
+                    }
+                }
                 if (changed.none()) continue;
                 if (!waited) {
                     // Work of this queue may stand until something else comes that is still to be handed in: not for long, then.
@@ -1499,7 +1507,8 @@ int Play(const Options& options) {
         g_tape.on = false;
         guest.note(0);
         std::printf("%u jobs got copies of their blocks, %u pages in all, %u had none; %u entries in tables\n", g_blocks.jobs, g_blocks.pages, g_blocks.without, g_blocks.tables);
-        std::printf("%u places of pictures the card has drawn; %.1f KB a picture of changes there were left to it\n", g_drawn.count, double(g_drawn.left) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
+        std::printf("%u places of pictures the card has drawn; %.1f KB a picture of changes there were left to it, and %.1f KB of what its jobs worked out\n", g_drawn.count, double(g_drawn.left) / 256 / std::max<size_t>(g_tape.labels.size(), 1),
+                    double(g_drawn.jobs) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
         std::printf("%.1f KB a picture were right already and are on the tape all the same\n", double(g_tape.again) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
         std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
         struct Held {

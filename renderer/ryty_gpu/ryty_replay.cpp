@@ -23,6 +23,7 @@
 
 #include <xmmintrin.h>
 
+#include "common/thread_waits.h"
 #include "common/logging/log.h"
 #include "common/perf_monitor.h"
 #include "core/guest_hash.h"
@@ -506,8 +507,37 @@ __declspec(dllexport) void RytyReplayNote(int on) {
 __declspec(dllexport) int RytyReplayCardWrote(u64 page) {
     return Vulkan::NativeRenderer::ReplayCardWrote(page) ? 1 : 0;
 }
+__declspec(dllexport) int RytyReplayCardWroteLately(u64 address) {
+    return Vulkan::ReplayRecord::Flight::CardWroteLately(address) ? 1 : 0;
+}
 __declspec(dllexport) int RytyReplayCardWroteNow(u64 address) {
     return Vulkan::ReplayRecord::Flight::CardWroteNow(address) ? 1 : 0;
+}
+/// The card's times since `anew` was asked for last, for each of its two queues: ms at work, ms from first to last, lists, ms of gaps under 0.1,
+/// ms of longer ones; then the threads' waits for one another in ms (Common::ThreadWaits, in its order).
+__declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
+    using namespace Vulkan::ReplayRecord;
+    static const double ticks_a_ms = [] {
+        const auto from = std::chrono::steady_clock::now();
+        const u64 ticks = __rdtsc();
+        while (std::chrono::steady_clock::now() - from < std::chrono::milliseconds{20}) _mm_pause();
+        return double(__rdtsc() - ticks) / std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    }();
+    const auto& w = Common::thread_waits;
+    const std::array<const std::atomic<u64>*, 8> waits{&w.recorder_dry, &w.recorder_chunk, &w.recorder_ends, &w.recorder_alone, &w.recorder_ring, &w.commands_dry, &w.commands_chunk, &w.decoder_drain};
+    static std::array<u64, 8> before{};
+    std::scoped_lock lock{g_card_time_mutex};
+    if (anew) {
+        g_card_time = {};
+        for (size_t i = 0; i < waits.size(); ++i) before[i] = waits[i]->load(std::memory_order_relaxed);
+        return;
+    }
+    for (const CardTime& its : g_card_time) {
+        double small = 0, large = 0;
+        for (const float gap : its.gaps) (gap < 0.1f ? small : large) += gap;
+        *out++ = its.busy_ms, *out++ = its.window_ms, *out++ = double(its.lists), *out++ = small, *out++ = large;
+    }
+    for (size_t i = 0; i < waits.size(); ++i) *out++ = double(waits[i]->load(std::memory_order_relaxed) - before[i]) / ticks_a_ms;
 }
 __declspec(dllexport) u64 RytyReplayLeft(const u64** words) {
     return Vulkan::ReplayRecord::Flight::Left(words);

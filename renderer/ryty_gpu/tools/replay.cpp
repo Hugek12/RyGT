@@ -202,10 +202,12 @@ struct Guest {
     int (*last_use)(u64, u64, u32*){};
     int (*card_wrote)(u64){};
     int (*card_wrote_now)(u64){};
+    int (*card_wrote_lately)(u64){};
     void (*waits_for)(u32, u32*){};
     u32 (*regions)(u64*, u32){};
     u32 (*drawn)(u64*, u32){};
     u64 (*left)(const u64**){};
+    void (*times)(double*, int){};
     void (*make_region)(u64, u64){};
     void (*next_picture)(){};
     void (*submission)(u32){};
@@ -258,10 +260,12 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayLastUse", guest.last_use);
     find(gpu, "RytyReplayCardWrote", guest.card_wrote);
     find(gpu, "RytyReplayCardWroteNow", guest.card_wrote_now);
+    find(gpu, "RytyReplayCardWroteLately", guest.card_wrote_lately);
     find(gpu, "RytyReplayWaitsFor", guest.waits_for);
     find(gpu, "RytyReplayRegions", guest.regions);
     find(gpu, "RytyReplayDrawn", guest.drawn);
     find(gpu, "RytyReplayLeft", guest.left);
+    find(gpu, "RytyReplayTimes", guest.times);
     find(gpu, "RytyReplayMakeRegion", guest.make_region);
     find(gpu, "RytyReplayNextPicture", guest.next_picture);
     find(gpu, "RytyReplaySubmission", guest.submission);

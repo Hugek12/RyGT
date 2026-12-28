@@ -5,6 +5,9 @@
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "common/read_once.h"
+#ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_record.h"
+#endif
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 
 namespace Vulkan {
@@ -409,8 +412,8 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GridScratch(const Shad
 bool NativeRenderer::GpuTimeOn() {
     static constinit Common::ReadOnce<bool> on_once;
     const bool on = on_once([] {
-#ifdef RYGT_VR_DEV
-        const char* env = std::getenv("SHADGT_DIAG_GPU_TIME"); // the VR test build too
+#if defined(RYGT_VR_DEV) || defined(RYGT_REPLAY)
+        const char* env = std::getenv("SHADGT_DIAG_GPU_TIME"); // the VR test build too, and the replay
 #else
         const char* env = Common::DiagEnv("SHADGT_DIAG_GPU_TIME");
 #endif
@@ -512,6 +515,17 @@ void NativeRenderer::GpuTimeCollect() {
         if (result == vk::Result::eNotReady) {
             break; // the GPU has not run it yet (later lists come after it)
         }
+#ifdef RYGT_REPLAY // DIAG-SGT-522: how long the card has worked
+        if (result == vk::Result::eSuccess && t.used >= 2) {
+            auto& its = ReplayRecord::g_card_time[t.compute ? 1 : 0];
+            const u64 from = stamps[0], to = stamps[t.used - 1];
+            std::scoped_lock lock{ReplayRecord::g_card_time_mutex};
+            if (its.first == 0) its.first = from, its.last = from;
+            if (from > its.last) its.gaps.push_back(float(double(from - its.last) * period_ms));
+            its.busy_ms += double(to - std::max(from, std::min(its.last, to))) * period_ms;
+            its.last = std::max(its.last, to), its.window_ms = double(its.last - its.first) * period_ms, ++its.lists;
+        }
+#endif
         if (result == vk::Result::eSuccess && t.compute) { // DIAG-GT7-819
             static u64 from = 0;
             if (t.frame >= from + 600) from = t.frame;

@@ -927,6 +927,9 @@ void Count(u32 queue) {
 
 } // namespace
 
+std::array<CardTime, 2> g_card_time;
+std::mutex g_card_time_mutex;
+
 namespace Flight {
 void Note(bool on) noexcept {
     static const bool tables = [] { const char* const env = std::getenv("RYTY_REPLAY_TABLES"); return !env || *env != '0'; }();
@@ -1084,6 +1087,15 @@ void CardWrites(VAddr address, u64 size) noexcept {
 }
 void NextPicture() noexcept {
     g_picture_now.fetch_add(1);
+}
+/// In this picture or the one before: jobs handed in behind a picture's drawing are the next one's already.
+bool CardWroteLately(VAddr address) noexcept {
+    if (!g_card_wrote.pages || address >= kUsedEnd) return false;
+    const u32 now = g_picture_now.load(std::memory_order_relaxed);
+    const u32 page = g_card_wrote.pages[address >> 12].load(std::memory_order_relaxed);
+    const u32 fine = g_card_wrote.there[address >> 20].load(std::memory_order_acquire) ? g_card_wrote.fine[address >> kLine].load(std::memory_order_relaxed) : 0;
+    const u32 wrote = std::max(page, fine);
+    return wrote != 0 && wrote + 1 >= now;
 }
 bool CardWroteNow(VAddr address) noexcept {
     if (!g_card_wrote.pages || address >= kUsedEnd) return false;
