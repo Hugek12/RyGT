@@ -972,6 +972,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         std::ranges::stable_sort(side, {}, [](u32 i) { return g_tape.steps[i].until; });
     }
+    // Somebody who samples the threads waits for this, and gets three seconds to begin.
+    if (const HANDLE begins = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\RytyReplayFlight")) SetEvent(begins), CloseHandle(begins), Sleep(3000);
     const bool several = [] { const char* const env = std::getenv("RYTY_REPLAY_PLAYERS"); return env && *env == '1'; }();
     Shares shares;
     if (several) {

@@ -223,7 +223,7 @@ u32 NativeRenderer::SectionRefusal() const {
     for (const auto* color : kept.colors) {
         if (!color) continue;
         const auto& info = color->info;
-        if (IsDisplayAddress(info.guest_address) || info.guest_address == pause_blur_address) return 6;
+        if ((IsDisplayAddress(info.guest_address) && !PlainDisplay()) || info.guest_address == pause_blur_address) return 6;
     }
     if (!OcclusionIdle()) return 7;
     if (temporal.pending_out || temporal.swapped_out || temporal.hud_batch_open) return 12; // draws into two pictures

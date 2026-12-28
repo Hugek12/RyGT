@@ -157,6 +157,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, bool world_hud) {
     RENDERER_TRACE;
 #ifdef RYGT_REPLAY
     ReplayTest::Slow(ReplayTest::Stage::Recorder); // DIAG-SGT-522
+#ifndef RYGT_REPLAY_TRAIN
+    const auto& at_hand = liverpool->DrawRegs();
+    const auto& first_colour = at_hand.color_buffers[0];
+    const bool to_colour = first_colour && (at_hand.color_target_mask.raw & 0xf) != 0;
+    const ReplayRecord::Flight::DrawTime draw_time{to_colour ? first_colour.Address() : 0, at_hand.depth_buffer.DepthValid() ? at_hand.depth_buffer.DepthAddress() : 0,
+                                                    to_colour ? first_colour.Pitch() << 16 | first_colour.Height() : at_hand.depth_buffer.Pitch() << 16 | at_hand.depth_buffer.Height(),
+                                                    to_colour ? first_colour.NumSamples() : at_hand.depth_buffer.NumSamples()};
+#endif
 #endif
     if (auto& draws = *draw_counter; Common::RecorderMutex::On()) { // (PERF-SGT-516)
         // PERF-GT7-722: one thread draws at a time; a locked count would wait for the last draw's stores.

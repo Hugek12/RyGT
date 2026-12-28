@@ -1133,6 +1133,15 @@ bool NativeRenderer::HudSplitOn() {
     return split || (allowed && HybridFgHudSplitRequested());
 }
 
+bool NativeRenderer::PlainDisplay() {
+    static const bool share = [] {
+        const char* env = std::getenv("SHADGT_SHARE_DISPLAY"); // (0: as before, the main recorder alone draws into displays)
+        return !(env && (env[0] == '0' || env[0] == '3'));
+    }();
+    return share && RytyDisplayAspect() <= 0.0f && !Gt7TemporalRequested() && !RytyUpscale::GuestOutputDlss() && !RytyFrameGen::Requested() &&
+           !IsHybridDlssGActive() && !HudSplitOn();
+}
+
 bool NativeRenderer::HudStreamOn() {
     static const bool on = [] {
         const char* env = std::getenv("SHADGT_HUD_STREAM");
@@ -1418,7 +1427,8 @@ void NativeRenderer::Gt7ShowMiddle(DrawBindings& b, bool hud, u64 dw, u64 dh) {
 
 bool NativeRenderer::HudSplitNow() const {
     // DLSS-GT7-001: not in a menu frame whose interface goes through DLSS (NoteTemporalDraw).
-    return !center_wide_menu && HudSplitOn() && (RytyDisplayAspect() > 0.0f ||
+    // (PERF-SGT-528: a swapchain made anew in the middle of a section cannot begin it on several recorders.)
+    return !Ctx().section && !center_wide_menu && HudSplitOn() && (RytyDisplayAspect() > 0.0f ||
                             (temporal.frame == frame && temporal.through_frame != frame) ||
                             (HybridFgHudSplitRequested() && RytyGtsInRace()));
 }

@@ -166,6 +166,11 @@ struct Liverpool::Sections {
     CbDbExtent db_extent{};
     u32 depth_use{}, mrt_mask{}, pass_key{};
     SectionCut bad_target{}; ///< why no section draws into these targets
+    bool plain_display{}; ///< PERF-SGT-528: asked each picture
+    const bool share_depth_alone = [] {
+        const char* const env = std::getenv("SHADGT_SHARE_DISPLAY");
+        return !(env && (*env == '0' || *env == '2'));
+    }();
     bool smooth_mirror{}; ///< the wet road's mirror is drawn into pictures of our own (FEAT-SGT-511); off, it is a pass like others, and a long one
     std::array<u16, 256> lengths{}; ///< by pass_key: the draws it had last time
     u64 frame{~u64{0}}, pushed{};
@@ -303,7 +308,11 @@ SectionCut Liverpool::CutByRegisters(bool direct_draw) {
             s.pass_draws = 0;
             s.pass_key = key;
         }
-        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address())             ? SectionCut::Display
+        // PERF-SGT-528: what writes no colour does not draw into the display that is still set from before (a shadow map's 122 draws in GT7's race), and
+        // on a plain screen the HUD's 320 are draws like others.
+        const bool draws_there = (regs.color_target_mask.raw & 0xf) != 0;
+        s.bad_target = cb && Ryty::IsDisplayAddress(cb.Address()) && (draws_there ? !s.plain_display : !s.share_depth_alone)
+                           ? SectionCut::Display
                        : (s.smooth_mirror || (s.test & 8) != 0) && Vulkan::SmoothMirror::Is(regs) ? SectionCut::SmoothMirror
                        : (s.test & 16) != 0 && cb && cb.NumSamples() > 1 && last_cb_extent[0].width <= 1024 &&
                                last_cb_extent[0].height <= 600
@@ -643,14 +652,22 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
         auto& native = *view.Native();
         native.SectionDraw();
 #if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
+        Vulkan::ReplayRecord::Flight::t_draw_way = Vulkan::ReplayRecord::Flight::DrawWay::Shared;
         if (!Vulkan::ReplayTest::LosesDraw()) job.draw(); // DIAG-SGT-522
+        Vulkan::ReplayRecord::Flight::t_draw_way = Vulkan::ReplayRecord::Flight::DrawWay::Away;
 #else
         job.draw();
 #endif
         native.SectionDrawn();
     } else {
         view.SetDrawEpoch(job.epoch);
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
+        Vulkan::ReplayRecord::Flight::t_draw_way = Vulkan::ReplayRecord::Flight::DrawWay::Short; // DIAG-SGT-522
+#endif
         job.draw();
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
+        Vulkan::ReplayRecord::Flight::t_draw_way = Vulkan::ReplayRecord::Flight::DrawWay::Away;
+#endif
         view.SetDrawEpoch(0);
     }
     view.SetSelectedPipeline(nullptr);
@@ -997,6 +1014,10 @@ void Liverpool::SectionFrame() {
     const auto now = std::chrono::steady_clock::now();
     if (s.tests.size() > 1) NextTest(now);
     s.on_frames += s.on; // the one that just ended
+    if (const bool plain = Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display) {
+        EndSection(SectionCut::Display);
+        s.plain_display = plain, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
+    }
     const u32 arm = s.in_turns ? s.turns.Begin(frames_decoded, now) : 0;
     if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
     const u32 together = !s.in_turns ? s.recorders : s.windows.empty() ? s.arms[arm] : s.arms[0];

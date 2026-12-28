@@ -1382,6 +1382,20 @@ void FirstPlace(u64 address, u64 size) noexcept {
     static const bool tell = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
     if (tell) std::fprintf(stderr, "[first] queue %u %llx +%llx\n", AmdGpu::t_guest_queue, (unsigned long long)address, (unsigned long long)size);
 }
+namespace {
+struct DrawSum {
+    u32 count;
+    double ms;
+};
+std::map<std::pair<std::array<u64, 3>, u32>, DrawSum> g_draw_times; ///< (g_answers_mutex)
+} // namespace
+DrawTime::DrawTime(u64 colour, u64 depth, u32 size, u32 samples) noexcept : where{colour, depth, u64{samples} << 32 | size}, from{NowNs()} {}
+DrawTime::~DrawTime() {
+    const double ms = double(NowNs() - from) / 1e6;
+    std::scoped_lock lock{g_answers_mutex};
+    auto& sum = g_draw_times[{where, u32(t_draw_way) | u32(t_recorder_slot != 0) << 4}];
+    ++sum.count, sum.ms += ms;
+}
 JobTime::JobTime() noexcept : from{NowNs()} { t_job = this, t_parts = {}; }
 JobPart::JobPart(u32 part_, u64 count) noexcept : part{part_} {
     if (t_job) from = NowNs(), ++t_parts[part][1], t_parts[part][2] += double(count);
@@ -1440,6 +1454,21 @@ void TellWent(double pictures) noexcept {
         if (sum[0] > 0) std::printf("lists of the compute queue%s: %.1f a picture; %.3f ms until the Vulkan thread came to it, %.3f for the driver, %.3f until its end was heard of\n", waits ? " that wait for graphics work" : "", sum[0] / pictures,
                                     sum[1] / sum[0], sum[2] / sum[0], sum[3] / sum[0]);
     }
+    std::map<std::array<u64, 3>, std::array<DrawSum, 4>> passes;
+    std::array<DrawSum, 4> draws{};
+    for (const auto& [key, sum] : g_draw_times) {
+        const u32 way = key.second >> 4 ? 3 : key.second & 3;
+        passes[key.first][way].count += sum.count, passes[key.first][way].ms += sum.ms, draws[way].count += sum.count, draws[way].ms += sum.ms;
+    }
+    std::printf("draws a picture: main recorder: turned away %.1f, %.3f ms; pass too short, or its begin %.1f, %.3f ms; shared %.1f, %.3f ms; the others %.1f, %.3f ms\n", draws[0].count / pictures, draws[0].ms / pictures,
+                draws[1].count / pictures, draws[1].ms / pictures, draws[2].count / pictures, draws[2].ms / pictures, draws[3].count / pictures, draws[3].ms / pictures);
+    std::vector<std::pair<std::array<u64, 3>, std::array<DrawSum, 4>>> by_time{passes.begin(), passes.end()};
+    std::ranges::sort(by_time, [](const auto& a, const auto& b) { return a.second[0].ms + a.second[1].ms > b.second[0].ms + b.second[1].ms; });
+    for (size_t i = 0; i < by_time.size() && i < 40; ++i) {
+        const auto& [at, its] = by_time[i];
+        std::printf("pass: colour %llx depth %llx %llux%llu %llu samples: away %.1f, %.3f ms; short %.1f, %.3f ms; shared %.1f\n", (unsigned long long)at[0], (unsigned long long)at[1], (unsigned long long)(at[2] >> 16 & 0xffff),
+                    (unsigned long long)(at[2] & 0xffff), (unsigned long long)(at[2] >> 32), its[0].count / pictures, its[0].ms / pictures, its[1].count / pictures, its[1].ms / pictures, (its[2].count + its[3].count) / pictures);
+    }
     std::vector<std::pair<std::pair<u64, u32>, JobSum>> jobs{g_job_times.begin(), g_job_times.end()};
     std::ranges::sort(jobs, [](const auto& a, const auto& b) { return a.second.ms + a.second.repeat_ms > b.second.ms + b.second.repeat_ms; });
     JobSum all{};
@@ -1461,7 +1490,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
-    if (anew) g_went.clear(), g_lane_ms = {}, g_job_times.clear();
+    if (anew) g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};

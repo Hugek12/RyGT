@@ -165,6 +165,9 @@ public:
     /// Why there can be no sections in this run (null: they can).
     const char* WhyNoSections() const;
     bool SmoothsMirror() const noexcept; ///< FEAT-SGT-511 is on
+    /// PERF-SGT-528: a display is a picture like any other to a draw: the HUD goes into no pictures of its own, and nothing upscales or adds pictures.
+    /// (Frame generation comes and goes with the swapchain, so it is asked each picture, and once more when a section opens.)
+    static bool PlainDisplay();
     /// In a section the CPU's writes are not filed into regions: whether some lie here.
     bool SectionBehindWrites(VAddr address, u64 size);
     std::unordered_map<VAddr, u64>& HudDepthBook() noexcept;
