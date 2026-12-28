@@ -89,6 +89,8 @@ void Handed(u32 queue) noexcept;                  ///< the player hands in a job
 void TellWent(double pictures) noexcept;
 /// A list for the card's compute queue: 0 recorded, 1 the Vulkan thread comes to it, 2 handed to the driver, 3 its end was heard of.
 void LaneList(u64 value, u32 stage, bool waits = false) noexcept;
+/// A place a compute job writes to for the first time (RYTY_REPLAY_EVENTS=1).
+[[gnu::noinline]] void FirstPlace(u64 address, u64 size) noexcept;
 /// How long the recorder takes for a job, by program: looked up, bound, recorded.
 struct JobTime {
     JobTime() noexcept;

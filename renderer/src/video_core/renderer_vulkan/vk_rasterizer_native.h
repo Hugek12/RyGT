@@ -2336,6 +2336,9 @@ public:
         if (!ReplayQuiet()) ReplayNoteReadIn(address, size, write, program, frame);
     }
     static void ReplayNoteReadIn(VAddr address, u64 size, bool write, u64 program, u64 frame);
+    /// The same in the hottest functions, without a branch in them: with one their speed profile (pgo/renderer.profdata) could not be made in the replay.
+    [[gnu::noinline]] static void ReplayNoteQuick(VAddr address, u64 size, u64 frame) noexcept;
+    [[gnu::noinline]] static void ReplayNotePlanned(u32 mode, VAddr base, u64 size, u32 kind, u64 program, u64 frame) noexcept;
     /// Of a read through a bare pointer, which has no end of its own: what is taken for read.
     static constexpr u64 ReplayOpenRead = 64_KB;
     static constexpr u64 ReplayAnyRead = 0x5eed; ///< for a program: a read as NoteGraphicsUse hears of it
@@ -3179,7 +3182,7 @@ private:
     void NoteGraphicsUse(VAddr address, u64 size) {
 #ifdef RYGT_REPLAY
         // DIAG-SGT-522: each quick way to a buffer comes by here (vertices beside the last ones, the vertex records), so none of them goes unnoted.
-        ReplayNoteRead(address, size, false, ReplayAnyRead, frame);
+        ReplayNoteQuick(address, size, frame);
 #endif
         if (address < async_highest && address + size > async_lowest && !in_async && MayMeetAsync(address, size)) {
             NoteGraphicsUseIn(address, size);

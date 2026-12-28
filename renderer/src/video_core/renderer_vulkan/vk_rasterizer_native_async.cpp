@@ -402,8 +402,7 @@ void NativeRenderer::AddAsyncRange(VAddr begin, VAddr end, bool exact) {
     }
     async_why = "a range written for the first time";
 #ifdef RYGT_REPLAY
-    static const bool tell = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
-    if (tell) std::fprintf(stderr, "[first] queue %u %llx +%llx\n", AmdGpu::t_guest_queue, (unsigned long long)begin, (unsigned long long)(end - begin));
+    ReplayRecord::Flight::FirstPlace(begin, end - begin); // DIAG-SGT-522
 #endif
     ++async_stats.held;
 }

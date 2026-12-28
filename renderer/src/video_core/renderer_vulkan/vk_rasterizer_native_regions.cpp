@@ -2016,9 +2016,6 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         return;
     }
     LeanTimer lean_timer{&Native::DrawTicks::refreshes, Native::MemoLeanRefreshTicks}; // PERF-SGT-472
-#ifdef RYGT_REPLAY
-    const ReplayRecord::Flight::JobPart job_part{0, u64(last - first)}; // DIAG-SGT-522
-#endif
     auto* direct = r.buffer_cache.GetDirectMemory();
     const bool lean = Common::LeanOn() && direct && !direct->ImportsRefused(); // (refused: as before)
     static thread_local RefreshScratch kept_scratch;
@@ -2215,9 +2212,6 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         size_t last = first + 1;
         while (watch_batch && last < pages.size() && pages[last] == pages[last - 1] + 4096) ++last;
         const VAddr watched_end = std::min(region.end, pages[last - 1] + 4096);
-#ifdef RYGT_REPLAY
-        const ReplayRecord::Flight::JobPart job_part_watch{1, u64(last - first)}; // DIAG-SGT-522
-#endif
         WatchPages(pages[first], watched_end - pages[first]);
         first = last;
     }
@@ -2289,9 +2283,6 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         CullWatch::Over(from, bytes, now + offset, CullWatch::g_why); // DIAG-GT7-457
 #endif
         if (lean) std::memcpy(refresh[index].mapped + offset, now + offset, bytes);
-#ifdef RYGT_REPLAY
-        const ReplayRecord::Flight::JobPart job_part_copy{2, bytes}; // DIAG-SGT-522
-#endif
         if (join_copies) {
             if (scratch.joined_from != refresh[index].upload || scratch.joined.size() >= 512) record_joined();
             scratch.joined_from = refresh[index].upload;

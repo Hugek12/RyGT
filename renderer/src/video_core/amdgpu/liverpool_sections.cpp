@@ -642,7 +642,7 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
     if (in_section) {
         auto& native = *view.Native();
         native.SectionDraw();
-#ifdef RYGT_REPLAY
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
         if (!Vulkan::ReplayTest::LosesDraw()) job.draw(); // DIAG-SGT-522
 #else
         job.draw();

@@ -1456,12 +1456,14 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
+            if (picture == 19 && guest.profile) guest.profile(0);
             if (++picture == 20) slowed_then = guest.slowed() + slowed_here, guest.times(nullptr, 1), guest.answers(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
             stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
     }
     positions[0].at.store(~0u, std::memory_order_release);
+    if (guest.profile) std::printf("the speed profile of %u pictures is written: %d\n", picture - 20, guest.profile(1));
     if (stopped) all_stop.store(true);
     players.clear(); // (joins them)
     chain_on = false, watcher = {};

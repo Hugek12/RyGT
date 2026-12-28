@@ -1378,6 +1378,10 @@ thread_local JobTime* t_job{};
 thread_local std::array<std::array<double, 3>, 6> t_parts{};
 std::map<std::pair<u64, u32>, JobSum> g_job_times; ///< (g_answers_mutex) by program and queue
 } // namespace
+void FirstPlace(u64 address, u64 size) noexcept {
+    static const bool tell = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
+    if (tell) std::fprintf(stderr, "[first] queue %u %llx +%llx\n", AmdGpu::t_guest_queue, (unsigned long long)address, (unsigned long long)size);
+}
 JobTime::JobTime() noexcept : from{NowNs()} { t_job = this, t_parts = {}; }
 JobPart::JobPart(u32 part_, u64 count) noexcept : part{part_} {
     if (t_job) from = NowNs(), ++t_parts[part][1], t_parts[part][2] += double(count);
@@ -1448,7 +1452,7 @@ void TellWent(double pictures) noexcept {
         std::printf("job: %llx queue %u, %.1f a picture, %.1f repeated, %u buffers, %u pictures: %.3f ms a picture in full, %.1f us each, %.1f to bind\n", (unsigned long long)key.first, key.second, sum.count / pictures,
                     sum.repeated / pictures, sum.parts & 255, sum.parts >> 8, sum.ms / pictures, sum.ms * 1e3 / full, sum.bind_ms * 1e3 / full);
         static constexpr const char* names[]{"regions", "watch", "copies", "write-back plan", "buffers", "stages"};
-        if (i < 8) for (u32 k = 0; k < 6; ++k) std::printf("     %s %.1f us, %.1f times, %.1f of them\n", names[k], sum.in[k][0] * 1e3 / full, sum.in[k][1] / full, sum.in[k][2] / full);
+        if (i < 8) for (u32 k = 0; k < 6; ++k) if (sum.in[k][1] != 0) std::printf("     %s %.1f us, %.1f times, %.1f of them\n", names[k], sum.in[k][0] * 1e3 / full, sum.in[k][1] / full, sum.in[k][2] / full);
     }
     for (const auto& [key, sum] : sums) std::printf("went: queue %u, %.1f a picture: %s;%s\n", key.first, sum.first / pictures, key.second.c_str(), sum.second.c_str());
 }

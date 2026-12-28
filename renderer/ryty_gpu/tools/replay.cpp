@@ -211,6 +211,7 @@ struct Guest {
     double (*slowed)(){};
     void (*handed)(u32){};
     u64 (*uses)(const void**){};
+    int (*profile)(u32){}; ///< only in a build that records the speed profile (RYGT_REPLAY_TRAIN)
     void (*went)(double){};
     void (*answers)(double*, int){};
     void (*make_region)(u64, u64){};
@@ -274,6 +275,7 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplaySlowed", guest.slowed);
     find(gpu, "RytyReplayHanded", guest.handed);
     find(gpu, "RytyReplayUses", guest.uses);
+    guest.profile = reinterpret_cast<int (*)(u32)>(GetProcAddress(gpu, "RytyReplayProfile"));
     find(gpu, "RytyReplayWent", guest.went);
     find(gpu, "RytyReplayAnswers", guest.answers);
     find(gpu, "RytyReplayMakeRegion", guest.make_region);

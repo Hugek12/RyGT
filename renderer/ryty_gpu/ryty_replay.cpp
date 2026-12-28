@@ -211,6 +211,14 @@ void NativeRenderer::ReplayNoteSourceIn(VAddr address, u64 size, u32 bound, u64 
 }
 [[maybe_unused]] static const bool g_prints_too = (ReplayRecord::Flight::g_print = &NotePrint, true);
 
+void NativeRenderer::ReplayNoteQuick(VAddr address, u64 size, u64 frame) noexcept {
+    ReplayNoteRead(address, size, false, ReplayAnyRead, frame);
+}
+void NativeRenderer::ReplayNotePlanned(u32 mode, VAddr base, u64 size, u32 kind, u64 program, u64 frame) noexcept {
+    if (mode == 0 || base == 0) return;
+    const bool open = kind >= BufferArea::OpenView && kind != BufferArea::NoKind;
+    ReplayNoteRead(base, open ? std::min<u64>(size, ReplayOpenRead) : size, false, program, frame);
+}
 void NativeRenderer::ReplayNoteReadIn(VAddr address, u64 size, bool write, u64 program, u64 frame) {
     ReplayMarkRead(address, size);
     NotePrint(address, size, write, program);
@@ -569,6 +577,16 @@ __declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
     }
     for (size_t i = 0; i < waits.size(); ++i) *out++ = double(waits[i]->load(std::memory_order_relaxed) - before[i]) / ticks_a_ms;
 }
+#ifdef RYGT_REPLAY_TRAIN
+/// The speed profile (pgo/renderer.profdata), of a flight alone: 0 all counters at nought, 1 written.
+extern "C" int __llvm_profile_write_file();
+extern "C" void __llvm_profile_reset_counters();
+__declspec(dllexport) int RytyReplayProfile(u32 what) {
+    if (what != 0) return __llvm_profile_write_file();
+    __llvm_profile_reset_counters();
+    return 0;
+}
+#endif
 __declspec(dllexport) u64 RytyReplayUses(const void** uses) {
     return Vulkan::ReplayRecord::Flight::UsesSeen(reinterpret_cast<const Vulkan::ReplayRecord::Flight::UseSeen**>(uses));
 }
