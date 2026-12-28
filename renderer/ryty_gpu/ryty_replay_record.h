@@ -126,6 +126,13 @@ inline bool (*save_memory)(const std::filesystem::path& folder, u32 number) = nu
 namespace Vulkan::ReplayTest {
 /// ryty-replay study --lose n: every n-th draw a helper records is left out, a fault its comparison has to find.
 [[gnu::noinline]] bool LosesDraw() noexcept;
+/// RYTY_REPLAY_SLOW=<stage>,<us>: this much is added to one of the threads at each draw (r: whoever records it, c: the command thread) or each
+/// submission (v: the Vulkan thread; p: the game's part, in the tool). k,<MB>: the card fills so much at the begin of each list. How much of it a
+/// picture then takes longer says how far that one sets the pace, with nothing else changed.
+enum class Stage : char { Recorder = 'r', Commands = 'c', Vulkan = 'v', Card = 'k' };
+[[gnu::noinline]] void Slow(Stage stage) noexcept;
+double SlowBy(Stage stage) noexcept; ///< what was asked of this one, or 0
+double SlowedMs() noexcept;          ///< all that was added
 /// ryty-replay study --delay seed: some of the calls wait up to 0.2 ms, others each time and with each seed.
 [[gnu::noinline]] void Delay(u32 place) noexcept;
 } // namespace Vulkan::ReplayTest

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "ryty_gpu/ryty_replay_record.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -779,6 +780,9 @@ vk::Result Scheduler::SubmitBeforeHeld(const vk::SubmitInfo2& submit, u64 wait) 
         held.pop_front();
     }
     std::scoped_lock queue_lock{submit_mutex};
+#ifdef RYGT_REPLAY
+    ReplayTest::Slow(ReplayTest::Stage::Vulkan); // DIAG-SGT-522
+#endif
     return instance.GetGraphicsQueue().submit2(submit);
 }
 

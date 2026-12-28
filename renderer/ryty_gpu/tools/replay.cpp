@@ -208,6 +208,7 @@ struct Guest {
     u32 (*drawn)(u64*, u32){};
     u64 (*left)(const u64**){};
     void (*times)(double*, int){};
+    double (*slowed)(){};
     void (*make_region)(u64, u64){};
     void (*next_picture)(){};
     void (*submission)(u32){};
@@ -266,6 +267,7 @@ Guest Start(const Options& options) {
     find(gpu, "RytyReplayDrawn", guest.drawn);
     find(gpu, "RytyReplayLeft", guest.left);
     find(gpu, "RytyReplayTimes", guest.times);
+    find(gpu, "RytyReplaySlowed", guest.slowed);
     find(gpu, "RytyReplayMakeRegion", guest.make_region);
     find(gpu, "RytyReplayNextPicture", guest.next_picture);
     find(gpu, "RytyReplaySubmission", guest.submission);
@@ -402,6 +404,9 @@ int Run(const Options& options, const std::vector<std::pair<std::wstring, std::w
             if (equal == std::string::npos || line.starts_with("VK_") || line.contains("_LOG") || line.contains("FOLDER") || line.contains("DIRECTORY")) continue;
             SetEnvironmentVariableA(line.substr(0, equal).c_str(), line.substr(equal + 1).c_str());
         }
+        // The player's limit of 60 pictures a second was recorded, too, and a flight stood still at it: whatever was made faster or slower,
+        // 16.6 ms a picture. RYTY_REPLAY_LOCK=1: it is kept.
+        if (options.flight && !_wgetenv(L"RYTY_REPLAY_LOCK")) SetEnvironmentVariableW(L"SHADGT_FPS_LOCK", L"0");
         // Its own store: the game's is never touched. And no draw is left out for a pipeline that is still to be built.
         for (const auto& [name, value] : {std::pair{L"SHADGT_STORE_KEEP", L"0"}, std::pair{L"SHADGT_ASYNC_PIPELINES", L"0"}}) SetEnvironmentVariableW(name, value);
         if (std::ifstream settings{options.recording / "settings.json"}; settings) {

@@ -255,6 +255,31 @@ bool NativeRenderer::ReplayForeign(VAddr address, u64 size, bool write, u64 prog
 
 namespace ReplayTest {
 
+namespace {
+const std::pair<char, double>& SlowAsked() {
+    static const std::pair<char, double> asked = [] {
+        const char* const env = std::getenv("RYTY_REPLAY_SLOW");
+        return env && *env && env[1] == ',' ? std::pair{*env, std::atof(env + 2)} : std::pair{' ', 0.0};
+    }();
+    return asked;
+}
+std::atomic<u64> g_slowed_ns{};
+} // namespace
+double SlowBy(Stage stage) noexcept {
+    return SlowAsked().first == char(stage) ? SlowAsked().second : 0.0;
+}
+void Slow(Stage stage) noexcept {
+    const double us = SlowBy(stage);
+    if (us <= 0) return;
+    const auto from = std::chrono::steady_clock::now();
+    const auto until = from + std::chrono::nanoseconds{s64(us * 1000)};
+    auto now = from;
+    while (now < until) _mm_pause(), now = std::chrono::steady_clock::now();
+    g_slowed_ns.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(now - from).count()), std::memory_order_relaxed);
+}
+double SlowedMs() noexcept {
+    return double(g_slowed_ns.load()) / 1e6;
+}
 bool LosesDraw() noexcept {
     static const u32 every = [] {
         const char* const env = std::getenv("RYTY_REPLAY_LOSE");
@@ -538,6 +563,9 @@ __declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
         *out++ = its.busy_ms, *out++ = its.window_ms, *out++ = double(its.lists), *out++ = small, *out++ = large;
     }
     for (size_t i = 0; i < waits.size(); ++i) *out++ = double(waits[i]->load(std::memory_order_relaxed) - before[i]) / ticks_a_ms;
+}
+__declspec(dllexport) double RytyReplaySlowed() {
+    return Vulkan::ReplayTest::SlowedMs();
 }
 __declspec(dllexport) u64 RytyReplayLeft(const u64** words) {
     return Vulkan::ReplayRecord::Flight::Left(words);

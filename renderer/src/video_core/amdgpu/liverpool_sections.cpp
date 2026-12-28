@@ -240,6 +240,9 @@ static void Add(std::atomic<u64>& counter, u64 more) { // one writer
 // The command thread.
 
 void Liverpool::RecordJob(Common::UniqueFunction<void>&& draw, bool compute, bool direct_draw, const IndirectSgprs* indirect) {
+#ifdef RYGT_REPLAY
+    Vulkan::ReplayTest::Slow(Vulkan::ReplayTest::Stage::Commands); // DIAG-SGT-522
+#endif
     if (sections) [[unlikely]] {
         RecordWithSections(std::move(draw), compute, direct_draw, indirect);
         return;

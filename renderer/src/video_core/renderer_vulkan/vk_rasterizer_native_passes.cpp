@@ -191,6 +191,19 @@ NativeRenderer::Stream& NativeRenderer::Begin() {
     s.run_queue = ~0u; // PERF-SGT-245
     s.run_texels.Clear(); // PERF-GT7-057
     GpuTimeBegin(s); // DIAG-GT7-001: the first segment is the wait for earlier GPU work
+#ifdef RYGT_REPLAY // DIAG-SGT-522: more for the card
+    if (static const u64 more = u64(ReplayTest::SlowBy(ReplayTest::Stage::Card) * 1024) * 1024; more != 0) {
+        static const auto scratch = device->CreateBuffer({.size = more, .usage = Native::Rhi::BufferUsageTransferDst, .memory = Native::Rhi::MemoryKind::DeviceLocal, .name = "replay slow"});
+        if (scratch) {
+            s.cmd.fillBuffer(vk::Buffer{Handle<VkBuffer_T>(scratch->NativeHandle())}, 0, more, 0);
+            const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllTransfer,
+                                          .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                          .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                          .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+            s.cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &done});
+        }
+    }
+#endif
     ++s.serial;        // OPT-015
     ForgetBindings(s); // OPT-014
     s.full_barrier_mark = ~u64{0}; // PERF-SGT-447: a list's first full barrier is always recorded

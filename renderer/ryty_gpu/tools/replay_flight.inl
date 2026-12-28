@@ -789,8 +789,11 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     u32 last_need = 0;
     // As the game waits: nothing but the renderer hands in what the label hangs on. (If it never does, that is said, and done here.)
     const auto come = [&](const Tape::Need& need) { return guest.labels_come(need.queue) >= need.number || guest.through() >= need.submission; };
+    // RYTY_REPLAY_WAITS=0, a what-if: no label is waited for. The pictures are wrong then, but it shows how fast the renderer could be if the
+    // game's part never held it up; two pictures are under way at most, as ever.
+    static const bool waits_on = [] { const char* const env = std::getenv("RYTY_REPLAY_WAITS"); return !env || *env != '0'; }();
     const auto wait_label = [&](const Tape::Need& need) {
-        if (come(need)) return;
+        if (!waits_on || come(need)) return;
         const auto from = Clock::now();
         const auto limit = from + std::chrono::milliseconds{options.limit_ms};
         auto push = from + std::chrono::microseconds{500};
@@ -813,6 +816,14 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     u32 picture = 0;
     const auto began = Clock::now();
     auto from_20 = began; ///< the 20th picture was handed in
+    double slowed_then = 0, slowed_here = 0; ///< RYTY_REPLAY_SLOW, ms
+    static const double slow_us = [] { const char* const env = std::getenv("RYTY_REPLAY_SLOW"); return env && env[0] == 'p' && env[1] == ',' ? std::atof(env + 2) : 0.0; }();
+    const auto slow = [&] {
+        if (slow_us <= 0) return;
+        const auto from = Clock::now();
+        while (std::chrono::duration<double, std::micro>(Clock::now() - from).count() < slow_us) YieldProcessor();
+        slowed_here += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
     std::map<std::string, double> work_before;
     std::map<std::array<u64, 4>, std::pair<double, u32>> who; ///< by place (4 KB), queue, and how many pictures ago it was used: what was waited for
     double waited_jobs = 0, waited_flips = 0;
@@ -824,7 +835,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         SetThreadDescription(GetCurrentThread(), L"replay:Side");
         for (u64 i = 0; i < side.size(); ++i) {
             const auto& step = g_tape.steps[side[i]];
-            for (u32 spins = 0; came_to.load(std::memory_order_acquire) <= side[i] || !std::ranges::all_of(g_tape.needs[step.number], [&](const auto& need) { return come(need); });) {
+            for (u32 spins = 0; came_to.load(std::memory_order_acquire) <= side[i] || (waits_on && !std::ranges::all_of(g_tape.needs[step.number], [&](const auto& need) { return come(need); }));) {
                 if (stop.stop_requested()) return;
                 if (++spins & 63) {
                     YieldProcessor();
@@ -1004,7 +1015,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         }
         case Tape::Do::Submit: {
             if (first_in.size() == ends.size()) first_in.push_back(Clock::now());
-            look(), bring_in(step.number, index), wait_jobs(step.number, 4), lay_left(step.number);
+            slow(), look(), bring_in(step.number, index), wait_jobs(step.number, 4), lay_left(step.number);
             tell("the drawing, submission %u; the card is at %u, the recorder at %u", step.number, guest.through(), guest.made());
             const u32 count = u32(step.count);
             std::vector<const u32*> draws(count), constants(count);
@@ -1025,7 +1036,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (strict & 16) wait_decoded(false);
             break;
         }
-        case Tape::Do::DingDong: bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
+        case Tape::Do::DingDong: slow(), bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
         case Tape::Do::SubmitDone: guest.submit_done(); break;
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
@@ -1044,7 +1055,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (first_in.size() < ends.size()) first_in.push_back(Clock::now());
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
-            if (++picture == 20) guest.times(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
+            if (++picture == 20) slowed_then = guest.slowed() + slowed_here, guest.times(nullptr, 1), from_20 = Clock::now(), work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
             stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
@@ -1083,6 +1094,7 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         guest.times(now.data(), 0);
         const double of = picture - 20, span = std::chrono::duration<double, std::milli>(Clock::now() - from_20).count() / of;
         std::printf("pace: %.2f ms a picture from the 20th on\n", span);
+        if (const double more = guest.slowed() + slowed_here - slowed_then; more > 0) std::printf("pace: one stage was slowed by %.2f ms a picture\n", more / of);
         for (u32 queue = 0; queue < 2 && now[queue * 5 + 1] > 0; ++queue) {
             const double* const its = now.data() + queue * 5;
             std::printf("pace: the card's %s queue: at work %.2f ms a picture, %.0f %% of the time; %.1f lists; nothing to do %.2f ms in gaps under 0.1 ms, %.2f in longer ones\n", queue ? "compute" : "drawing", its[0] / of,

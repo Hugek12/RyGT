@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: Rasterizer's draws, dispatches, flushes and submission, moved from vk_rasterizer.cpp.
+#include "ryty_gpu/ryty_replay_record.h"
 #include "common/recorder_mutex.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_internal.h"
 
@@ -154,6 +155,9 @@ bool Rasterizer::JoinNext(u32 index_offset) { // PERF-GT7-837
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, bool world_hud) {
     RENDERER_TRACE;
+#ifdef RYGT_REPLAY
+    ReplayTest::Slow(ReplayTest::Stage::Recorder); // DIAG-SGT-522
+#endif
     if (auto& draws = *draw_counter; Common::RecorderMutex::On()) { // (PERF-SGT-516)
         // PERF-GT7-722: one thread draws at a time; a locked count would wait for the last draw's stores.
         draws.store(draws.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
