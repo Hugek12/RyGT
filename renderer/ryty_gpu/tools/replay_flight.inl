@@ -724,6 +724,11 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             }
         }
     }
+    {   // In some runs a word the drawing uses was not seen used again, and each picture then waited for the last one: 18 to 20 ms instead of 16.
+        u64 for_drawing = 0;
+        for (const auto& step : g_tape.steps) for_drawing += step.what == Tape::Do::Write && step.until == 0 && (step.from & 7) == 4 && std::ranges::any_of(g_tape.needs[step.number], [](const auto& need) { return need.queue == 0; });
+        std::printf("%llu writes behind a picture wait for its drawing%s\n", for_drawing, for_drawing > g_tape.labels.size() / 2 ? ": THIS RUN IS SLOW BY THAT" : "");
+    }
     for (const u64 index : g_tape.to_use) { // no use of these was seen; ranges over 1 MB are not looked at. Where the card wrote last it is none of the game's commands: they wait on the side, nobody for them
         if (g_tape.steps[index].from & 8) g_tape.steps[index].until = ~0u - 1;
     }

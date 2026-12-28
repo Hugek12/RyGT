@@ -106,9 +106,14 @@ public:
     /// Take, but while no chunk is there `stop` is asked. True: the section ends with the chunks taken so far; the
     /// rest is the main recorder's own (TakeAlone). So whoever waits for the main recorder never waits for the
     /// command thread, which may be waiting for that one.
-    template <typename Stop>
-    Chunk* TakeOrCut(Stop&& stop) {
+    /// `at_once`: asked before each chunk, also when one is there.
+    template <typename Stop, typename AtOnce>
+    Chunk* TakeOrCut(Stop&& stop, AtOnce&& at_once) {
         for (;;) {
+            if (at_once()) {
+                next.fetch_or(Cut, std::memory_order_relaxed);
+                return nullptr;
+            }
             const Got got = TryTake();
             if (got.chunk || got.over) return got.chunk;
             if (stop()) {
@@ -117,6 +122,10 @@ public:
             }
             _mm_pause();
         }
+    }
+    template <typename Stop>
+    Chunk* TakeOrCut(Stop&& stop) {
+        return TakeOrCut(stop, [] { return false; });
     }
     /// After that: until all chunks taken are recorded; tells the replaying thread that there are no more.
     u32 WaitRecorded() noexcept {

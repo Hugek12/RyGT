@@ -682,6 +682,7 @@ void Liverpool::Record(Common::UniqueFunction<void>&& work, const char* reason) 
     if (draw_pipe) {
         DrawPipe::SetPushTag(reason ? reason : "record"); // DIAG-069
         if (InFastLane()) {
+            UrgentJob(); // (PERF-SGT-516)
             draw_pipe->PushFast(std::move(work), fast_after);
             return;
         }

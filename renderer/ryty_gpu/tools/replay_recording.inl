@@ -1250,12 +1250,12 @@ int Play(const Options& options) {
         void* at = reinterpret_cast<void*>(Blocks::kAt);
         if (IsMapped(mapped, Blocks::kAt, 4096)) Fail("the game has memory where the jobs' copies would lie");
         if (guest.allocate(0, s64{64} << 30, Blocks::kSize, 64 << 10, 3, &place) != 0 || guest.map(&at, Blocks::kSize, 0x33, 0x10, place, 0) != 0 || at != reinterpret_cast<void*>(Blocks::kAt)) Fail("no memory for the jobs' copies");
-        // The pages of the heap that go from job to job: other each time they are looked at, twice a picture and more. RYTY_REPLAY_HEAP=1: they
-        // are copied as well. Off: what points to them lies in too many places, and the copies took the player longer than the waits had.
-        static const bool heap = [] { const char* const env = std::getenv("RYTY_REPLAY_HEAP"); return env && *env == '1'; }();
+        // The pages of the heap that go from job to job: other each time they are looked at, so many times a picture (RYTY_REPLAY_HEAP, 0: only the
+        // blocks known by their address). With all that change twice a job's copy had 21 pages, and they took the player longer than the waits had.
+        static const u32 heap = [] { const char* const env = std::getenv("RYTY_REPLAY_HEAP"); return env ? u32(std::atoi(env)) : 0u; }();
         std::map<u64, u32> times;
         constexpr u32 kLookAt = 6;
-        for (u32 number = 0; heap && number < kLookAt; ++number) {
+        for (u32 number = 0; heap != 0 && number < kLookAt; ++number) {
             const auto one = ReadPicture(options.recording, start + 1 + number);
             std::unordered_map<u64, u64> before;
             for (const auto& [event, body] : one.events) {
@@ -1270,7 +1270,8 @@ int Play(const Options& options) {
                 }
             }
         }
-        std::erase_if(times, [](const auto& page) { return page.second < 2 * kLookAt; });
+        std::erase_if(times, [](const auto& page) { return page.second < heap * kLookAt; });
+        for (const auto& [page, count] : times) std::printf("goes from job to job: %#llx, %.1f times a picture\n", page, double(count) / kLookAt);
         Blocks::Learn(times);
         std::printf("%zu pages of the job heap go from job to job; a copy has %llu KB\n", times.size(), Blocks::each >> 10);
         g_blocks.on = true, g_blocks.mapped = &mapped;

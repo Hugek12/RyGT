@@ -7,6 +7,7 @@
 #include <immintrin.h>
 #include <optional>
 
+#include "ryty_gpu/ryty_replay_record.h"
 #include "common/assert.h"
 #include "common/game_title.h"
 #include "common/logging/log.h"
@@ -64,6 +65,9 @@ u64 AsyncCompute::Submit(CommandRing& ring, const vk::CommandBuffer* slot,
                          vk::Semaphore graphics_handle, u64 wait, vk::Semaphore side, u64 side_wait) {
     const u64 value = timeline.NextTick();
     RYVR_TIME('b', value);
+#ifdef RYGT_REPLAY
+    ReplayRecord::Flight::LaneList(value, 0); // DIAG-SGT-522
+#endif
     if (GpuMarkers::WorkOn()) {
         const u32 at = told_count.load(std::memory_order_relaxed);
         told[at % told.size()] = {value, wait, graphics.CurrentTick(), GpuMarkers::Newest(), GpuMarkers::NowMs()};
@@ -83,6 +87,9 @@ u64 AsyncCompute::Submit(CommandRing& ring, const vk::CommandBuffer* slot,
                 RYVR_TIME('e', value << 1 | 1);
             }
         }
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::LaneList(value, 1, open_wait != 0 || side_wait != 0);
+#endif
         std::array<vk::SemaphoreSubmitInfo, 2> before{};
         u32 waits = 0;
         for (const auto& [semaphore, until] : {std::pair{graphics_handle, open_wait}, std::pair{side, side_wait}}) {
@@ -119,6 +126,9 @@ u64 AsyncCompute::Submit(CommandRing& ring, const vk::CommandBuffer* slot,
         submitted.store(value, std::memory_order_release);
         timeline.NoteSubmitted(value); // FIX-SGT-481
         RYVR_TIME('Y', value);
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::LaneList(value, 2);
+#endif
     });
     return value;
 }
@@ -246,6 +256,9 @@ void AsyncCompute::Run(std::stop_token stop) {
         }
         WaitFor(op.value);
         RYVR_TIME('z', op.value);
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::LaneList(op.value, 3);
+#endif
         op.fn();
         ran.fetch_add(1, std::memory_order_release);
     }

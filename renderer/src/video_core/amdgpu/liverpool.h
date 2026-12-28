@@ -712,6 +712,7 @@ private:
     void RecordWithSections(Common::UniqueFunction<void>&& draw, bool compute, bool direct_draw, const IndirectSgprs* indirect);
     [[gnu::noinline]] void PushBehind(Common::UniqueFunction<void>&& work);
     [[gnu::noinline]] void DrainBehind();
+    [[gnu::noinline]] void UrgentJob() noexcept;
     [[gnu::noinline]] void PushCommand(Common::UniqueFunction<void>&& work);
     bool TooMuchBehind() const noexcept;
     [[gnu::noinline]] u64 JobsWithinReach() const noexcept;

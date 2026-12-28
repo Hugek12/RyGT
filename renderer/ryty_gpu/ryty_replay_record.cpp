@@ -1345,6 +1345,28 @@ void WentWhere(u32 queue, u64 program, const char* how) noexcept {
     std::scoped_lock lock{g_answers_mutex};
     ++g_went[{queue, how, program}];
 }
+namespace {
+struct LaneTimes {
+    std::array<std::atomic<s64>, 4> at{};
+    std::atomic<bool> waits{};
+};
+std::array<LaneTimes, 1024> g_lane_lists;
+std::array<std::array<double, 4>, 2> g_lane_ms{}; ///< (g_answers_mutex) without and with a wait for graphics work: count, and the three steps
+} // namespace
+void LaneList(u64 value, u32 stage, bool waits) noexcept {
+    auto& its = g_lane_lists[value % g_lane_lists.size()];
+    its.at[stage].store(NowNs(), std::memory_order_relaxed);
+    if (stage == 1) its.waits.store(waits, std::memory_order_relaxed);
+    if (stage != 3) return;
+    std::array<s64, 4> at{};
+    for (u32 i = 0; i < 4; ++i) at[i] = its.at[i].load(std::memory_order_relaxed);
+    if (at[0] == 0 || at[1] < at[0] || at[2] < at[1] || at[3] < at[2]) return;
+    its.at[0].store(0, std::memory_order_relaxed); // (several labels may hang on one list: the first counts)
+    std::scoped_lock lock{g_answers_mutex};
+    auto& sum = g_lane_ms[its.waits.load(std::memory_order_relaxed)];
+    ++sum[0];
+    for (u32 i = 0; i < 3; ++i) sum[i + 1] += double(at[i + 1] - at[i]) / 1e6;
+}
 void TellWent(double pictures) noexcept {
     std::scoped_lock lock{g_answers_mutex};
     std::map<std::pair<u32, std::string>, std::pair<u32, std::string>> sums;
@@ -1353,6 +1375,11 @@ void TellWent(double pictures) noexcept {
         all += count;
         if (programs.size() < 90) programs += fmt::format(" {:x}", std::get<2>(key));
     }
+    for (u32 waits = 0; waits < 2; ++waits) {
+        const auto& sum = g_lane_ms[waits];
+        if (sum[0] > 0) std::printf("lists of the compute queue%s: %.1f a picture; %.3f ms until the Vulkan thread came to it, %.3f for the driver, %.3f until its end was heard of\n", waits ? " that wait for graphics work" : "", sum[0] / pictures,
+                                    sum[1] / sum[0], sum[2] / sum[0], sum[3] / sum[0]);
+    }
     for (const auto& [key, sum] : sums) std::printf("went: queue %u, %.1f a picture: %s;%s\n", key.first, sum.first / pictures, key.second.c_str(), sum.second.c_str());
 }
 void Handed(u32 queue) noexcept {
@@ -1360,7 +1387,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
-    if (anew) g_went.clear();
+    if (anew) g_went.clear(), g_lane_ms = {};
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};

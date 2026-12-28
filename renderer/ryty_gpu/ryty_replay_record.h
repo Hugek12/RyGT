@@ -80,6 +80,8 @@ bool CardWroteLately(VAddr address) noexcept;
 void WentWhere(u32 queue, u64 program, const char* how) noexcept; ///< a job of a compute queue: which of the card's it goes to, and why
 void Handed(u32 queue) noexcept;                  ///< the player hands in a job there now
 void TellWent(double pictures) noexcept;
+/// A list for the card's compute queue: 0 recorded, 1 the Vulkan thread comes to it, 2 handed to the driver, 3 its end was heard of.
+void LaneList(u64 value, u32 stage, bool waits = false) noexcept;
 void AnswerTimes(double* out, bool anew) noexcept; ///< 64 queues: answers, ms to the decoder, to the recorder, until the label has come ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;
