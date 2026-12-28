@@ -140,7 +140,7 @@ namespace RyGT
         }
 
         // ryty-wheel.ini's settings.
-        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, PedalDeadzone = 2, Present;
+        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, Feel = 50, PedalDeadzone = 2, Present;
         public bool InvertForces, PadIsWheel, RestartForce;
 
         /// FEAT-RT-176: what a device can be picked as; also the settings' names in ryty-wheel.ini.
@@ -799,6 +799,7 @@ namespace RyGT
             if (settings.TryGetValue("ffbinvert", out text)) InvertForces = text == "1";
             if (settings.TryGetValue("ffbdamping", out text) && int.TryParse(text, out value)) Damping = Math.Max(0, Math.Min(100, value));
             if (settings.TryGetValue("ffbdetail", out text) && int.TryParse(text, out value)) Detail = Math.Max(0, Math.Min(200, value));
+            if (settings.TryGetValue("ffbfeel", out text) && int.TryParse(text, out value)) Feel = Math.Max(0, Math.Min(100, value));
             if (settings.TryGetValue("ffbsmoothing", out text) && int.TryParse(text, out value)) Smoothing = Math.Max(0, Math.Min(100, value));
             if (settings.TryGetValue("padiswheel", out text)) PadIsWheel = text == "1";
             if (settings.TryGetValue("ffbrestart", out text)) RestartForce = text == "1";
@@ -1008,6 +1009,7 @@ namespace RyGT
                 { "FfbDamping", Damping.ToString(CultureInfo.InvariantCulture) },
                 { "FfbDetail", Detail.ToString(CultureInfo.InvariantCulture) },
                 { "FfbSmoothing", Smoothing.ToString(CultureInfo.InvariantCulture) },
+                { "FfbFeel", Feel.ToString(CultureInfo.InvariantCulture) },
                 { "PadIsWheel", PadIsWheel ? "1" : "0" },
                 { "FfbRestart", RestartForce ? "1" : "0" },
                 { "PedalDeadzone", PedalDeadzone.ToString(CultureInfo.InvariantCulture) },

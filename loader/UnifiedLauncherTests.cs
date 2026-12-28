@@ -1695,6 +1695,14 @@ namespace RyGT
             Check(env.Count == 1 && env[0].Name == "RYGT_KEPT", "Sophy only on official layouts: on leaves no variable, others stay");
         }
 
+        static void HiddenObjectsChecks() // FEAT-GT7-1222
+        {
+            var env = new List<EnvVar>();
+            Check(HiddenObjects.Read(env, HiddenObjects.WetRoad), "Hidden objects: on without its variable");
+            VrDetail.Write(env, HiddenObjects.WetRoad, "0");
+            Check(!HiddenObjects.Read(env, HiddenObjects.WetRoad), "Hidden objects: off");
+        }
+
         static void VrDetailChecks() // FEAT-GT7-899
         {
             var env = new List<EnvVar> { new EnvVar { Enabled = true, Name = "RYGT_A", Value = "1" }, new EnvVar { Enabled = false, Name = VrDetail.Cars, Value = "2" },
@@ -1716,6 +1724,73 @@ namespace RyGT
             VrDetail.Write(env, VrDetail.Scenery, 0);
             Check(env.Count == 4 && env[3].Value == "0.0" && VrDetail.Read(env, VrDetail.Scenery, VrDetail.SceneryDefault) == 0, "VR scenery detail: the game's own");
             Check(VrDetail.SceneryValues.Length == VrDetail.SceneryNames.Length && VrDetail.SceneryValues[1] == VrDetail.SceneryDefault, "VR scenery detail: names and values go together");
+            Check(VrDetail.ReadFill(env) == "0", "VR made-up pictures: off without the variable");
+            VrDetail.Write(env, VrDetail.Fill, "1");
+            Check(env.Count == 5 && VrDetail.FillNames[Array.IndexOf(VrDetail.FillValues, VrDetail.ReadFill(env))] == "Guess ahead", "VR made-up pictures: 1 is Guess ahead");
+            VrDetail.Write(env, VrDetail.Fill, "2");
+            Check(env.Count == 5 && VrDetail.FillNames[Array.IndexOf(VrDetail.FillValues, VrDetail.ReadFill(env))] == "Blend", "VR made-up pictures: 2 is Blend");
+            VrDetail.Write(env, VrDetail.Fill, "3");
+            Check(env.Count == 5 && VrDetail.FillNames[Array.IndexOf(VrDetail.FillValues, VrDetail.ReadFill(env))] == "Blend at half rate", "VR made-up pictures: 3 is Blend at half rate");
+            env[4].Enabled = false;
+            Check(VrDetail.ReadFill(env) == "0", "VR made-up pictures: off while the variable is off");
+            env[4].Enabled = true; env[4].Value = "";
+            Check(VrDetail.ReadFill(env) == "0", "VR made-up pictures: an empty value is off");
+            env[4].Value = "7x";
+            Check(VrDetail.ReadFill(env) == "7x" && env[4].Value == "7x", "VR made-up pictures: an unknown value is kept");
+            Check(VrDetail.FillValues.Length == VrDetail.FillNames.Length, "VR made-up pictures: names and values go together");
+            using (var page = new System.Windows.Forms.Panel())
+            {
+                int turned = 0;
+                page.MouseWheel += delegate { ++turned; };
+                var list = new DarkComboBox { DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList };
+                list.Items.AddRange(VrDetail.FillNames);
+                page.Controls.Add(list);
+                IntPtr window = page.Handle, own = list.Handle;
+                list.SelectedIndex = 1;
+                foreach (int way in new[] { 120, -120 }) DarkComboBox.SendMessage(own, DarkComboBox.WM_MOUSEWHEEL, new IntPtr(way * 65536), IntPtr.Zero);
+                Check(list.SelectedIndex == 1 && turned == 2, "a closed list: the mouse wheel leaves its choice alone and goes to the page");
+            }
+            VrDetail.Write(env, VrDetail.Fill, "0");
+            Check(env.Count == 5 && env[4].Value == "0" && VrDetail.ReadFill(env) == "0", "VR made-up pictures: off again, in its place");
+            // FEAT-GT7-1191
+            var shown = new List<EnvVar>();
+            Check(VrDetail.ReadMonitor(shown), "VR monitor picture: on without the variable");
+            VrDetail.Write(shown, VrDetail.Monitor, "0");
+            Check(shown.Count == 1 && shown[0].Value == "0" && !VrDetail.ReadMonitor(shown), "VR monitor picture: 0 is off");
+            shown[0].Enabled = false;
+            Check(VrDetail.ReadMonitor(shown), "VR monitor picture: on while the variable is off");
+            VrDetail.Write(shown, VrDetail.Monitor, "3");
+            Check(VrDetail.ReadMonitor(shown), "VR monitor picture: every third picture is on");
+            // FEAT-GT7-1196
+            var over = new List<EnvVar>();
+            Check(!VrDetail.ReadDirect3D(over), "VR Direct3D: off without the variable");
+            VrDetail.Write(over, VrDetail.Direct3D, "1");
+            Check(over.Count == 1 && VrDetail.ReadDirect3D(over), "VR Direct3D: 1 is on");
+            over[0].Enabled = false;
+            Check(!VrDetail.ReadDirect3D(over), "VR Direct3D: off while the variable is off");
+            // FEAT-GT7-974/975: two headsets that ask for very different sizes
+            var big = new VrFocus.Headset { Name = "big", Height = 6400, High = 2.5 }; var small = new VrFocus.Headset { Name = "small", Height = 2208, High = 2.4 };
+            Check(VrFocus.OuterStandard(big) == 20 && VrFocus.OuterSide(big, 20) == 1280 && VrFocus.SharpSide(big, 30, 150) == 2064, "VR focus: the defaults in pixels");
+            Check(VrFocus.OuterStandard(small) == 58 && VrFocus.OuterSide(small, 58) == 1280 && VrFocus.SharpSide(small, 30, 150) == 736, "VR focus: another headset gets its own pixels");
+            string says = VrFocus.Says(big, 20, 30, 150, 1.9);
+            Check(says.Contains("2064 x 2064") && !says.Contains(big.Name) && !says.Contains("6400"), "VR focus: the line under the settings names no headset");
+            Check(VrFocus.StillStandard(150) == 1.9, "VR focus: the eye movement's default");
+            var focus = new List<EnvVar> { new EnvVar { Enabled = true, Name = VrFocus.OuterPixels, Value = "1280" }, new EnvVar { Enabled = true, Name = VrFocus.SharpPixels, Value = "2048" } };
+            Check(Math.Round(VrFocus.OuterOf(focus, big)) == 20 && Math.Round(VrFocus.WidthOf(focus, big, 150)) == 30, "VR focus: older settings in pixels are read as percent and degrees");
+            Check(!VrFocus.OuterKnown(focus, null) && !VrFocus.WidthKnown(focus, null) && VrFocus.OuterKnown(focus, big) && VrFocus.WidthKnown(focus, big), "VR focus: pixels cannot be read without a headset");
+            Check(Math.Round(VrFocus.OuterOf(new List<EnvVar>(), big)) == 32 && Math.Round(VrFocus.WidthOf(new List<EnvVar>(), big, 100)) == 44, "VR focus: nothing set is what the renderer takes then");
+            VrDetail.Write(focus, VrFocus.Outer, 35); VrDetail.Write(focus, VrFocus.Width, 45);
+            Check(VrFocus.OuterKnown(focus, null) && VrFocus.WidthKnown(focus, null), "VR focus: percent and degrees need no headset");
+            Check(VrFocus.OuterOf(focus, big) == 35 && VrFocus.WidthOf(focus, small, 100) == 45, "VR focus: percent and degrees come before pixels");
+            string seen = Path.Combine(Path.GetTempPath(), "RyGT-headset-" + Guid.NewGuid().ToString("N"));
+            Check(VrFocus.Headset.Read(seen) == null, "VR focus: no headset known yet");
+            Directory.CreateDirectory(Path.Combine(seen, "user"));
+            File.WriteAllText(Path.Combine(seen, "user", "vr-headset.txt"), "big\n6500 6400 2.5\n");
+            var read = VrFocus.Headset.Read(seen);
+            Check(read != null && read.Name == "big" && read.Height == 6400 && read.High == 2.5, "VR focus: the headset's file is read");
+            File.WriteAllText(Path.Combine(seen, "user", "vr-headset.txt"), "big\nnonsense");
+            Check(VrFocus.Headset.Read(seen) == null, "VR focus: a broken file is no headset");
+            Directory.Delete(seen, true);
         }
 
         /// FEAT-GT7-334: the Game page's Power Pack switch: off at first, for GT7 only, one value with the Advanced page's
@@ -1888,6 +1963,9 @@ namespace RyGT
             Check(new Wheel(folder, GameInfo.GT7).Smoothing == 50, "Smoothing starts at half");
             new Wheel(folder, GameInfo.GT7) { Smoothing = 40 }.Save();
             Check(new Wheel(folder, GameInfo.GT7).Smoothing == 40, "Smoothing is saved and read back");
+            Check(new Wheel(folder, GameInfo.GT7).Feel == 50, "The grip feel starts at half");
+            new Wheel(folder, GameInfo.GT7) { Feel = 80 }.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Feel == 80, "The grip feel is saved and read back");
         }
 
         static void WheelBindingChecks(string root)
@@ -2014,6 +2092,7 @@ namespace RyGT
                 SimucubeChecks(root);
                 PowerPackChecks(root);
                 RigChecks(root);
+                HiddenObjectsChecks();
                 VrDetailChecks();
                 SophyTrackChecks();
                 AccentChecks();

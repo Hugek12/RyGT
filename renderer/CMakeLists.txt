@@ -89,7 +89,8 @@ endif()
 if (ARCHITECTURE STREQUAL "x86_64")
     # Target x86-64-v3 CPU architecture as this is a good balance between supporting performance critical
     # instructions like AVX2 and maintaining support for older CPUs.
-    add_compile_options(-march=x86-64-v3)
+    # (PREFETCHW is not in it, though every 64-bit Windows since 8.1 asks for it: PERF-GT7-920)
+    add_compile_options(-march=x86-64-v3 -mprfchw)
 endif()
 
 cmake_host_system_information(RESULT PROC_INFO QUERY PROCESSOR_DESCRIPTION)
@@ -1261,6 +1262,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/vk_rasterizer.cpp
                src/video_core/renderer_vulkan/vk_rasterizer_ahead.cpp
                src/video_core/renderer_vulkan/vk_rasterizer_seen.cpp
+               src/video_core/renderer_vulkan/pass_fold.h
                src/video_core/renderer_vulkan/seen_plan.h
                src/video_core/renderer_vulkan/stage_contents.h
                src/video_core/renderer_vulkan/vk_rasterizer_pipelines.cpp

@@ -180,6 +180,7 @@ std::pair<vk::Buffer, u64> NativeRenderer::UploadBytes(u32 slot, const void* dat
 }
 
 void NativeRenderer::DrawBindings::Clear() {
+    ++cleared, clean_sets = 0; // PERF-GT7-992
     writes.clear();
     write_sets.clear();
     grouped_writes = {};
@@ -207,7 +208,7 @@ void NativeRenderer::DrawBindings::Clear() {
     failed = false;
     diag_records = 0;
     num_flats = 0;
-    right_eye = {};
+    right_eye = {}, right_other = 0, right_shared = 0;
     cube_parts.clear(); // PERF-GT7-867
     noted_job = 0; // PERF-SGT-503
     pixel = {}; // FEAT-SGT-094
@@ -914,7 +915,7 @@ NativeRenderer::NativeRenderer(Rasterizer& rasterizer)
             }
         }
     }
-    mirror_preparation = std::make_unique<AsyncMirrorBuffer<Native::Rhi::Buffer>>(
+    mirror_preparation = std::make_unique<AsyncMirrorPool<Native::Rhi::Buffer>>(
         [this](auto request) -> std::unique_ptr<Native::Rhi::Buffer> {
             if (request.generation != unmap_generation.load()) return {};
             auto* direct = r.buffer_cache.GetDirectMemory();

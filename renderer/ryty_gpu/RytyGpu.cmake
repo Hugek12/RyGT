@@ -184,6 +184,8 @@ ryty_add_library(ryty_gpu libSceVideoOut
         ryty_gpu/ryty_vr.cpp
         ryty_gpu/ryty_vr_places.cpp
         ryty_gpu/ryty_vr_focus.cpp
+        ryty_gpu/ryty_vr_fill.cpp
+        ryty_gpu/ryty_vr_direct3d.cpp
         # PERF-GT7-321: and what of it serves a monitor as well.
         ryty_gpu/gt7_scene.cpp
         # PERF-SGT-501: a race's next picture is handed over while the card draws the last one.
@@ -280,13 +282,14 @@ if (RYGT_OPENXR_SDK)
     target_compile_definitions(ryty_gpu PRIVATE RYGT_OPENXR)
     option(RYGT_VR_DEV "Test switches and picture dumps for GT7 in a headset" OFF)
     if (RYGT_VR_DEV)
-        set_property(SOURCE ryty_gpu/ryty_vr.cpp ryty_gpu/ryty_vr_focus.cpp ryty_gpu/ryty_vr_watch.cpp ryty_gpu/ryty_entry.cpp
-            src/video_core/renderer_vulkan/vk_rasterizer_native_vertices.cpp src/video_core/renderer_vulkan/vk_shader_util.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_prewarm.cpp
+        add_compile_definitions(RYGT_FETCH_AB) # every file: common/prefetch.h must be the same everywhere
+        set_property(SOURCE ryty_gpu/ryty_vr.cpp ryty_gpu/ryty_vr_focus.cpp ryty_gpu/ryty_vr_fill.cpp ryty_gpu/ryty_vr_watch.cpp ryty_gpu/ryty_entry.cpp ryty_gpu/ryty_game_patch.cpp
+            src/video_core/renderer_vulkan/vk_rasterizer_native_vertices.cpp src/video_core/renderer_vulkan/vk_shader_util.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_builds.cpp src/video_core/renderer_vulkan/vk_pipeline_cache_prewarm.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_fences.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_dispatch.cpp
             src/video_core/amdgpu/draw_pipe.cpp src/video_core/amdgpu/liverpool.cpp src/core/libraries/gnmdriver/gnmdriver.cpp
             src/core/libraries/videoout/driver.cpp src/core/libraries/videoout/video_out.cpp
-            ryty_gpu/native/rhi/rhi_vulkan.cpp
+            ryty_gpu/native/rhi/rhi_vulkan.cpp ryty_gpu/native/image_registry.cpp
             src/shader_recompiler/recompiler.cpp
             src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
             src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
@@ -299,7 +302,7 @@ if (RYGT_OPENXR_SDK)
             src/video_core/renderer_vulkan/vk_rasterizer_native_sync.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_writebacks.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_fences.cpp
-            src/video_core/renderer_vulkan/vk_async_compute.cpp src/video_core/buffer_cache/direct_memory.cpp
+            src/video_core/renderer_vulkan/vk_async_compute.cpp src/video_core/renderer_vulkan/vk_scheduler.cpp src/video_core/buffer_cache/direct_memory.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_guest_buffers.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_regions.cpp ryty_gpu/native/rhi/rhi_vulkan.cpp
             src/video_core/renderer_vulkan/vk_rasterizer_native_async.cpp APPEND PROPERTY COMPILE_DEFINITIONS RYGT_VR_DEV)
