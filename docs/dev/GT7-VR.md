@@ -1619,7 +1619,7 @@ sets 2.0 to 2.2 (dry SUGO, both without the sharp view, quiet PC): its own short
 **On by default in the headset since PERF-GT7-1260 (2026-12-28), in GT7 only; `SHADGT_BINDLESS=0`: descriptor sets as before.** What was missing came with FIX-GT7-951, 995 to 997 and
 PERF-GT7-992 to 994 and 1155 (below). One race each at rainy Suzuka on the XR-4 (1143): 89.7 and 89.4 pictures/s with and without, the recorder 6.69 and 7.10 ms a picture, the processor about one core less, the card some 20 W more.
 It has a store of shaders of its own, empty at first: expect stutter and missing objects in the first races until they are there. The old store stays, and `SHADGT_BINDLESS=0` goes back to it.
-Without effect until the rain cull is made for it too: `SHADGT_VR_RAIN_CULL`, `SHADGT_VR_RAIN_FAINT`, `SHADGT_VR_RAIN_FINE`. Tried on an RTX 5090 only; a card that lacks what it needs goes back to sets by itself.
+The rain cull (803, 855) works with it since PERF-GT7-1262: the same change to the hull shader with that translation's own numbers (`kRainHeap...` in ryty_vr_rain_patch.h). Measured on the XR-4, rainy Suzuka, 20 cars, two races each: the rain takes 245 us a picture in the sharp view with it and 255 without (all rain: some 0.4 ms), so nothing to see in pictures/s in this rain. The +3.2 % of 849 were in much heavier rain, with sets. Tried on an RTX 5090 only; a card that lacks what it needs goes back to sets by itself.
 
 PERF-GT7-992 to 994 (`SHADGT_BINDLESS_REPEAT=0`: off; letter `@`; not measured on its own): with bindless in the headset a draw is repeated from the
 one before it (384, 404, 761, 768) and choices of a pipeline are remembered (396). The tables of the draw before are changed in place: a row stays
@@ -1646,7 +1646,7 @@ drawn as before, and the log says so. Lamp glass (GlassPatch) works the same way
 
 Our shaders (997): `vr_taa.frag` and `vr_spray.frag` have a version for the heap (`vr_heap.glsl`); `OnHeap` reads the words of the table out of the game's
 shader and leaves the game's in place when anything is not as expected. The interface's lettering counts its pictures by those words. Checked outside the game
-against the 18295 heap shaders of a test store. Still missing with bindless: the rain cull (RainPatch); the eyes' draws in one came with PERF-GT7-1155.
+against the 18295 heap shaders of a test store. The eyes' draws in one came with PERF-GT7-1155, the rain cull with PERF-GT7-1262.
 
 The mirrors (996): the picture they are drawn into has two layers, but the left eye's resolve names one. If that resolve came first, while the mirrors' shaders
 were still being built, `Find` made a picture of one layer and kept to it: dark for good. It now takes the one with two layers whenever there is one.

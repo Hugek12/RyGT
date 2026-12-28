@@ -193,7 +193,7 @@ std::string PipelineCache::PrecompiledFingerprint() {
     }
     const auto props = instance.GetPhysicalDevice().getProperties();
     // GFX-GT7-371: count this up when RytyVr::FocusPatch, GlassPatch, EyesPatch, InterfacePatch, RainPatch or TaaPatch (vr_taa.frag) changes what it writes.
-    if (RytyVr::FocusWanted()) version += RytyVr::HeapViews() ? "|vr-places-31" : Common::BindlessOn() ? "|vr-places-30" : "|vr-places-29"; // FIX-GT7-951
+    if (RytyVr::FocusWanted()) version += RytyVr::HeapViews() ? "|vr-places-34" : Common::BindlessOn() ? "|vr-places-33" : "|vr-places-32"; // FIX-GT7-951
     if (RytyVr::BindlessPairs()) version += "|pairs-1"; // PERF-GT7-1155: (count this up when EyesPatchCode changes what it writes with bindless)
 #ifdef RYGT_VR_DEV
     if (const u64 probe = RytyVr::Probe::Init(instance)) version += fmt::format("|probe2-{:x}", probe); // DIAG-GT7-782

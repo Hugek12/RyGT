@@ -3914,14 +3914,20 @@ bool TaaPatch(std::span<const u32> code, std::vector<u32>& out) {
 // PERF-GT7-855: nearly all of them are 0.1 to 0.4 % opaque, some 28 one over the other at every pixel in heavy rain (100 to 400 million pixels in the sharp
 // view). SHADGT_VR_RAIN_FAINT=<opacity>: of the fainter ones some are drawn, as strong as that, so that the light stays the same: by their number in
 // the draw, so the same ones in both eyes and in both views. 0.001: all of them.
+// PERF-GT7-1262: with bindless too.
 // With it, SHADGT_VR_RAIN_FINE=1 to 5: streaks at the game's least width are that much narrower in the sharp view, with the same light in all.
 bool RainPatch(std::span<const u32> code, std::vector<u32>& out) {
     static const bool wanted = [] {
         const char* const env = std::getenv("SHADGT_VR_RAIN_CULL");
         return FocusWanted() && !(env && env[0] == '0');
     }();
-    if (!wanted || g_side == 0 || code.size() != kRainWords || code[0] != 0x07230203 || code[3] != kRainBound) return false;
-    for (const auto& change : kRainChanges) {
+    if (!wanted || g_side == 0 || code.size() <= 5 || code[0] != 0x07230203) return false;
+    const bool heap = Common::BindlessOn(); // PERF-GT7-1262
+    if (code.size() != (heap ? kRainHeapWords : kRainWords) || code[3] != (heap ? kRainHeapBound : kRainBound)) return false;
+    const std::span<const RainInsert> inserts = heap ? kRainHeapInserts : kRainInserts;
+    const std::span<const RainChange> changes = heap ? kRainHeapChanges : kRainChanges;
+    const std::span<const u32> added = heap ? kRainHeapAdded : kRainAdded;
+    for (const auto& change : changes) {
         if (code[change.at] != change.was) return false;
     }
     static const float fine = [] {
@@ -3933,16 +3939,16 @@ bool RainPatch(std::span<const u32> code, std::vector<u32>& out) {
         return env && *env ? std::clamp(std::strtof(env, nullptr), 0.0f, 1.0f) : 0.001f;
     }();
     std::vector<u32> changed(code.begin(), code.end());
-    for (const auto& change : kRainChanges) changed[change.at] = change.now;
-    changed[3] = kRainNewBound;
+    for (const auto& change : changes) changed[change.at] = change.now;
+    changed[3] = heap ? kRainHeapNewBound : kRainNewBound;
     const float side = static_cast<float>(g_side), sharp = static_cast<float>(g_sharp);
     out.clear();
-    out.reserve(code.size() + kRainAdded.size());
+    out.reserve(code.size() + added.size());
     size_t from = 0;
-    for (const auto& insert : kRainInserts) {
+    for (const auto& insert : inserts) {
         out.insert(out.end(), changed.begin() + from, changed.begin() + insert.before);
         for (u32 i = 0; i < insert.count; ++i) {
-            const u32 word = kRainAdded[insert.first + i];
+            const u32 word = added[insert.first + i];
             out.push_back(word == kRainSide ? std::bit_cast<u32>(2.0f / side) : word == kRainSharp ? std::bit_cast<u32>(2.0f * sharp / side) : word == kRainFine ? std::bit_cast<u32>(1.0f / fine) : word == kRainFaint ? std::bit_cast<u32>(faint) : word);
         }
         from = insert.before;
