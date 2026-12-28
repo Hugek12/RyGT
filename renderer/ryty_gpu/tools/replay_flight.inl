@@ -888,6 +888,27 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             Word(address) = value;
         }
     };
+    // GT7 shows a picture from its submit thread, once all of its drawing is decoded, while the next one is being built: the player goes on.
+    struct Show {
+        s32 buffer;
+        u32 number;
+        u64 decoded; ///< the graphics queue is here
+    };
+    std::vector<Show> shows;
+    shows.reserve(std::ranges::count(g_tape.steps, Tape::Do::Flip, &Tape::Step::what)); // (it stays where it is: the other thread reads it)
+    std::atomic<size_t> shows_asked{0}, shows_done{0};
+    static const bool aside = [] { const char* const env = std::getenv("RYTY_REPLAY_SHOW"); return !env || *env != '0'; }();
+    std::jthread shower{[&](std::stop_token stop) {
+        SetThreadDescription(GetCurrentThread(), L"replay:Show");
+        for (size_t i = 0;; ++i) {
+            while (shows_asked.load(std::memory_order_acquire) <= i || guest.progress(0) < shows[i].decoded) {
+                if (stop.stop_requested()) return;
+                std::this_thread::yield();
+            }
+            guest.flip(guest.handle, shows[i].buffer, 5, shows[i].number);
+            shows_done.store(i + 1, std::memory_order_release);
+        }
+    }};
     auto last_at = Clock::now();
     u32 last_kind = 0;
     for (u64 index = 0; index < g_tape.steps.size(); ++index) {
@@ -964,6 +985,12 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
         case Tape::Do::Flip:
             // The game shows a picture once it has heard of its drawing's end, and that it hears when all of it is decoded
             // (Gt7LateFrames::EndsAtDecode). Shown before, the last of it was missing: the display with the speed and the map.
+            if (aside) {
+                const auto drawn_to = std::ranges::find(g_tape.through, drawing_before, [](const auto& entry) { return entry.first; });
+                shows.push_back({s32(step.queue), step.number, drawn_to == g_tape.through.end() ? 0 : drawn_to->second[0]});
+                shows_asked.store(shows.size(), std::memory_order_release);
+                break;
+            }
             wait_decoded(true);
             guest.flip(guest.handle, s32(step.queue), 5, step.number); break;
         case Tape::Do::Picture: // its end
@@ -980,6 +1007,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     std::printf("%zu writes were put aside, %llu times they held a submission up; %llu did not wait for a drawing the game did not know to be through\n", side.size(), held_up, not_waited);
     const auto handed = Clock::now();
     wait_for(g_tape.submission, waited_pace, guest.through), look();
+    for (const auto limit = Clock::now() + std::chrono::milliseconds{options.limit_ms}; shows_done.load(std::memory_order_acquire) < shows.size() && Clock::now() < limit;) YieldProcessor();
+    if (shows_done.load() != shows.size()) std::printf("%zu pictures were never shown\n", shows.size() - shows_done.load());
     const double all = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
     for (size_t i = 1; i < done.size(); ++i) times.push_back(std::chrono::duration<double, std::milli>(done[i] - done[i - 1]).count());
     std::printf("flight: %u pictures in %.0f ms, %.2f ms a picture; %llu waits, %.2f ms a picture for memory in use, %.2f ms for the picture %u before; handed in %llu times; the last left %.1f ms before the end\n",
