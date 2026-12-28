@@ -661,8 +661,25 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
                                stamp != 0 && AreaStamp(kind >= BufferArea::OpenView) != stamp);
             continue;
         }
+        // PERF-SGT-525: told to the compute lanes as by the full bind. These were not (1,025 of 1,028 that meet a place the jobs write to), and
+        // a job could write there while the card still drew from it. (A copy is the draw's own.)
+        if (out.mode != 0 && base != 0 && !out.copy) NoteGraphicsUse(base, out.size);
 #ifdef RYGT_REPLAY // DIAG-SGT-522: these read as the full binds do
         if (out.mode != 0 && base != 0) {
+            // Reads of a place the jobs write to that nobody would have told the lanes of.
+            static std::atomic<u64> planned{}, meets{}, missed{};
+            ++planned;
+            const u64 reads = kind >= BufferArea::OpenView && kind != BufferArea::NoKind ? std::min<u64>(out.size, ReplayOpenRead) : out.size;
+            for (const AsyncRange& range : async_ranges) {
+                if (base >= range.end || range.begin >= base + reads || out.copy) continue;
+                ++meets;
+                if (range.used < r.scheduler.CurrentTick()) {
+                    if (const u64 n = missed++; (n & (n - 1)) == 0) {
+                        std::fprintf(stderr, "[lanes] planned bind of %llx+%llx by %llx was told to nobody: %llu of %llu that meet a place, of %llu\n", (unsigned long long)base, (unsigned long long)reads,
+                                     (unsigned long long)stage.pgm_hash, (unsigned long long)n + 1, (unsigned long long)meets.load(), (unsigned long long)planned.load());
+                    }
+                }
+            }
             const bool open = kind >= BufferArea::OpenView && kind != BufferArea::NoKind;
             ReplayNoteRead(base, open ? std::min<u64>(out.size, ReplayOpenRead) : out.size, false, stage.pgm_hash, frame);
         }

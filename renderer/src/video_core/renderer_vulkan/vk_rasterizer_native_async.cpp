@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // FEAT-GT7-300: the compute lists that run on the card's own compute queue (vk_async_compute.h).
+#include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/native/cascade_side.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h"
@@ -356,6 +357,12 @@ void NativeRenderer::NoteUse(VAddr begin, VAddr end) {
 }
 
 bool NativeRenderer::AsyncWriteOk(VAddr address, u64 size, u64& wait) {
+#ifdef RYGT_REPLAY
+    // DIAG-SGT-522: the player gives each job a copy of its blocks, at ever new places from here on (replay_flight.inl, Blocks). Nobody but the
+    // job uses one; in the game they are the same few, long known here. RYTY_REPLAY_OWN_BLOCKS=0: as any other place.
+    static const bool own_blocks = [] { const char* const env = std::getenv("RYTY_REPLAY_OWN_BLOCKS"); return !env || *env != '0'; }();
+    if (own_blocks && address >= 0x1100000000 && address + size <= 0x1120000000) return true;
+#endif
     if (InPerFrameMemory(address, size)) {
         return true;
     }
@@ -364,10 +371,22 @@ bool NativeRenderer::AsyncWriteOk(VAddr address, u64 size, u64& wait) {
 
 /// A place written for the first time: who used it is not known, so this time the job goes with the graphics.
 void NativeRenderer::AddAsyncRange(VAddr begin, VAddr end, bool exact) {
-    if (async_ranges.size() >= 48) {
-        async_ranges.erase(std::ranges::find(async_ranges, false, &AsyncRange::exact)); // (few are, and those stay)
+    // PERF-SGT-525 (SHADGT_LANE_PLACES=48: as before): in a wet race GT7's jobs write to 53 such places, with room for 48 here and the one
+    // known longest going first. So 36 of them were forgotten and new again all the time, two or three a picture, and each took the rest of
+    // its queue with it: some 40 jobs a picture stood behind the draws, and the game waits for their answers.
+    static const size_t room = [] {
+        const char* const env = std::getenv("SHADGT_LANE_PLACES");
+        return env && *env ? std::clamp<size_t>(std::strtoull(env, nullptr, 10), 24, 1024) : size_t{128};
+    }();
+    if (async_ranges.size() >= room) {
+        auto oldest = std::ranges::find(async_ranges, false, &AsyncRange::exact); // (few are, and those stay)
+        for (auto it = oldest; room != 48 && it != async_ranges.end(); ++it) {
+            if (!it->exact && it->asked < oldest->asked) oldest = it;
+        }
+        async_ranges.erase(oldest);
     }
     async_ranges.push_back({begin, end, r.scheduler.CurrentTick(), exact});
+    async_ranges.back().asked = frame;
     async_lowest = std::min(async_lowest, begin);
     async_highest = std::max(async_highest, end);
     async_blocks = {}; // PERF-GT7-766
@@ -382,6 +401,10 @@ void NativeRenderer::AddAsyncRange(VAddr begin, VAddr end, bool exact) {
         }
     }
     async_why = "a range written for the first time";
+#ifdef RYGT_REPLAY
+    static const bool tell = std::getenv("RYTY_REPLAY_EVENTS") != nullptr;
+    if (tell) std::fprintf(stderr, "[first] queue %u %llx +%llx\n", AmdGpu::t_guest_queue, (unsigned long long)begin, (unsigned long long)(end - begin));
+#endif
     ++async_stats.held;
 }
 
@@ -440,10 +463,11 @@ bool NativeRenderer::AsyncBlocksOk(VAddr address, u64 size, u64& wait) {
     size = Common::AlignUp(address + size, Block) - Common::AlignDown(address, Block);
     address = Common::AlignDown(address, Block);
     bool known = false;
-    for (const auto& range : async_ranges) {
+    for (auto& range : async_ranges) {
         if (address >= range.end || range.begin >= address + size) {
             continue;
         }
+        range.asked = frame;
         known |= range.begin <= address && address + size <= range.end;
         if (exact) continue;
         if (r.scheduler.IsFree(range.used)) {
@@ -748,6 +772,9 @@ NativeRenderer::AsyncScope::AsyncScope(NativeRenderer& native_, const Shader::In
     if (stress) return;
 #endif
     if (queue == 0 || !AsyncOn() || QueueRests(queue)) {
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::WentWhere(AmdGpu::t_guest_queue, cs ? cs->pgm_hash : 0, "with the drawing: its queue has no lane"); // DIAG-SGT-522
+#endif
         return;
     }
     if (queue == AsyncCompute::GridLane) {
@@ -767,6 +794,9 @@ NativeRenderer::AsyncScope::AsyncScope(NativeRenderer& native_, const Shader::In
     }
     // Once for each shader and reason, so a log tells which ring this is and what holds it back.
     const auto told = [&](const char* how) {
+#ifdef RYGT_REPLAY
+        ReplayRecord::Flight::WentWhere(AmdGpu::t_guest_queue, cs ? cs->pgm_hash : 0, how); // DIAG-SGT-522
+#endif
 #ifdef RYGT_VR_DEV
         static std::map<std::pair<u64, std::string>, u32> counts; // DIAG-GT7-398
         static u32 total = 0;

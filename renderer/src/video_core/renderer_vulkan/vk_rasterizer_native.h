@@ -3134,6 +3134,7 @@ private:
         bool exact = false;  ///< PERF-SGT-500: the depth grid's, to the byte; the others' are whole blocks (PERF-GT7-399)
         bool shared = false; ///< and work that is not the grid's has used it
         u64 written = 0;     ///< and the last picture in which the grid wrote there
+        u64 asked = 0;       ///< PERF-SGT-525: the last picture in which a job wanted to write there
     };
     /// PERF-GT7-854 (SHADGT_VR_EXACT_USES=0: by the blocks above; SUGO in the headset +3.1 % +-1.0, Suzuka in rain +0.5 % +-0.5): the bytes the graphics work of a frame uses there. GT7 keeps
     /// such lists twice, one half behind the other, and writes the one it does not draw: a block holds the end of one and
