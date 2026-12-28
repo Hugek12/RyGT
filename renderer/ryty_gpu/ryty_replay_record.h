@@ -89,6 +89,24 @@ void Handed(u32 queue) noexcept;                  ///< the player hands in a job
 void TellWent(double pictures) noexcept;
 /// A list for the card's compute queue: 0 recorded, 1 the Vulkan thread comes to it, 2 handed to the driver, 3 its end was heard of.
 void LaneList(u64 value, u32 stage, bool waits = false) noexcept;
+/// How long the recorder takes for a job, by program: looked up, bound, recorded.
+struct JobTime {
+    JobTime() noexcept;
+    ~JobTime();
+    void Bound() noexcept;
+    u64 program{};
+    u32 parts{}; ///< buffers | pictures << 8
+    bool repeated{};
+    s64 from, bound{};
+};
+/// A part of the job at hand (nothing outside one): 0 a region brought up to date, 1 its pages watched, 2 its copies recorded, 3 the
+/// write-back planned, 4 all buffers bound, 5 all stages bound; `count`: pages and the like.
+struct JobPart {
+    explicit JobPart(u32 part, u64 count = 0) noexcept;
+    ~JobPart();
+    u32 part;
+    s64 from{};
+};
 void AnswerTimes(double* out, bool anew) noexcept; ///< 64 queues: answers, ms to the decoder, to the recorder, until the label has come ///< in this picture, by 64 bytes
 
 u32 LabelsCome(u32 queue) noexcept;

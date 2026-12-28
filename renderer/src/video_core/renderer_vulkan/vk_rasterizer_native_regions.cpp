@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: NativeRenderer's regions, mirrors and region writebacks, moved from vk_rasterizer_native.cpp.
+#include "ryty_gpu/ryty_replay_record.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "video_core/renderer_vulkan/card_writes.h"
@@ -89,6 +90,8 @@ struct RefreshScratch {
     std::vector<VAddr> pages;
     std::vector<RefreshPagePlan> plans; ///< at least as many
     std::vector<size_t> download_pages;
+    std::vector<vk::BufferCopy> joined; ///< PERF-SGT-526: copies out of `joined_from`, not recorded yet
+    vk::Buffer joined_from{};
 
     void Clear() {
         const size_t used = std::min(pages.size(), plans.size());
@@ -96,6 +99,7 @@ struct RefreshScratch {
         if (plans.size() > 1024) std::vector<RefreshPagePlan>{}.swap(plans); // (a large one gives it back)
         pages.clear();
         download_pages.clear();
+        joined.clear();
     }
 };
 } // namespace
@@ -2012,6 +2016,9 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         return;
     }
     LeanTimer lean_timer{&Native::DrawTicks::refreshes, Native::MemoLeanRefreshTicks}; // PERF-SGT-472
+#ifdef RYGT_REPLAY
+    const ReplayRecord::Flight::JobPart job_part{0, u64(last - first)}; // DIAG-SGT-522
+#endif
     auto* direct = r.buffer_cache.GetDirectMemory();
     const bool lean = Common::LeanOn() && direct && !direct->ImportsRefused(); // (refused: as before)
     static thread_local RefreshScratch kept_scratch;
@@ -2208,6 +2215,9 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         size_t last = first + 1;
         while (watch_batch && last < pages.size() && pages[last] == pages[last - 1] + 4096) ++last;
         const VAddr watched_end = std::min(region.end, pages[last - 1] + 4096);
+#ifdef RYGT_REPLAY
+        const ReplayRecord::Flight::JobPart job_part_watch{1, u64(last - first)}; // DIAG-SGT-522
+#endif
         WatchPages(pages[first], watched_end - pages[first]);
         first = last;
     }
@@ -2255,6 +2265,17 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
                                .dstOffset = from - region.begin + part.range_offset,
                                .size = part.size});
     };
+    // PERF-SGT-526 (SHADGT_JOIN_REGION_COPIES=0: each by itself, as before): the pieces the CPU changed go into one command. None lies
+    // over another, a page's pieces are apart and its downloads come behind the barrier below, so their order says nothing.
+    static const bool join_copies = [] {
+        const char* env = std::getenv("SHADGT_JOIN_REGION_COPIES");
+        return !(env && env[0] == '0');
+    }();
+    const auto record_joined = [&] {
+        if (scratch.joined.empty()) return;
+        s.cmd.copyBuffer(scratch.joined_from, dst, scratch.joined);
+        scratch.joined.clear();
+    };
     const u8* now = nullptr; // the page's bytes (PERF-GTS-390: not the upload memory)
     const auto copy_snapshot = [&](size_t index, VAddr from, u64 bytes) {
         if (refresh[index].download_only) {
@@ -2268,6 +2289,15 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         CullWatch::Over(from, bytes, now + offset, CullWatch::g_why); // DIAG-GT7-457
 #endif
         if (lean) std::memcpy(refresh[index].mapped + offset, now + offset, bytes);
+#ifdef RYGT_REPLAY
+        const ReplayRecord::Flight::JobPart job_part_copy{2, bytes}; // DIAG-SGT-522
+#endif
+        if (join_copies) {
+            if (scratch.joined_from != refresh[index].upload || scratch.joined.size() >= 512) record_joined();
+            scratch.joined_from = refresh[index].upload;
+            scratch.joined.push_back({.srcOffset = refresh[index].upload_offset + offset, .dstOffset = from - region.begin, .size = bytes});
+            return;
+        }
         s.cmd.copyBuffer(refresh[index].upload, dst,
                          vk::BufferCopy{.srcOffset = refresh[index].upload_offset + offset,
                                         .dstOffset = from - region.begin,
@@ -2409,6 +2439,7 @@ void NativeRenderer::RefreshRegion(Region& region, VAddr address, u64 size) {
         NATIVE_DIAGNOSTIC(++stats.region_partial_pages);
         NATIVE_DIAGNOSTIC(stats.region_partial_bytes += changed);
     }
+    record_joined();
     if (!download_pages.empty()) {
         const vk::MemoryBarrier2 after_cpu_copy{
             .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,

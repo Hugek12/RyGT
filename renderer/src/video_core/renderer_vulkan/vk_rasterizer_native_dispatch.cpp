@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: NativeRenderer's GPU fills, rewrites and dispatches, moved from vk_rasterizer_native.cpp.
+#include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/native/cascade_side.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h"
@@ -1004,6 +1005,9 @@ void NativeRenderer::DispatchDirect() {
     LeanTimer lean_timer{&Native::DrawTicks::dispatches, Native::MemoLeanDispatchTicks}; // PERF-SGT-472
     Native::MemoCount(Native::MemoLeanDispatches);
     AmdGpu::RecorderParts::Scope recorder_part{AmdGpu::RecorderParts::Part::Dispatches};
+#ifdef RYGT_REPLAY
+    ReplayRecord::Flight::JobTime job_time; // DIAG-SGT-522
+#endif
 #if !defined(NDEBUG)
     const auto start = std::chrono::steady_clock::now();
     struct Timed {
@@ -1066,7 +1070,16 @@ void NativeRenderer::DispatchDirect() {
     }
 #endif
     const bool may_repeat = RepeatedJobs() != 0 && RytyVr::Ab::Side('j') && RepeatsJobs(pipeline->GetStage(Shader::SwStage::Compute).pgm_hash);
+#ifdef RYGT_REPLAY
+    {
+        const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
+        job_time.program = cs.pgm_hash, job_time.parts = u32(cs.buffers.size()) | u32(cs.images.size()) << 8;
+    }
+#endif
     if (may_repeat && RepeatJob(*pipeline, cs_program.dim_x, cs_program.dim_y, cs_program.dim_z)) { // PERF-GT7-835
+#ifdef RYGT_REPLAY
+        job_time.repeated = true;
+#endif
         Report();
         return;
     }
@@ -1127,9 +1140,19 @@ void NativeRenderer::DispatchDirect() {
         }
     } recent_scope{all_pages_recent};
 #endif
-    BindStagesStable(pipeline->GetStages(), regs, true, b);
+    {
+#ifdef RYGT_REPLAY
+        const ReplayRecord::Flight::JobPart job_part{5}; // DIAG-SGT-522
+#endif
+        BindStagesStable(pipeline->GetStages(), regs, true, b);
+    }
     u64 bound_regions = regions_taken_in; // PERF-GT7-833: a job without a plan of its own is bound anew when they change after this
-    WritebacksAfterSide(b);
+    {
+#ifdef RYGT_REPLAY
+        const ReplayRecord::Flight::JobPart job_part{3}; // DIAG-SGT-522
+#endif
+        WritebacksAfterSide(b);
+    }
     if (in_async && std::ranges::any_of(b.sampled, [](const Native::ImageEntry* e) {
             const bool four_maps = e && ::Native::IsSunMapSide(e->info.size.width) && e->info.size.height == e->info.size.width &&
                                    e->info.resources.layers == 4 && e->info.resources.levels == 1; // PERF-GT7-399, PERF-SGT-499
@@ -1216,6 +1239,9 @@ void NativeRenderer::DispatchDirect() {
     }
     if (b.region_writeback) ValidateRegionPlan(*b.region_writeback);
     const u64 program = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
+#ifdef RYGT_REPLAY
+    job_time.Bound();
+#endif
     // PERF-SGT-496: on the second queue what was recorded for this job ran before the whole list.
     const bool recorded = !side.taken && (image_work || s.resource_recording_serial != work_before);
     side.Enter();

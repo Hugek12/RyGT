@@ -1369,6 +1369,39 @@ void WentWhere(u32 queue, u64 program, const char* how) noexcept {
     ++g_went[{queue, how, program}];
 }
 namespace {
+struct JobSum {
+    u32 count, repeated, parts;
+    double ms, bind_ms, repeat_ms;
+    std::array<std::array<double, 3>, 6> in{}; ///< by JobPart: ms, times, count
+};
+thread_local JobTime* t_job{};
+thread_local std::array<std::array<double, 3>, 6> t_parts{};
+std::map<std::pair<u64, u32>, JobSum> g_job_times; ///< (g_answers_mutex) by program and queue
+} // namespace
+JobTime::JobTime() noexcept : from{NowNs()} { t_job = this, t_parts = {}; }
+JobPart::JobPart(u32 part_, u64 count) noexcept : part{part_} {
+    if (t_job) from = NowNs(), ++t_parts[part][1], t_parts[part][2] += double(count);
+}
+JobPart::~JobPart() {
+    if (t_job && from != 0) t_parts[part][0] += double(NowNs() - from) / 1e6;
+}
+void JobTime::Bound() noexcept { bound = NowNs(); }
+JobTime::~JobTime() {
+    t_job = nullptr;
+    if (program == 0) return;
+    const s64 to = NowNs();
+    std::scoped_lock lock{g_answers_mutex};
+    JobSum& sum = g_job_times[{program, AmdGpu::t_guest_queue}];
+    ++sum.count, sum.parts = std::max(sum.parts, parts);
+    if (repeated) {
+        ++sum.repeated, sum.repeat_ms += double(to - from) / 1e6;
+    } else {
+        sum.ms += double(to - from) / 1e6;
+        if (bound != 0) sum.bind_ms += double(bound - from) / 1e6;
+        for (u32 i = 0; i < 6; ++i) for (u32 k = 0; k < 3; ++k) sum.in[i][k] += t_parts[i][k];
+    }
+}
+namespace {
 struct LaneTimes {
     std::array<std::atomic<s64>, 4> at{};
     std::atomic<bool> waits{};
@@ -1403,6 +1436,20 @@ void TellWent(double pictures) noexcept {
         if (sum[0] > 0) std::printf("lists of the compute queue%s: %.1f a picture; %.3f ms until the Vulkan thread came to it, %.3f for the driver, %.3f until its end was heard of\n", waits ? " that wait for graphics work" : "", sum[0] / pictures,
                                     sum[1] / sum[0], sum[2] / sum[0], sum[3] / sum[0]);
     }
+    std::vector<std::pair<std::pair<u64, u32>, JobSum>> jobs{g_job_times.begin(), g_job_times.end()};
+    std::ranges::sort(jobs, [](const auto& a, const auto& b) { return a.second.ms + a.second.repeat_ms > b.second.ms + b.second.repeat_ms; });
+    JobSum all{};
+    for (const auto& [key, sum] : jobs) all.count += sum.count, all.repeated += sum.repeated, all.ms += sum.ms, all.bind_ms += sum.bind_ms, all.repeat_ms += sum.repeat_ms;
+    std::printf("jobs: %.1f a picture, %.1f of them repeated; in full %.3f ms a picture (%.3f of it to bind), repeated %.3f\n", all.count / pictures, all.repeated / pictures, all.ms / pictures,
+                all.bind_ms / pictures, all.repeat_ms / pictures);
+    for (size_t i = 0; i < jobs.size() && i < 26; ++i) {
+        const auto& [key, sum] = jobs[i];
+        const double full = std::max(1u, sum.count - sum.repeated);
+        std::printf("job: %llx queue %u, %.1f a picture, %.1f repeated, %u buffers, %u pictures: %.3f ms a picture in full, %.1f us each, %.1f to bind\n", (unsigned long long)key.first, key.second, sum.count / pictures,
+                    sum.repeated / pictures, sum.parts & 255, sum.parts >> 8, sum.ms / pictures, sum.ms * 1e3 / full, sum.bind_ms * 1e3 / full);
+        static constexpr const char* names[]{"regions", "watch", "copies", "write-back plan", "buffers", "stages"};
+        if (i < 8) for (u32 k = 0; k < 6; ++k) std::printf("     %s %.1f us, %.1f times, %.1f of them\n", names[k], sum.in[k][0] * 1e3 / full, sum.in[k][1] / full, sum.in[k][2] / full);
+    }
     for (const auto& [key, sum] : sums) std::printf("went: queue %u, %.1f a picture: %s;%s\n", key.first, sum.first / pictures, key.second.c_str(), sum.second.c_str());
 }
 void Handed(u32 queue) noexcept {
@@ -1410,7 +1457,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
-    if (anew) g_went.clear(), g_lane_ms = {};
+    if (anew) g_went.clear(), g_lane_ms = {}, g_job_times.clear();
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};
