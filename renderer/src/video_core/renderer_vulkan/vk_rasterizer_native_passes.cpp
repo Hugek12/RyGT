@@ -992,6 +992,9 @@ void NativeRenderer::EndRendering(u32 reason, [[maybe_unused]] std::source_locat
 #endif
         Ctx().stream.cmd.endRendering();
         Ctx().stream.rendering = false;
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
+        ReplayPassEnded(); // DIAG-SGT-522
+#endif
     }
     HoldOpenFeedback(Ctx().stream); // PERF-GT7-426
     // FIX-GT7-447: not into the compute queue's list (PERF-GT7-318): the graphics list, which counted, would never copy

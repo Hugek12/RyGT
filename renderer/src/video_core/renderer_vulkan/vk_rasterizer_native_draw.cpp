@@ -1,5 +1,6 @@
 // REFACTOR-SGT-308: NativeRenderer's RecordDraw and indirect draws, moved from vk_rasterizer_native.cpp.
 #ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_boxes.h"
 #include "ryty_gpu/ryty_replay_record.h"
 #endif
 #include "ryty_gpu/ryty_vr.h"
@@ -1191,7 +1192,7 @@ bool NativeRenderer::LeaveOutOfWetView(bool is_indexed, u32 index_offset) {
 /// RYTY_REPLAY_PIXELS_FREE=1: without the depth test, for what is hidden behind something, not outside or too small. (The pictures are wrong then.)
 class NativeRenderer::PixelCount {
 public:
-    PixelCount(NativeRenderer& n, const GraphicsPipeline& pipeline, bool is_indexed, u32 index_offset) : renderer{n} {
+    PixelCount(NativeRenderer& n, const GraphicsPipeline& pipeline, bool is_indexed, u32 index_offset, const Native::ImageEntry* depth, u32 instances) : renderer{n} {
         static const char* const file = std::getenv("RYTY_REPLAY_PIXELS");
         static const bool free = std::getenv("RYTY_REPLAY_PIXELS_FREE") != nullptr;
         if (!file || !ReplayQuiet() || n.in_async || n.Ctx().section || !n.OcclusionIdle()) return;
@@ -1213,10 +1214,36 @@ public:
         const CmdBuf cmd{s.cmd};
         if (free) cmd.setDepthCompareOp(vk::CompareOp::eAlways), cmd.setDepthWriteEnable(false), freed = true;
         cmd.beginQuery(pool, slot);
+        if (!ReplayBoxes::Now(n.frame, n.r.instance.GetPhysicalDevice(), device)) return;
+        // Where its vertices go. The card writes out separate triangles: at most three corners for each index.
+        const auto stages = pipeline.GetStages();
+        const bool tessellated = stages[u32(Shader::SwStage::TessellationEval)] != nullptr;
+        const auto kind = u32(regs.primitive_type);
+        const u64 size = tessellated ? 1_MB : u64{std::max(regs.num_indices, 1u)} * std::max(instances, 1u) * (regs.primitive_type == AmdGpu::PrimitiveType::TriangleList ? 16 : 48);
+        const auto at = ReplayBoxes::Take(size);
+        if (!at) return;
+        const auto view = s.dynamic.viewports.empty() ? vk::Viewport{} : s.dynamic.viewports[0];
+        const auto cut = s.dynamic.scissors.empty() ? vk::Rect2D{} : s.dynamic.scissors[0];
+        const auto* const vertex = stages[u32(Shader::SwStage::Vertex)];
+        ReplayBoxes::g_memory.places.push_back({*at, size, slot, n.frame, view, 0,
+            kind | u32(regs.polygon_control.CullingMode()) << 8 | u32(regs.polygon_control.front_face) << 10 | u32(regs.depth_control.depth_func) << 12 | u32(regs.depth_shader_control.kill_enable) << 16 |
+                u32(regs.clipper_control.clip_space == AmdGpu::ClipSpace::MinusWToW) << 17 | u32(!regs.clipper_control.ZclipEnable()) << 18 | u32(tessellated) << 19,
+            s.render.width, s.render.height, vertex ? vertex->pgm_hash : 0, cut.offset.x, cut.offset.y, cut.extent.width, cut.extent.height});
+        if (depth && depth->image && regs.depth_control.depth_write_enable) ReplayBoxes::g_memory.depth = vk::Image{reinterpret_cast<VkImage>(depth->image->NativeHandle())};
+        cmd.Invoke([buffer = ReplayBoxes::g_memory.buffer, from = *at, size](vk::CommandBuffer list) {
+            list.bindTransformFeedbackBuffersEXT(0, buffer, from, size);
+            list.beginTransformFeedbackEXT(0, {}, {});
+        });
+        positions = true;
+    }
+    /// The open pass has ended.
+    static void PassEnded(NativeRenderer& n) {
+        if (Stream& s = n.Ctx().stream; ReplayBoxes::g_memory.depth) ReplayBoxes::PassEnded(CmdBuf{s.cmd}, n.frame, drawn.size(), s.render.width, s.render.height);
     }
     ~PixelCount() {
         if (slot == ~0u) return;
         Stream& s = renderer.Ctx().stream;
+        if (positions) CmdBuf{s.cmd}.Invoke([](vk::CommandBuffer list) { list.endTransformFeedbackEXT(0, {}, {}); });
         CmdBuf{s.cmd}.endQuery(pool, slot);
         if (freed) s.dynamic.Invalidate();
     }
@@ -1233,6 +1260,7 @@ private:
     static inline vk::Device asked{};
     static inline std::vector<Drawn> drawn;
     static void Tell() noexcept {
+        ReplayBoxes::Tell();
         std::vector<u64> pixels(drawn.size() * 2);
         for (size_t at = 0; at < drawn.size(); at += 4096) { // (with whether there is an answer)
             const u32 count = u32(std::min<size_t>(4096, drawn.size() - at));
@@ -1249,8 +1277,9 @@ private:
     }
     NativeRenderer& renderer;
     u32 slot = ~0u;
-    bool freed = false;
+    bool freed = false, positions = false;
 };
+void NativeRenderer::ReplayPassEnded() { PixelCount::PassEnded(*this); }
 #endif
 /// Around the draw's own command.
 class NativeRenderer::WetQuery {
@@ -6745,7 +6774,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         } else {
             const WetQuery wet_query{*this};
 #if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
-            const PixelCount pixel_count{*this, *pipeline, is_indexed, index_offset};
+            const PixelCount pixel_count{*this, *pipeline, is_indexed, index_offset, targets.depth, instances};
 #endif
             numbers = cmdbuf.drawKept({regs.num_indices, instances, instance_offset, s32(vertex_offset), is_indexed}, numbers_at);
         }

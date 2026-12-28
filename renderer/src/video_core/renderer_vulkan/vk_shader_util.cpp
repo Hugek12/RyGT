@@ -14,6 +14,9 @@
 
 #include <xxhash.h>
 
+#ifdef RYGT_REPLAY
+#include "ryty_gpu/ryty_replay_boxes.h"
+#endif
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/ryty_config.h"
@@ -464,6 +467,10 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device, bool k
     std::vector<u32> probed; // DIAG-GT7-782
     if (RytyVr::Probe::Patch(code, probed) && fits(probed, "probe")) code = probed;
 #endif
+#endif
+#ifdef RYGT_REPLAY
+    std::vector<u32> positions; // DIAG-SGT-522
+    if (ReplayBoxes::Patch(code, positions)) code = positions;
 #endif
     const vk::ShaderModuleCreateInfo shader_info = {
         .codeSize = code.size() * sizeof(u32),

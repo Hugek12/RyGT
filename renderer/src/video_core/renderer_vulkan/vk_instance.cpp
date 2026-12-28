@@ -1769,6 +1769,16 @@ bool Instance::CreateDevice() {
         address_report_features.pNext = const_cast<void*>(create_info.pNext);
         create_info.pNext = &address_report_features;
     }
+#ifdef RYGT_REPLAY
+    vk::PhysicalDeviceTransformFeedbackFeaturesEXT positions_out{.transformFeedback = true}; // DIAG-SGT-522 (RYTY_REPLAY_BOXES)
+    if (std::getenv("RYTY_REPLAY_BOXES") && add_extension(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME)) {
+        auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
+        create_info.enabledExtensionCount = static_cast<u32>(enabled_extensions.size());
+        create_info.ppEnabledExtensionNames = enabled_extensions.data();
+        positions_out.pNext = const_cast<void*>(create_info.pNext);
+        create_info.pNext = &positions_out;
+    }
+#endif
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
         // ryGT: on some NVIDIA driver and setup combinations the driver rejects the device once

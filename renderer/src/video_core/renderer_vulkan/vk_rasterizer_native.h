@@ -2021,6 +2021,7 @@ private:
     class WetQuery;
 #ifdef RYGT_REPLAY
     class PixelCount; ///< DIAG-SGT-522
+    void ReplayPassEnded();
 #endif
     /// Records the draw from the one before; false: nothing was done, the full way it is.
     bool RepeatDraw(bool is_indexed, u32 index_offset, const IndirectDraw* indirect);
