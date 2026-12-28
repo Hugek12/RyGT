@@ -88,6 +88,7 @@ Tape g_tape;
 /// Elsewhere in the heap some thirty pages are given from job to job, too (Learn finds them in the recording): 5 of the 8 ms a picture a
 /// flight waited were for those. The game never waits there: what is still in use it does not take.
 using s16 = std::int16_t;
+using u8 = std::uint8_t;
 constexpr u64 kBlocks = 0x10201e0000, kBlocksEnd = 0x1020200000;
 struct Blocks {
     static constexpr u64 kAt = 0x1100000000, kSize = u64{512} << 20;
@@ -670,6 +671,121 @@ void TapePicture(const Guest& guest) {
     for (u32 of = 0; of < labels.size(); ++of) labels[of] = guest.labels_come(of);
 }
 
+/// The tape shared among several players, a thread for each of the game's compute queues and one for the drawing (RYTY_REPLAY_PLAYERS=1). GT7 has
+/// more than ten threads that hand in jobs and wait for their answers beside each other; a single player had one answer after the other to
+/// wait for, 8 of its 15 ms a picture, and no renderer could make it faster than that. A write is done by the player whose submission uses it
+/// first. Everything one does that hangs on what another has to do before, by the tape's order, waits for that one: by 32 bytes, from all uses
+/// the careful run has noted.
+struct Shares {
+    struct Seen {
+        u32 submission, lane;
+        u64 address, size;
+    };
+    static constexpr u32 kPlayers = 16;
+    std::vector<u8> owner;                                          ///< by step
+    std::array<std::vector<u32>, kPlayers> steps;                   ///< by player
+    std::vector<u32> gates;                                         ///< by step: so many drawings are handed in before it
+    std::vector<u32> pictures;                                      ///< by step
+    std::vector<u32> hangs_at;                                      ///< by step: where its own begin in `hangs`, or 0
+    std::vector<std::array<u32, 2>> hangs{{0, 0}};                  ///< a player and the step it has to be through with; {~0, 0} ends them
+    u32 count = 1;                                                  ///< players
+    u64 between = 0;                                                ///< orders between two players
+
+    void Make(const Guest& guest) {
+        const auto& all = g_tape.steps;
+        owner.assign(all.size(), 0), gates.assign(all.size(), 0), pictures.assign(all.size(), 0), hangs_at.assign(all.size(), 0);
+        std::array<u8, 64> player_of{};
+        std::vector<u32> step_of(g_tape.submission + 2, 0);         ///< by submission
+        std::array<std::vector<u32>, 64> of_queue;                  ///< its submissions
+        u32 drawings = 0, picture = 0;
+        for (u32 i = 0; i < all.size(); ++i) {
+            gates[i] = drawings, pictures[i] = picture;
+            const auto& step = all[i];
+            if (step.what == Tape::Do::Submit) step_of[step.number] = i, of_queue[0].push_back(step.number), ++drawings;
+            if (step.what == Tape::Do::DingDong) {
+                if (player_of[step.queue] == 0) player_of[step.queue] = u8(count < kPlayers - 1 ? count++ : kPlayers - 2);
+                owner[i] = player_of[step.queue], step_of[step.number] = i, of_queue[step.queue].push_back(step.number);
+            }
+            if (step.what == Tape::Do::Picture) ++picture;
+        }
+        const u8 nobody = u8(count++); // what no submission was seen to use
+        // The uses, by the submission whose they are. What the drawing uses is told while later jobs are handed in already.
+        const void* raw = nullptr;
+        const u64 seen_count = guest.uses(&raw);
+        const auto* const seen = static_cast<const Seen*>(raw);
+        std::vector<std::vector<std::array<u64, 2>>> uses(g_tape.submission + 2); ///< lines from, to
+        for (u64 i = 0; i < seen_count; ++i) {
+            u32 whose = seen[i].submission;
+            if (seen[i].lane < 30 && !of_queue[seen[i].lane].empty()) {
+                const auto& its = of_queue[seen[i].lane];
+                const auto at = std::ranges::upper_bound(its, whose);
+                if (at == its.begin()) continue; // (before the tape)
+                whose = *std::prev(at);
+            }
+            if (whose < uses.size()) uses[whose].push_back({seen[i].address >> 5, (seen[i].address + seen[i].size - 1) >> 5});
+        }
+        for (auto& its : uses) std::ranges::sort(its), its.erase(std::ranges::unique(its).begin(), its.end());
+        std::unordered_map<u64, std::unique_ptr<std::array<u32, 128>>> pages; ///< by 4 KB, of each 32 bytes: a step + 1
+        const auto each_line = [&](u64 first, u64 last, bool make, const auto& call) {
+            for (u64 line = first; line <= last;) {
+                const u64 page = line >> 7, end = std::min(last, (page << 7) + 127);
+                const auto at = make ? pages.try_emplace(page).first : pages.find(page);
+                if (at != pages.end()) {
+                    if (!at->second) at->second = std::make_unique<std::array<u32, 128>>(), at->second->fill(0);
+                    for (u64 one = line; one <= end; ++one) call((*at->second)[one & 127]);
+                }
+                line = end + 1;
+            }
+        };
+        const auto lines = [&](const Tape::Step& step) {
+            const u64 address = g_tape.words[step.at] | u64{g_tape.words[step.at + 1]} << 32;
+            return std::array<u64, 2>{address >> 5, (address + step.count * 4 - 1) >> 5};
+        };
+        // Backwards: who uses it next.
+        for (u32 i = u32(all.size()); i-- > 0;) {
+            const auto& step = all[i];
+            if (step.what == Tape::Do::Submit || step.what == Tape::Do::DingDong) {
+                for (const auto& [first, last] : uses[step.number]) each_line(first, last, true, [&](u32& its) { its = i + 1; });
+            } else if (step.what == Tape::Do::Write) {
+                u32 next = 0;
+                const auto [first, last] = lines(step);
+                each_line(first, last, false, [&](u32& its) { if (its != 0 && (next == 0 || its < next)) next = its; });
+                owner[i] = next != 0 ? owner[next - 1] : nobody;
+                const u64 address = first << 5;
+                for (size_t ring = 0; ring < g_tape.rings.size(); ++ring) { // a queue's own commands
+                    if (address < g_tape.rings[ring].first || address >= g_tape.rings[ring].second) continue;
+                    u32 at = i; // the hand-in it is for: the next one of a queue that has this ring is not known here, the next one at all is
+                    while (at < all.size() && all[at].what != Tape::Do::DingDong) ++at;
+                    if (at < all.size()) owner[i] = owner[at];
+                }
+            }
+        }
+        pages.clear();
+        // Forwards: who wrote it last.
+        for (u32 i = 0; i < all.size(); ++i) {
+            const auto& step = all[i];
+            std::array<u32, kPlayers> after{};
+            if (step.what == Tape::Do::Submit || step.what == Tape::Do::DingDong) {
+                for (const auto& [first, last] : uses[step.number]) each_line(first, last, false, [&](u32& its) { if (its != 0) after[owner[its - 1]] = std::max(after[owner[its - 1]], its); });
+            } else if (step.what == Tape::Do::Write) {
+                const auto [first, last] = lines(step);
+                each_line(first, last, true, [&](u32& its) {
+                    if (its != 0) after[owner[its - 1]] = std::max(after[owner[its - 1]], its);
+                    its = i + 1;
+                });
+            }
+            after[owner[i]] = 0;
+            for (u32 player = 0; player < kPlayers; ++player) {
+                if (after[player] == 0) continue;
+                if (hangs_at[i] == 0) hangs_at[i] = u32(hangs.size());
+                hangs.push_back({player, after[player]}), ++between;
+            }
+            if (hangs_at[i] != 0) hangs.push_back({~0u, 0});
+            steps[owner[i]].push_back(i);
+        }
+    }
+};
+
 /// Everything is as it was when the tape began. Returns how long each picture took, from when it was through to when the next was.
 std::vector<double> Fly(const Guest& guest, const Options& options, const auto& set_signals) {
     using Clock = std::chrono::steady_clock;
@@ -775,6 +891,16 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (g_tape.steps[i].what == Tape::Do::Write && g_tape.steps[i].until != 0) side.push_back(u32(i));
         }
         std::ranges::stable_sort(side, {}, [](u32 i) { return g_tape.steps[i].until; });
+    }
+    const bool several = [] { const char* const env = std::getenv("RYTY_REPLAY_PLAYERS"); return env && *env == '1'; }();
+    Shares shares;
+    if (several) {
+        const auto from = Clock::now();
+        shares.Make(guest), side.clear();
+        std::printf("%u players; %.1f orders between two of them a picture; worked out in %.1f s. Their steps:", shares.count, double(shares.between) / std::max<size_t>(g_tape.labels.size(), 1),
+                    std::chrono::duration<double>(Clock::now() - from).count());
+        for (u32 player = 0; player < shares.count; ++player) std::printf(" %zu", shares.steps[player].size());
+        std::printf("\n");
     }
     if (const char* const shown = std::getenv("RYTY_REPLAY_WINDOW"); shown && *shown == '1') { // who watches hears that it begins: it does not take long
         for (int i = 0; i < 3; ++i) Beep(1100, 120), Sleep(500);
@@ -994,7 +1120,109 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     auto last_at = Clock::now();
     u32 last_kind = 0;
     bool stopped = false;
+    // Several players: the others, and what this one waits for before each of its steps.
+    struct alignas(64) Position {
+        std::atomic<u32> at{0}; ///< all of its steps before this one are done
+    };
+    std::array<Position, Shares::kPlayers> positions;
+    std::atomic<u32> gates_open{0};
+    std::atomic<bool> all_stop{false};
+    std::array<std::array<double, 4>, Shares::kPlayers> theirs{}; ///< ms: for another player, for a drawing, for labels, all of it
+    const auto wait_until = [&](u32 player, u32 kind, const char* what, u64 number, const auto& ready) {
+        if (ready()) return;
+        const auto from = Clock::now();
+        const auto limit = from + std::chrono::milliseconds{options.limit_ms};
+        auto push = from + std::chrono::microseconds{500};
+        for (u32 spins = 0; !ready() && !all_stop.load(std::memory_order_relaxed); ++spins) {
+            if ((spins & 63) == 63) {
+                const auto now = Clock::now();
+                if (player == 0) look();
+                if (kind == 2 && now > push) guest.hand_in(), push = now + std::chrono::milliseconds{1};
+                if (now > limit) {
+                    std::printf("HANGS: player %u waits for %s %llu; the players are at", player, what, number);
+                    for (u32 of = 0; of < shares.count; ++of) std::printf(" %u", positions[of].at.load());
+                    std::printf("; drawings %u, the recorder at %u, the card at %u\n", gates_open.load(), guest.made(), guest.through());
+                    std::fflush(stdout), guest.drain(1000), TellThreads();
+                    End(Hangs);
+                }
+                if (now - from > std::chrono::microseconds{50}) SwitchToThread();
+            }
+            YieldProcessor();
+        }
+        theirs[player][kind] += std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    const auto before_step = [&](u32 player, u32 index) {
+        wait_until(player, 1, "drawing", shares.gates[index], [&] { return gates_open.load(std::memory_order_acquire) >= shares.gates[index]; });
+        for (u32 at = shares.hangs_at[index]; at != 0 && shares.hangs[at][0] != ~0u; ++at) {
+            const auto [other, step] = shares.hangs[at];
+            wait_until(player, 0, "step", step, [&] { return positions[other].at.load(std::memory_order_acquire) >= step; });
+        }
+    };
+    const auto their_write = [&](u32 player, u32 index) {
+        const auto& step = g_tape.steps[index];
+        const u32* const words = g_tape.words.data() + step.at;
+        const u64 address = words[0] | u64{words[1]} << 32;
+        if (step.made != 0) wait_until(player, 2, "the recorder at", step.made, [&] { return guest.made() >= step.made; });
+        if (step.own && !(strict & 32) && ((address >= kSpray && address < kSprayEnd) || (address >= kRain && address < kRainEnd))) return;
+        const bool drawn_then = shares.gates[index] > shares.pictures[index]; // this picture's drawing is before it
+        for (const auto& need : g_tape.needs[step.number]) {
+            // As not_known: what the game wrote before it knew of a drawing's end.
+            if (!(strict & 2) && need.queue == 0 && ((address >= kFrameMemory && address < kFrameMemoryEnd) || (address >= kRain && address < kRainEnd))) {
+                const u32 back = drawn_then ? 1 : 2, picture_then = shares.pictures[index];
+                const u32 known = picture_then < back ? 0 : g_tape.labels[picture_then - back][0];
+                if (need.number > known && ((step.from & 7) == 1 || step.until == 0)) continue;
+            }
+            if (step.until == ~0u - 1 && need.queue == 0) continue; // nobody uses it any more
+            wait_until(player, 2, "a label of queue", need.queue, [&] { return come(need); });
+        }
+        for (u64 i = 0; i < step.count; ++i) Word(address + i * 4) = words[2 + i];
+    };
+    const auto their_jobs = [&](u32 player, u32 submission, u32 unless) {
+        const auto jobs = g_tape.before_drawing.find(submission);
+        if (jobs == g_tape.before_drawing.end()) return;
+        const auto& its = strict & unless ? needed[submission] : jobs->second;
+        for (u32 queue = 1; queue < 64; ++queue) {
+            const Tape::Need need{queue, std::min(its[queue], jobs->second[queue]), ~0u};
+            if (need.number != 0) wait_until(player, 2, "a job of queue", queue, [&] { return come(need); });
+        }
+    };
+    const auto their_left = [&](u32 submission) {
+        if (const auto its = left.find(submission); its != left.end()) {
+            for (const auto& [address, value] : its->second) if (Word(address) != value) Word(address) = value;
+        }
+    };
+    std::vector<std::jthread> players;
+    for (u32 player = 1; several && player < shares.count; ++player) {
+        players.emplace_back([&, player] {
+            SetThreadDescription(GetCurrentThread(), (L"replay:Player" + std::to_wstring(player)).c_str());
+            const auto from = Clock::now();
+            for (const u32 index : shares.steps[player]) {
+                positions[player].at.store(index, std::memory_order_release);
+                before_step(player, index);
+                if (all_stop.load(std::memory_order_relaxed)) break;
+                const auto& step = g_tape.steps[index];
+                if (step.what == Tape::Do::Write) {
+                    their_write(player, index);
+                } else if (step.what == Tape::Do::DingDong) {
+                    their_jobs(player, step.number, 8), their_left(step.number), guest.handed(step.queue), guest.ding_dong(step.queue, u32(step.count));
+                }
+            }
+            positions[player].at.store(~0u, std::memory_order_release);
+            theirs[player][3] = std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+        });
+    }
+    size_t mine = 0;
     for (u64 index = 0; index < g_tape.steps.size() && !stopped; ++index) {
+        if (several) {
+            if (mine == shares.steps[0].size()) break;
+            index = shares.steps[0][mine++];
+            positions[0].at.store(u32(index), std::memory_order_release);
+            before_step(0, u32(index));
+            if (g_tape.steps[index].what == Tape::Do::Write) {
+                their_write(0, u32(index));
+                continue;
+            }
+        }
         const auto& step = g_tape.steps[index];
         const u32* const words = g_tape.words.data() + step.at;
         if ((index & 255) == 0) came_to.store(index, std::memory_order_release);
@@ -1060,7 +1288,9 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             // As GT7's submit thread: with this drawing handed in it waits for the one before, and only then is the picture after this
             // one built, in that one's memory (Complete in gt7_late_frames.cpp). What the decoder reads there is in no note of ours.
             wait_for(std::exchange(drawing_before, step.number), waited_pace, guest.through);
+            // (With several players the jobs the decoder stands at come from the others.)
             if (strict & 16) wait_decoded(false);
+            if (several) gates_open.fetch_add(1, std::memory_order_acq_rel);
             break;
         }
         case Tape::Do::DingDong: slow(), bring_in(step.number, index), wait_jobs(step.number, 8), lay_left(step.number), tell("queue %u, submission %u; the card is at %u, the recorder at %u", step.queue, step.number, guest.through(), guest.made()), guest.handed(step.queue), guest.ding_dong(step.queue, u32(step.count)), last = step.number; break;
@@ -1086,6 +1316,14 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
+    }
+    positions[0].at.store(~0u, std::memory_order_release);
+    if (stopped) all_stop.store(true);
+    players.clear(); // (joins them)
+    if (several && !stopped) {
+        std::printf("players, ms a picture (for another player | for a drawing | for answers | all):");
+        for (u32 player = 0; player < shares.count; ++player) std::printf(" %u: %.1f | %.1f | %.1f | %.1f;", player, theirs[player][0] / picture, theirs[player][1] / picture, theirs[player][2] / picture, theirs[player][3] / picture);
+        std::printf("\n");
     }
     if (stopped) {
         wait_for(last, waited_pace, guest.through);

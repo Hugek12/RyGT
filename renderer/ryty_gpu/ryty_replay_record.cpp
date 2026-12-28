@@ -1016,8 +1016,29 @@ u64 Left(const u64** words) noexcept {
     return g_left.size();
 }
 
+namespace {
+std::mutex g_seen_mutex;
+std::vector<UseSeen> g_seen;
+void See(u32 lane, VAddr address, u64 size, u64 largest) noexcept {
+    static const bool on = std::getenv("RYTY_REPLAY_PLAYERS") != nullptr;
+    if (!on || size == 0 || size > largest || address >= kUsedEnd) return;
+    const u32 now = g_submission_now.load(std::memory_order_relaxed);
+    thread_local u32 at = ~0u;
+    thread_local std::set<std::array<u64, 3>> told;
+    if (std::exchange(at, now) != now) told.clear();
+    if (!told.insert({lane, address, size}).second) return;
+    std::scoped_lock lock{g_seen_mutex};
+    g_seen.push_back({now, lane, address, size});
+}
+} // namespace
+u64 UsesSeen(const UseSeen** uses) noexcept {
+    std::scoped_lock lock{g_seen_mutex};
+    *uses = g_seen.data();
+    return g_seen.size();
+}
 void Used(VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
+    See(std::min<u32>(AmdGpu::t_guest_queue, 31), address, size, kLargest);
     NoteLeft(address, size);
     const u32 lane = std::min<u32>(AmdGpu::t_guest_queue, 31);
     if (lane != 0) NoteNeeds(address, size, lane);
@@ -1082,6 +1103,7 @@ void CardWrites(VAddr address, u64 size) noexcept {
         for (u64 page = address >> 12; page <= (address + size - 1) >> 12; ++page) g_writer_near[page].store(now, std::memory_order_relaxed);
     }
     if (size <= kLargest) return; // (Used has it)
+    See(lane, address, size, kLargestOutput);
     NoteUse(g_uses[lane != 0], address, size, lane << 26 | (g_lanes[lane].count.load(std::memory_order_acquire) + 1), kLargestOutput);
     NoteUse(g_used_in[lane != 0], address, size, g_submission_now.load(std::memory_order_relaxed), kLargestOutput);
 }
@@ -1105,6 +1127,7 @@ bool CardWroteNow(VAddr address) noexcept {
 }
 void UsedBy(u32 queue, VAddr address, u64 size) noexcept {
     if (!g_noting.load(std::memory_order_relaxed)) return;
+    See(queue, address, size, kLargest);
     NoteLeft(address, size);
     NoteUse(g_uses[queue != 0], address, size, 1u << 31 | (queue & 31) << 26 | (g_labels_decoded[queue & 63].load(std::memory_order_relaxed) + 1));
     NoteUse(g_used_in[queue != 0], address, size, g_submission_now.load(std::memory_order_relaxed));

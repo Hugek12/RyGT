@@ -74,6 +74,13 @@ void CardWrites(VAddr address, u64 size) noexcept; ///< a job of the card writes
 void NextPicture() noexcept;
 /// Words the card had left and the game has written since, with nothing changed: submission, address, value of each (of the careful run).
 u64 Left(const u64** words) noexcept;
+/// With RYTY_REPLAY_PLAYERS: every range that was used, and by which submission.
+struct UseSeen {
+    u32 submission; ///< handed in last then
+    u32 lane;       ///< 0: the drawing; else a compute queue, or a lane of the renderer's own
+    u64 address, size;
+};
+u64 UsesSeen(const UseSeen** uses) noexcept;
 void Submission(u32 number) noexcept; ///< what is used from now on is used by this one
 bool CardWroteNow(VAddr address) noexcept;
 bool CardWroteLately(VAddr address) noexcept;

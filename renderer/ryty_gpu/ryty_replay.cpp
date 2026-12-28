@@ -569,6 +569,9 @@ __declspec(dllexport) void RytyReplayTimes(double* out, int anew) {
     }
     for (size_t i = 0; i < waits.size(); ++i) *out++ = double(waits[i]->load(std::memory_order_relaxed) - before[i]) / ticks_a_ms;
 }
+__declspec(dllexport) u64 RytyReplayUses(const void** uses) {
+    return Vulkan::ReplayRecord::Flight::UsesSeen(reinterpret_cast<const Vulkan::ReplayRecord::Flight::UseSeen**>(uses));
+}
 __declspec(dllexport) void RytyReplayHanded(u32 queue) {
     Vulkan::ReplayRecord::Flight::Handed(queue);
 }
