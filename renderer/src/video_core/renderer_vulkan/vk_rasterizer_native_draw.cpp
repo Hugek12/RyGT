@@ -1106,10 +1106,11 @@ u32 NativeRenderer::FoldOf(const Targets& targets, const GraphicsPipeline& pipel
 }
 
 // PERF-GT7-1199 (SHADGT_GT7_SKIP_HIDDEN_WET=0: off): see hidden_draws.h. What is left out costs the recorder nothing but this look-up.
+// FIX-SGT-529: with a headset only, unless asked for: what comes back into view is up to some six pictures late, and on a monitor each picture is to be GT7's own.
 static bool WetSkipOn() {
     static const bool on = [] {
         const char* const env = std::getenv("SHADGT_GT7_SKIP_HIDDEN_WET");
-        return Common::IsGt7() && !(env && env[0] == '0');
+        return Common::IsGt7() && (env && *env ? env[0] != '0' : Common::VrAsked());
     }();
     return on;
 }

@@ -1389,6 +1389,13 @@ struct DrawSum {
 };
 std::map<std::pair<std::array<u64, 3>, u32>, DrawSum> g_draw_times; ///< (g_answers_mutex)
 } // namespace
+namespace {
+std::map<std::pair<u32, u32>, u32> g_passes_begun; ///< (g_answers_mutex)
+} // namespace
+void CountPass(u32 width, u32 height) noexcept {
+    std::scoped_lock lock{g_answers_mutex};
+    ++g_passes_begun[{width, height}];
+}
 DrawTime::DrawTime(u64 colour, u64 depth, u32 size, u32 samples) noexcept : where{colour, depth, u64{samples} << 32 | size}, from{NowNs()} {}
 DrawTime::~DrawTime() {
     const double ms = double(NowNs() - from) / 1e6;
@@ -1454,6 +1461,11 @@ void TellWent(double pictures) noexcept {
         if (sum[0] > 0) std::printf("lists of the compute queue%s: %.1f a picture; %.3f ms until the Vulkan thread came to it, %.3f for the driver, %.3f until its end was heard of\n", waits ? " that wait for graphics work" : "", sum[0] / pictures,
                                     sum[1] / sum[0], sum[2] / sum[0], sum[3] / sum[0]);
     }
+    u32 begun = 0;
+    for (const auto& [size, count] : g_passes_begun) begun += count;
+    std::printf("passes begun, a picture: %.1f;", begun / pictures);
+    for (const auto& [size, count] : g_passes_begun) if (count / pictures >= 0.9) std::printf(" %ux%u %.1f;", size.first, size.second, count / pictures);
+    std::printf("\n");
     std::map<std::array<u64, 3>, std::array<DrawSum, 4>> passes;
     std::array<DrawSum, 4> draws{};
     for (const auto& [key, sum] : g_draw_times) {
@@ -1490,7 +1502,7 @@ void Handed(u32 queue) noexcept {
 }
 void AnswerTimes(double* out, bool anew) noexcept {
     std::scoped_lock lock{g_answers_mutex};
-    if (anew) g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
+    if (anew) g_passes_begun.clear(), g_draw_times.clear(), g_went.clear(), g_lane_ms = {}, g_job_times.clear();
     for (auto& its : g_answers) {
         if (anew) {
             its.count = 0, its.ms = {};

@@ -1462,6 +1462,9 @@ void NativeRenderer::BeginRendering(const RenderState& state) {
                                          vk::ClearDepthStencilValue{.stencil = db.clear_value[1]}},
     };
     AttachSmoothMirror(state, colors[0], depth, stencil); // FEAT-SGT-511
+#ifdef RYGT_REPLAY
+    ReplayRecord::Flight::CountPass(state.width, state.height); // DIAG-SGT-522
+#endif
     const auto rates = RytyVr::PassRates(state.width, state.height, state.num_layers, db.has_depth && !state.full_detail, state.full_detail == 2); // FEAT-GT7-300
     s.cmd.beginRendering(vk::RenderingInfo{
         .pNext = rates ? &*rates : nullptr,

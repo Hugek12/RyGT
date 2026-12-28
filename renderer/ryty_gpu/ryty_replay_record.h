@@ -98,6 +98,8 @@ struct DrawTime {
     std::array<u64, 3> where;
     s64 from;
 };
+/// Passes the card begins, by size.
+[[gnu::noinline]] void CountPass(u32 width, u32 height) noexcept;
 /// A place a compute job writes to for the first time (RYTY_REPLAY_EVENTS=1).
 [[gnu::noinline]] void FirstPlace(u64 address, u64 size) noexcept;
 /// How long the recorder takes for a job, by program: looked up, bound, recorded.
