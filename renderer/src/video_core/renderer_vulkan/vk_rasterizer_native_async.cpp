@@ -1277,7 +1277,10 @@ void NativeRenderer::ReturnCounters(Stream& s) {
     s.list->Barrier(Native::Rhi::ScopeCompute, Native::Rhi::ScopeTransfer);
     s.cmd.copyBuffer(vk::Buffer{Handle<VkBuffer_T>(c.buffer->NativeHandle())}, c.guest,
                      vk::BufferCopy{.srcOffset = c.offset + c.job->counted, .dstOffset = c.guest_offset + c.job->counted, .size = c.job->counted_size});
-    s.list->Barrier(Native::Rhi::ScopeAll, Native::Rhi::ScopeAll); // whoever comes next reads them in guest memory
+    // Whoever comes next reads them in guest memory. FIX-SGT-527: a list of the compute queue may not name the stages of drawing, its queue has none
+    // (VUID-vkCmdPipelineBarrier2-srcStageMask-09673); the drawing that reads them waits for the list by semaphore.
+    const u32 next = in_async && !async_same_queue ? Native::Rhi::ScopeCompute | Native::Rhi::ScopeTransfer | Native::Rhi::ScopeHost : Native::Rhi::ScopeAll;
+    s.list->Barrier(next, next);
     c.lent = false;
 }
 
