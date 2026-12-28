@@ -591,9 +591,52 @@ void TapeSubmission(const Guest& guest) {
     number = last;
     for (u32 of = 0; of < progress.size(); ++of) progress[of] = g_tape.before[of] + guest.progress(of);
 }
+/// RYTY_REPLAY_STOP=<pictures>: a flight ends after so many, and all of the card's pictures are held against the careful run's as they were
+/// after the same one. What is other is told with how much of it, and both are kept in the folder stopped.
+struct StoppedAt {
+    std::map<std::string, std::vector<std::uint8_t>> careful;
+    static u32 Wanted() {
+        static const u32 wanted = [] { const char* const env = std::getenv("RYTY_REPLAY_STOP"); return env ? u32(std::atoi(env)) : 0u; }();
+        return wanted;
+    }
+    static void Take(const Guest& guest, std::map<std::string, std::vector<std::uint8_t>>& into) {
+        if (guest.pictures([](void* context, const RytyReplay::Picture* picture, const std::uint8_t* bytes) {
+                auto& all = *static_cast<std::map<std::string, std::vector<std::uint8_t>>*>(context);
+                std::string key = RytyReplay::PictureName(*picture);
+                for (u32 of = 1; all.contains(key); ++of) key = RytyReplay::PictureName(*picture) + "-again" + std::to_string(of);
+                if (bytes) all[key].assign(bytes, bytes + picture->bytes);
+            }, &into, 0) != 0) Fail("the card's pictures cannot be read");
+    }
+    void Compare(const Guest& guest) const {
+        std::map<std::string, std::vector<std::uint8_t>> flown;
+        Take(guest, flown);
+        std::filesystem::remove_all("stopped"), std::filesystem::create_directories("stopped");
+        u32 other = 0, missing = 0;
+        for (const auto& [name, bytes] : careful) {
+            const auto its = flown.find(name);
+            if (its == flown.end() || its->second.size() != bytes.size()) {
+                ++missing;
+                continue;
+            }
+            size_t words = 0, first = 0;
+            for (size_t at = 0; at + 4 <= bytes.size(); at += 4) {
+                if (std::memcmp(&bytes[at], &its->second[at], 4) != 0) first = words++ == 0 ? at : first;
+            }
+            if (words == 0) continue;
+            ++other;
+            std::printf("stopped: %6.2f %% of %s are other, from byte %zu on\n", double(words) * 400 / double(bytes.size()), name.c_str(), first);
+            std::ofstream{"stopped/" + name + "-careful.raw", std::ios::binary}.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+            std::ofstream{"stopped/" + name + "-flown.raw", std::ios::binary}.write(reinterpret_cast<const char*>(its->second.data()), std::streamsize(bytes.size()));
+        }
+        std::printf("stopped after picture %u: %u of %zu are other, %u are not there\n", Wanted(), other, careful.size(), missing);
+    }
+};
+StoppedAt g_stopped;
+
 /// The careful run's picture is through.
 void TapePicture(const Guest& guest) {
     if (!g_tape.on) return;
+    if (StoppedAt::Wanted() != 0 && g_tape.labels.size() + 1 == StoppedAt::Wanted()) StoppedAt::Take(guest, g_stopped.careful);
     for (u32 of = 0; of < g_tape.before.size(); ++of) g_tape.before[of] += guest.progress(of);
     // A drawing is still being decoded when the next job is handed in: two fifths in, it waits for jobs that come behind it. A flight took
     // that for all, and showed the picture before its display was drawn. All of it is what the queue has come to at the picture's end.
@@ -911,7 +954,8 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
     }};
     auto last_at = Clock::now();
     u32 last_kind = 0;
-    for (u64 index = 0; index < g_tape.steps.size(); ++index) {
+    bool stopped = false;
+    for (u64 index = 0; index < g_tape.steps.size() && !stopped; ++index) {
         const auto& step = g_tape.steps[index];
         const u32* const words = g_tape.words.data() + step.at;
         if ((index & 255) == 0) came_to.store(index, std::memory_order_release);
@@ -1000,8 +1044,16 @@ std::vector<double> Fly(const Guest& guest, const Options& options, const auto& 
             if (ends.size() > options.flight) wait_for(ends[ends.size() - 1 - options.flight], waited_pace, guest.through);
             look();
             if (++picture == 20) work_before = ThreadWork(), sampler.Begin(), who.clear(), spent = {}, waited_then = waited, made_then = waited_made; // (what the first ones wait for is their own)
+            stopped = StoppedAt::Wanted() != 0 && picture == StoppedAt::Wanted();
             break;
         }
+    }
+    if (stopped) {
+        wait_for(last, waited_pace, guest.through);
+        if (guest.drain(options.limit_ms) != 0) Fail("the flight does not end");
+        g_stopped.Compare(guest);
+        std::fflush(stdout);
+        End(Equal);
     }
     bring_in(~0u, g_tape.steps.size());
     std::printf("%zu writes were put aside, %llu times they held a submission up; %llu did not wait for a drawing the game did not know to be through\n", side.size(), held_up, not_waited);

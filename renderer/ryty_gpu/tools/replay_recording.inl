@@ -680,6 +680,38 @@ const std::set<u64>& DrawnPages(const std::filesystem::path& folder) {
     return pages;
 }
 
+/// What lies in a picture the card has drawn is the card's: a recording has its results as if the game had written them. Laid so, before a
+/// job or behind a picture, such a word made the renderer read the picture from memory again: half of it one of the glow's sizes, half of
+/// it another, and blocks and rings of colour in the picture. RYTY_REPLAY_DRAWN=0: they are laid, as before.
+struct Drawn {
+    std::vector<u64> ranges = std::vector<u64>(2 * 8192); ///< begin, end; sorted
+    u32 count = 0;
+    u64 left = 0; ///< words
+    void Look(const Guest& guest) {
+        static const bool leave = [] { const char* const env = std::getenv("RYTY_REPLAY_DRAWN"); return !env || *env != '0'; }();
+        if (leave) count = guest.drawn(ranges.data(), u32(ranges.size() / 2));
+    }
+    bool Holds(u64 address) const {
+        u32 low = 0, high = count; // the first that begins behind it
+        while (low < high) {
+            const u32 middle = (low + high) / 2;
+            if (ranges[middle * 2] <= address) low = middle + 1;
+            else high = middle;
+        }
+        return low != 0 && address < ranges[(low - 1) * 2 + 1];
+    }
+    bool Meets(u64 page) const {
+        u32 low = 0, high = count;
+        while (low < high) {
+            const u32 middle = (low + high) / 2;
+            if (ranges[middle * 2] < page + 4096) low = middle + 1;
+            else high = middle;
+        }
+        return low != 0 && page < ranges[(low - 1) * 2 + 1];
+    }
+};
+Drawn g_drawn;
+
 /// What the game had last been seen to have in the pages noted in this picture, and which of those the card writes, too.
 struct Noted {
     std::map<u64, std::array<u32, 1024>> pages;
@@ -741,7 +773,7 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
                 }
                 auto* const now = reinterpret_cast<u32*>(bytes.data() + page);
                 for (u32 word = 0; word < 1024; ++word) {
-                    if (now[word] == before[word] || (end && guest.card_wrote(at) && guest.card_wrote_now(at + word * 4))) now[word] = Word(at + word * 4);
+                    if (now[word] == before[word] || g_drawn.Holds(at + word * 4) || (end && guest.card_wrote(at) && guest.card_wrote_now(at + word * 4))) now[word] = Word(at + word * 4);
                 }
             }
             (LayPage(guest, to + page, bytes.data() + page, part) ? laid : same) += part;
@@ -761,7 +793,7 @@ void LayChanges(const Guest& guest, const std::filesystem::path& folder, u32 num
         const bool cards = noted.cards.contains(at);
         for (u32 word = 0; word < 1024; ++word) {
             const u32 here = Word(at + word * 4);
-            if (here != before[word] && (!cards || here == last[word])) Put(at + word * 4, before[word]);
+            if (here != before[word] && (!cards || here == last[word]) && !g_drawn.Holds(at + word * 4)) Put(at + word * 4, before[word]);
         }
     }
     // Now it has to be the game's, but for what only this run's card has made.
@@ -1146,6 +1178,11 @@ int Play(const Options& options) {
                         if (!labels_words.test(word)) changed[word] = wanted[word] != Word(at + word * 4);
                     }
                 }
+                if (g_drawn.Meets(at)) {
+                    for (u32 word = 0; word < 1024; ++word) {
+                        if (changed[word] && g_drawn.Holds(at + word * 4)) changed.reset(word), ++g_drawn.left;
+                    }
+                }
                 if (changed.none()) continue;
                 if (!waited) {
                     // Work of this queue may stand until something else comes that is still to be handed in: not for long, then.
@@ -1263,7 +1300,7 @@ int Play(const Options& options) {
         }
         LookAtHeap(options, loop, "the labels were put back");
         noted.pages.clear(), noted.cards.clear();
-        guest.next_picture();
+        guest.next_picture(), g_drawn.Look(guest);
         for (const u64 page : scene->written) std::memcpy(noted.pages[page].data(), reinterpret_cast<const void*>(page), 4096);
         loop_now = loop;
         used.clear(), read.clear(), came.clear(), writes.clear(), busy.clear(), settled.clear();
@@ -1462,6 +1499,7 @@ int Play(const Options& options) {
         g_tape.on = false;
         guest.note(0);
         std::printf("%u jobs got copies of their blocks, %u pages in all, %u had none; %u entries in tables\n", g_blocks.jobs, g_blocks.pages, g_blocks.without, g_blocks.tables);
+        std::printf("%u places of pictures the card has drawn; %.1f KB a picture of changes there were left to it\n", g_drawn.count, double(g_drawn.left) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
         std::printf("%.1f KB a picture were right already and are on the tape all the same\n", double(g_tape.again) / 256 / std::max<size_t>(g_tape.labels.size(), 1));
         std::printf("the tape: %zu steps, %.1f MB, %u submissions; %u times a queue did not go on where it was\n", g_tape.steps.size(), double(g_tape.words.size()) / (1 << 18), g_tape.submission, rings_moved);
         struct Held {

@@ -2322,6 +2322,8 @@ public:
     /// The areas of the game's memory the card has buffers of its own for, and one made like that. A race that goes on has long had them; made
     /// again in the middle of a picture they stop it for a quarter of a second, and that picture came out wrong at times.
     std::vector<std::pair<VAddr, VAddr>> ReplayRegions();
+    /// Where the pictures lie that the card has drawn or computed: what changes there is its own.
+    std::vector<std::pair<VAddr, VAddr>> ReplayDrawn();
     void ReplayMakeRegion(VAddr begin, VAddr end);
     void ReplayHandIn(); ///< what is recorded goes to the card now
     void ReplayDrain(); ///< DIAG-SGT-522, ryty_replay.cpp
@@ -2330,6 +2332,7 @@ public:
     static void ReplayNoteRead(VAddr address, u64 size, bool write, u64 program, u64 frame);
     /// Of a read through a bare pointer, which has no end of its own: what is taken for read.
     static constexpr u64 ReplayOpenRead = 64_KB;
+    static constexpr u64 ReplayAnyRead = 0x5eed; ///< for a program: a read as NoteGraphicsUse hears of it
     static void ReplayNoteSource(VAddr address, u64 size, u32 bound, u64 program);
     static void ReplayNotePicture(const Native::ImageEntry& entry, bool write, u64 program, u64 frame);
     static void ReplayMarkRead(VAddr address, u64 size, bool card = true) noexcept;
@@ -3161,6 +3164,10 @@ private:
         return false;
     }
     void NoteGraphicsUse(VAddr address, u64 size) {
+#ifdef RYGT_REPLAY
+        // DIAG-SGT-522: each quick way to a buffer comes by here (vertices beside the last ones, the vertex records), so none of them goes unnoted.
+        ReplayNoteRead(address, size, false, ReplayAnyRead, frame);
+#endif
         if (address < async_highest && address + size > async_lowest && !in_async && MayMeetAsync(address, size)) {
             NoteGraphicsUseIn(address, size);
         }

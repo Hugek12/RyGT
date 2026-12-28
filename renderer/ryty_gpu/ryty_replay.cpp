@@ -57,6 +57,22 @@ std::vector<std::pair<VAddr, VAddr>> NativeRenderer::ReplayRegions() {
     }
     return all;
 }
+std::vector<std::pair<VAddr, VAddr>> NativeRenderer::ReplayDrawn() {
+    std::scoped_lock lock{mutex};
+    std::vector<std::pair<VAddr, VAddr>> all;
+    registry->ForEachImage([&](Native::ImageEntry& entry) {
+        if (entry.from_cpu || !entry.image || entry.reused.load() || entry.write_version.load() == 0 || entry.info.guest_size == 0) return;
+        all.emplace_back(entry.info.guest_address, entry.info.guest_address + entry.info.guest_size);
+    });
+    std::ranges::sort(all);
+    size_t last = 0;
+    for (size_t i = 1; i < all.size(); ++i) {
+        if (all[i].first <= all[last].second) all[last].second = std::max(all[last].second, all[i].second);
+        else all[++last] = all[i];
+    }
+    if (!all.empty()) all.resize(last + 1);
+    return all;
+}
 void NativeRenderer::ReplayMakeRegion(VAddr begin, VAddr end) {
     std::scoped_lock lock{mutex};
     if (!RegionOver(begin, end - begin)) MakeRegion(begin, end - begin, false);
@@ -429,6 +445,14 @@ __declspec(dllexport) u32 RytyReplayRegions(u64* areas, u32 most) {
     liverpool->SendCommand<true>([&] { all = rasterizer->Native()->ReplayRegions(); });
     for (u32 i = 0; i < std::min<size_t>(all.size(), most); ++i) areas[i * 2] = all[i].first, areas[i * 2 + 1] = all[i].second;
     return u32(all.size());
+}
+__declspec(dllexport) u32 RytyReplayDrawn(u64* ranges, u32 most) {
+    auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
+    if (!rasterizer || !rasterizer->Native()) return 0;
+    std::vector<std::pair<VAddr, VAddr>> all;
+    liverpool->SendCommand<true>([&] { all = rasterizer->Native()->ReplayDrawn(); });
+    for (u32 i = 0; i < std::min<size_t>(all.size(), most); ++i) ranges[i * 2] = all[i].first, ranges[i * 2 + 1] = all[i].second;
+    return u32(std::min<size_t>(all.size(), most));
 }
 __declspec(dllexport) void RytyReplayMakeRegion(u64 begin, u64 end) {
     auto* const rasterizer = liverpool ? liverpool->GetRasterizer() : nullptr;
