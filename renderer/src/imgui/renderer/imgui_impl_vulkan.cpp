@@ -69,7 +69,8 @@ struct VkData {
     bool hdr_output{false};
     float hdr_white_nits{203.0f};
 
-    // FIX-SGT-555: the texture manager's thread and the present thread both use the pool.
+    // FIX-SGT-555, FIX-GT7-343: the texture manager's thread and the present thread both use the
+    // pool.
     std::mutex descriptor_pool_mutex;
     std::mutex command_pool_mutex;
     vk::CommandPool command_pool{};
