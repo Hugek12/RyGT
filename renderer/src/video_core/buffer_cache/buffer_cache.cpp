@@ -1271,6 +1271,7 @@ bool BufferCache::FreshGpuWrite(VAddr start, VAddr end) {
 }
 
 void BufferCache::NoteCpuChange(VAddr address, u64 size) {
+    // PERF-SGT-557: skip per-page hashing in native mode while BufferCache has no GPU writes.
     if (!WriterOrderEnabled() || (native_mode && !has_gpu_writes.load(std::memory_order_acquire))) {
         return;
     }
@@ -1289,7 +1290,7 @@ void BufferCache::NoteGpuWriteSeq(VAddr address, u64 size) {
     if (!WriterOrderEnabled() || size == 0) {
         return;
     }
-    has_gpu_writes.store(true, std::memory_order_release);
+    has_gpu_writes.store(true, std::memory_order_release); // PERF-SGT-557
     const u64 seq = NextWriteSeq();
     gpu_write_seqs.Subtract(address, size);
     gpu_write_seqs.Add(address, size, seq);
