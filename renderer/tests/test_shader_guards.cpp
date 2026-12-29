@@ -240,7 +240,16 @@ std::vector<u32> EmitShared(int bits) {
 }
 } // namespace
 
-TEST(ShaderGuards, OffByDefault) {
+TEST(ShaderGuards, OnByDefault) {
+    EXPECT_EQ(LoopCap(), 4096u);
+    EXPECT_TRUE(SharedRangeChecks());
+    EXPECT_EQ(Read(EmitLoops(HwStage::Fragment, SwStage::Fragment)).variables, 2u);
+    EXPECT_EQ(Read(EmitShared(32)).less_than, 2u);
+}
+
+TEST(ShaderGuards, ZeroTurnsThemOff) {
+    const Switch cap{"SHADGT_LOOP_CAP", "0"};
+    const Switch checks{"SHADGT_SHARED_RANGE_CHECKS", "0"};
     EXPECT_EQ(LoopCap(), 0u);
     EXPECT_FALSE(SharedRangeChecks());
     const auto loops = Read(EmitLoops(HwStage::Fragment, SwStage::Fragment));
