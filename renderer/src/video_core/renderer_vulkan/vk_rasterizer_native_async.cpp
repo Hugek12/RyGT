@@ -1152,6 +1152,8 @@ bool NativeRenderer::RepeatJob(const ComputePipeline& pipeline, u32 x, u32 y, u3
     (void)JOB_END(true);
 #ifdef RYGT_VR_DEV
     AmdGpu::g_job_width = 1, AmdGpu::g_job_height = 0; // told apart from those recorded in full
+#endif
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (s.gpu_timing) GpuTimeMark(s, __LINE__); // DIAG-GT7-819
 #endif
     return true;
@@ -1345,7 +1347,7 @@ NativeRenderer::Stream& NativeRenderer::BeginAsync() {
     ASSERT_MSG(s.list, "no command list for the compute queue");
     s.list->Begin();
     s.cmd = CmdBuf{ring, reinterpret_cast<const vk::CommandBuffer*>(s.list->NativeHandleSlot())};
-#ifdef RYGT_VR_DEV
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (GpuTimeOn()) { // DIAG-GT7-819
         GpuTimeBegin(s);
         if (s.gpu_timing) s.gpu_timing->compute = true;
@@ -1426,9 +1428,10 @@ void NativeRenderer::SubmitAsync() {
     { const CommandMark mark{s.cmd, "list before its last barrier", std::source_location::current(), {}}; }
     GlobalBarrier();
     { const CommandMark mark{s.cmd, "list past its last barrier", std::source_location::current(), {}}; }
+    async->MarkEnd(s.cmd); // PERF-SGT-532
     // The graphics submission that is next (or being made) waits for this one.
     const u64 tick = ActiveSubmitSignal() ? ActiveSubmitSignal() : r.scheduler.CurrentTick();
-#ifdef RYGT_VR_DEV
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
     if (s.gpu_timing) GpuTimeEnd(s, tick); // DIAG-GT7-819
 #endif
     s.list->End();

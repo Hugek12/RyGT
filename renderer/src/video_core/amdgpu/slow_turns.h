@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // DIAG-SGT-531: which thread sets the pace. In a build with RYGT_SLOW_TURNS defined here, RYTY_SLOW_TURNS=<us> with one SHADGT_RECORDERS
 // (3) gives one stage after the other so many us of work more a picture, 16 pictures each, and the lines of the turns say how much longer
-// the pictures took for it: near all of it for the one everything waits for, nothing for one with time to spare. In any other build
+// the pictures took for it: near all of it for the one everything waits for, nothing for one with time to spare. RYTY_SLOW_ONLY: one alone. In any other build
 // nothing of this is there.
 #pragma once
 // #define RYGT_SLOW_TURNS
 #ifdef RYGT_SLOW_TURNS
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -16,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, Semaphore = Slowed, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "answers by the semaphore"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -30,6 +31,16 @@ inline u32 Asked() {
     return us;
 }
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
+/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: the answers go by the driver's semaphore (PERF-SGT-532).
+inline u32 Only() {
+    static const u32 only = [] {
+        const char* const env = std::getenv("RYTY_SLOW_ONLY");
+        return env ? std::min(u32(std::strtoul(env, nullptr, 10)), u32(Count) - 1) : 0u;
+    }();
+    return only;
+}
+inline u32 Turns() { return Only() != 0 ? 2 : u32(Slowed); }
+inline u32 StageOf(u32 arm) { return arm != 0 && Only() != 0 ? Only() : arm; }
 /// `units` of the stage's work are about to be done: its share of the time, going by how many a picture has. Its own thread's.
 [[gnu::noinline]] inline void Take(Stage stage, u32 units = 1) noexcept {
     struct Seen {

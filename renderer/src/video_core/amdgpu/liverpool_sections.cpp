@@ -130,14 +130,14 @@ struct Liverpool::Sections {
     bool slow_turns{}; ///< DIAG-SGT-531
     u32 Turns() const noexcept {
 #ifdef RYGT_SLOW_TURNS
-        if (slow_turns) return SlowTurns::Count;
+        if (slow_turns) return SlowTurns::Turns();
 #endif
         if (share_turns) return 2;
         return u32(windows.empty() ? arms.size() : windows.size());
     }
     std::string ArmName(u32 arm) const {
 #ifdef RYGT_SLOW_TURNS
-        if (slow_turns) return SlowTurns::Names[arm];
+        if (slow_turns) return SlowTurns::Names[SlowTurns::StageOf(arm)];
 #endif
         if (share_turns) return arm ? "display shared" : "display alone";
         if (!windows.empty()) return fmt::format("window {} ms", windows[arm]);
@@ -1045,7 +1045,7 @@ void Liverpool::SectionFrame() {
 #ifdef RYGT_SLOW_TURNS
     SlowTurns::g_frame.store(frames_decoded, std::memory_order_relaxed);
     SlowTurns::g_ticks.store(u64(SlowTurns::Asked() * TicksAUs()), std::memory_order_relaxed);
-    SlowTurns::g_stage.store(s.slow_turns ? arm : 0, std::memory_order_relaxed);
+    SlowTurns::g_stage.store(s.slow_turns ? SlowTurns::StageOf(arm) : 0, std::memory_order_relaxed);
 #ifdef RYGT_REPLAY
     if (s.slow_turns) { // (the replay has no log) by turn: what was added, how long its pictures took
         static std::chrono::steady_clock::time_point began{};
@@ -1091,7 +1091,7 @@ void Liverpool::SectionFrame() {
             const auto pairs = s.pairs.Take();
             const auto& one = (*arms)[0];
 #ifdef RYGT_SLOW_TURNS
-            for (u32 i = 1; s.slow_turns && i < SlowTurns::Count; ++i) {
+            for (u32 i = 1; s.slow_turns && SlowTurns::Only() == 0 && i < SlowTurns::Turns(); ++i) {
                 const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[i].exchange(0));
                 LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[i], i == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
                             i == SlowTurns::Card ? "fills" : "ms");
