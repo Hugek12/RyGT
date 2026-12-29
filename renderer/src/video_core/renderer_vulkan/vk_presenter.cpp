@@ -995,6 +995,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
         .preferredFlags = 0,
         .pool = VK_NULL_HANDLE,
         .pUserData = nullptr,
+        .priority = TargetMemoryPriority, // FIX-SGT-542
     };
 
     VkImage unsafe_image{};

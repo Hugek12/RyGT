@@ -1049,13 +1049,21 @@ static u64 PipelineStateChange(std::span<const u32> delta, std::span<const u32, 
             }
             const u32* const now = &delta[at + 2 + i * 32];
             const u32* const was = &regs[(block + i) * 32];
-            if (masks) { // PERF-GT7-1236: which of the 32 differ, eight at a time
+            if (masks) { // PERF-GT7-1236: which of the 32 differ, eight (without AVX2: four) at a time
                 u32 other = 0;
+#if defined(__AVX2__) // PERF-GT7-1236, FEAT-SGT-536
                 for (u32 k = 0; k < 32; k += 8) {
                     const __m256i same = _mm256_cmpeq_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(now + k)),
                                                             _mm256_loadu_si256(reinterpret_cast<const __m256i*>(was + k)));
                     other |= (~u32(_mm256_movemask_ps(_mm256_castsi256_ps(same))) & 0xffu) << k;
                 }
+#else // four at a time
+                for (u32 k = 0; k < 32; k += 4) {
+                    const __m128i same = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(now + k)),
+                                                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(was + k)));
+                    other |= (~u32(_mm_movemask_ps(_mm_castsi128_ps(same))) & 0xfu) << k;
+                }
+#endif
                 for (other &= mark; other != 0; other &= other - 1) {
                     const u32 k = std::countr_zero(other), reg = (block + i) * 32 + k;
                     change ^= mix(reg, was[k]) ^ mix(reg, now[k]);

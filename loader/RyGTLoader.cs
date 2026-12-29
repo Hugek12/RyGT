@@ -2836,7 +2836,7 @@ namespace RyGT
             foreach (var name in pageNames)
             {
                 string page = name;
-                var item = new SidebarItem(page) { Width = 224 };
+                var item = new SidebarItem(page == "Rig" ? ControlsPage.RigTitle : page) { Width = 224 };
                 item.Click += delegate { ShowSettings(page); };
                 sidebarParts.Add(item);
                 pageItems[page] = item;
@@ -3020,7 +3020,7 @@ namespace RyGT
                 try { there = File.Exists(Path.Combine(folder, file)); } catch { }
                 if (!there) return "Not found in this folder: " + file + ". Sophy stays off.";
             }
-            return "All three files are there: Sophy drives the computer cars on the tracks it knows.";
+            return "All three files are there: Sophy drives the computer cars on the tracks she knows and those of the Power Pack.";
         }
 
         void AddSophyFolder(TableLayoutPanel files, bool ready)
@@ -3088,6 +3088,26 @@ namespace RyGT
             try { s.Save(); } catch { }
         }
 
+        // FIX-RT-179: players with AMD cards report crashes that come sooner at later starts, until the shader caches are
+        // cleared; driveclub-recomp leaves the precompile out on AMD for that. Take the line out if it turns out not to help.
+        const string RadeonPrecompileAdvice = "Not recommended on AMD graphics cards for now: it may make the game crash sooner the next times you start it. With it off, expect more stutter while new shaders compile.";
+
+        /// The advice above, under the precompile option, where the game runs on an AMD card.
+        void AddRadeonPrecompileAdvice(TableLayoutPanel shaders)
+        {
+            bool radeon = false;
+            try
+            {
+                radeon = VulkanDevices.PlaysOnRadeon(VulkanDevices.Enumerate(), ReadStringSetting("Vulkan", "device_uuid", ""),
+                                                     ReadIntSetting("Vulkan", "gpu_id", -1));
+            }
+            catch { } // no device list: no advice
+            if (!radeon) return;
+            var advice = Hint(RadeonPrecompileAdvice);
+            advice.ForeColor = Dark.AccentText;
+            shaders.Controls.Add(advice);
+        }
+
         /// Shaders: when they are built (both games), and GT Sport's shader storage and options.
         void BuildShadersPage(TableLayoutPanel shadersPage)
         {
@@ -3107,7 +3127,9 @@ namespace RyGT
                 storage.Controls.Add(hddStreaming);
                 storage.Controls.Add(Hint("For game data on a hard drive. May help sequential loads; restart required."));
                 shaders = Section(shadersPage, "Compiling");
-                AddOption(shaders, "Precompile shaders on the splash screen", "GPU", "precompile_shaders", true);
+                // FIX-RT-179: off unless checked, as GT7's (PlayGts writes it, the renderer's own default is off too).
+                AddOption(shaders, "Precompile shaders on the splash screen", "GPU", "precompile_shaders", false);
+                AddRadeonPrecompileAdvice(shaders);
                 // FEAT-GTS-445 (from RyGT7's PERF-GT7-111/117; RyGT-Team/rygt7#3): shader pre-translation
                 // (SHADGT_MANIFEST_RECORD / SHADGT_MANIFEST_PRETRANSLATE). FIX-RT-157: off unless checked, as
                 // GT7's (FEAT-GTS-285 had it on): checked, the renderer also records (FIX-SGT-364).
@@ -3132,6 +3154,7 @@ namespace RyGT
                 // object sets, and GT7 runs without shader objects.
                 AddOption(shaders, "Precompile shaders on the splash screen", "GPU", "precompile_shaders", false);
                 shaders.Controls.Add(Hint("The splash screen waits until every stored shader is built: up to 15 minutes after a driver or ryGT update."));
+                AddRadeonPrecompileAdvice(shaders);
                 // FEAT-SGT-400: the preparation tour (SHADGT_PREPARE_SHADERS). On, the launcher sets auto and
                 // the renderer runs it with a new shader store only (FEAT-SGT-322); off sets nothing. Off by
                 // default: with its code in the game, the load of a race hangs now and then.
@@ -4634,6 +4657,7 @@ namespace RyGT
             AddOption(options, "Show the splash screen while the game starts", "General", "show_splash", false);
             AddOption(options, "Show the game on Discord (Rich Presence)", "General", "discord_rpc_enabled", true);
             if (!gts) AddLanguageSetting(options); // FEAT-RT-032
+            if (!gts) AddUnitSettings(Section(page, "Units")); // FEAT-GT7-349
             if (gts)
             {
                 AddOption(options, "Fast flips (improves frame pacing)", "GPU", "fast_flips", false);

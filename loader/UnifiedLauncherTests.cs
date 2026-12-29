@@ -206,6 +206,24 @@ namespace RyGT
                   ((System.Windows.Forms.ComboBox)pages["Game"].Controls.Find("PlayerCountry", true).Single()).Items.Count > 200,
                   "The Game page has the player name and country");
             var display = pages["Display"];
+            // FEAT-GT7-349: GT7's units, one list each, saved together as the renderer takes them.
+            Func<LoaderForm, string, System.Windows.Forms.ComboBox> unitList = (shown, name) =>
+                (System.Windows.Forms.ComboBox)((Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm)
+                    .GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(shown))["Display"].Controls.Find("Unit_" + name, true).SingleOrDefault();
+            Check((unitList(form, "speed") != null) == (game.Kind == GameKind.GT7), "Units are on GT7's Display page only");
+            if (game.Kind == GameKind.GT7)
+            {
+                foreach (string[] unit in LoaderForm.UnitSettings)
+                    Check(unitList(form, unit[1]).SelectedIndex == 0 && unitList(form, unit[1]).Items.Count == unit.Length / 2, unit[0] + ": the game language's unless chosen");
+                unitList(form, "speed").SelectedItem = "mph, miles";
+                unitList(form, "power").SelectedItem = "kW";
+                Check(File.ReadAllText(game.ConfigPath(root)).Contains("\"units\":\"speed:mph;power:kw\""), "The chosen units are saved");
+                using (var again = new LoaderForm(game.Kind, root))
+                    Check((string)unitList(again, "speed").SelectedItem == "mph, miles" && (string)unitList(again, "power").SelectedItem == "kW" &&
+                          unitList(again, "weight").SelectedIndex == 0, "The chosen units are shown again");
+                unitList(form, "speed").SelectedIndex = unitList(form, "power").SelectedIndex = 0;
+                Check(File.ReadAllText(game.ConfigPath(root)).Contains("\"units\":\"\""), "No units are saved for the game language's");
+            }
             var scene = (System.Windows.Forms.ComboBox)display.Controls.Find("SceneResolution", true).Single();
             var output = (System.Windows.Forms.ComboBox)display.Controls.Find("OutputResolution", true).Single();
             Check((string)scene.SelectedItem == "Game default", "Existing profiles use the game's scene size");
@@ -755,6 +773,14 @@ namespace RyGT
                   (string)second["Vulkan/device_name"] == "\"NVIDIA GeForce RTX 4070\"",
                   "Each device is a choice by name, written as the Display page saves it");
             Check(!RecompManifest.Refresh(manifestFolder, new List<VulkanDevice>()), "Without a device the file stays as it is");
+            // FIX-RT-179: the precompile advice is for AMD cards.
+            var radeonOnly = new List<VulkanDevice> { new VulkanDevice { Index = 0, Name = "AMD Radeon RX 7800 XT", Uuid = "aaa" } };
+            Check(VulkanDevices.PlaysOnRadeon(radeonOnly, "", -1) && !VulkanDevices.PlaysOnRadeon(cards, "", -1) &&
+                  !VulkanDevices.PlaysOnRadeon(new List<VulkanDevice>(), "", -1),
+                  "Automatic is an AMD card where there is no NVIDIA one beside it");
+            Check(VulkanDevices.PlaysOnRadeon(cards, "DEF", 0) && !VulkanDevices.PlaysOnRadeon(cards, "abc", 1) &&
+                  VulkanDevices.PlaysOnRadeon(cards, "", 1) && !VulkanDevices.PlaysOnRadeon(cards, "gone", 1),
+                  "The chosen device decides, by its UUID before its number");
             Check(LoaderForm.RecompSetup(manifestFolder, new[] { "--recomp-setup", "--modules=X:\\m" }) == 3,
                   "RecompLauncher's setup step without a game folder stops before changing anything");
             // FIX-RT-076: the launcher's own window opened with --game shows that game, and is not transient.
@@ -1441,6 +1467,37 @@ namespace RyGT
             wheel.Save();
             text = File.ReadAllText(input);
             Check(!text.Contains("Throttle") && text.Contains("Gear1 = JOYBUTTON:3 @ Shifter base"), "Cleared in the file too");
+
+            // FIX-RT-178: a Logitech's pedals read the middle until the first touch, jump up to where they rest and count down when pressed.
+            var logitech = new Wheel(Path.Combine(root, "wheel-parts-logitech"), GameInfo.GTSport);
+            send = logitech.OnProbeLine;
+            foreach (var line in new[] { "devices", "device 0 046d c299 1 1 4 19 1 G25", "state 0 0,0,0,0 - - 0,0,0,0" }) send(line);
+            logitech.DetectAll(Wheel.Role.Pedals);
+            send("state 0 0,30500,32767,32767 - - 0,0,0,0");
+            Check(!logitech.StepDetect(), "The jump at the first touch is no pedal");
+            send("state 0 0,32767,-32768,32767 - - 0,0,0,0");
+            Check(logitech.StepDetect() && logitech.RowOf("Throttle").Source == "JOYAXIS:2" && logitech.RowOf("Throttle").Invert, "The pedal pressed is found, and reversed");
+            Check(logitech.Live(logitech.RowOf("Throttle")) == 1000, "Pressed is full");
+            send("state 0 0,32767,32767,32767 - - 0,0,0,0");
+            Check(logitech.Live(logitech.RowOf("Throttle")) == 0 && !logitech.StepDetect(), "Let go is nothing");
+            send("state 0 0,-32768,32767,32767 - - 0,0,0,0");
+            Check(logitech.StepDetect() && logitech.RowOf("Brake").Source == "JOYAXIS:1" && logitech.RowOf("Brake").Invert, "The next pedal too");
+            logitech.CancelDetect();
+
+            // Two pedals on one axis that rests in the middle: up and down.
+            var centred = new Wheel(Path.Combine(root, "wheel-parts-centred"), GameInfo.GTSport);
+            foreach (var line in new[] { "devices", "device 0 346e 0002 1 1 1 20 1 Wheel base", "device 1 1234 0001 0 0 2 0 0 Pedal set", "state 0 0 - - 0", "state 1 0,32767 - - 0,32767" }) centred.OnProbeLine(line);
+            centred.StartDetect(centred.RowOf("Throttle"));
+            centred.OnProbeLine("state 1 32767,32767 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Throttle").Source == "JOYAXIS:0" && !centred.RowOf("Throttle").Invert, "Upwards from the middle is not reversed");
+            centred.OnProbeLine("state 1 0,32767 - - 0,32767");
+            centred.StartDetect(centred.RowOf("Brake"));
+            centred.OnProbeLine("state 1 -32768,32767 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Brake").Invert, "Downwards from the middle is");
+            centred.OnProbeLine("state 1 0,32767 - - 0,32767");
+            centred.StartDetect(centred.RowOf("Clutch"));
+            centred.OnProbeLine("state 1 0,-32768 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Clutch").Source == "JOYAXIS:1" && !centred.RowOf("Clutch").Invert, "A pedal that rests high needs no reversing");
         }
 
         /// FIX-RT-063: the setup log line names each applied custom variable and its value.

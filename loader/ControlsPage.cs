@@ -1085,6 +1085,9 @@ namespace RyGT
         readonly Label feelStatus;
 
         string padTarget = "cross";
+        /// The Rig page's name on screen ("Rig" in the code): not everyone knows what a rig is.
+        public const string RigTitle = "Wheel & Pedals";
+
         readonly string[] rigTargets = { "Steering", "Throttle", "Gear1", null };
         bool filling;
         string error;
@@ -1118,7 +1121,7 @@ namespace RyGT
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Dark.Panel;
 
-            title = new Label { Text = rig ? "Rig" : "Controls", AutoSize = true, Font = Dark.Light(22f), BackColor = Color.Transparent };
+            title = new Label { Text = rig ? RigTitle : "Controls", UseMnemonic = false, AutoSize = true, Font = Dark.Light(22f), BackColor = Color.Transparent };
             subtitle = new Label { Text = rig ? "Changes made count at the next game start." : "Changes save at once.", AutoSize = true, ForeColor = Dark.DimText, Tag = "heading", BackColor = Color.Transparent };
             tabs = !rig ? new Segmented("CONTROLLER", "KEYBOARD")
                  : programs == null ? new Segmented("WHEEL", "PEDALS", "SHIFTER")

@@ -22,6 +22,9 @@ void LowerWave64BallotPass(IR::Program& program, const RuntimeInfo& runtime_info
                            const Profile& profile);
 void LowerHardwareIntrinsics(IR::Program& program);
 void LowerPhisToRegsPass(IR::Program& program);
+/// PERF-SGT-547: hand interpolation back to the GPU's where that gives the same. After constant
+/// propagation and dead code elimination, before CollectShaderInfoPass.
+void GpuInterpolationPass(IR::Program& program, const RuntimeInfo& runtime_info);
 void DeadCodeEliminationPass(IR::Program& program);
 void ConstantPropagationPass(IR::BlockList& program);
 /// `resources`: what discovery found, for descriptors read only in a branch (FIX-SGT-115).

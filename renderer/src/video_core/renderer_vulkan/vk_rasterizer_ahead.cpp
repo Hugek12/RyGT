@@ -376,10 +376,16 @@ static void RefreshWords(Shader::Info& info, const Rasterizer::RepeatRules& rule
 
 /// PERF-GT7-1236: whether eight words are the same. Most words of a second eye's draw are those of the first's.
 static bool SameEight(const u32* a, const u32* b) {
+#if defined(__AVX2__)
     const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a));
     const __m256i y = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b));
     const __m256i other = _mm256_xor_si256(x, y);
     return _mm256_testz_si256(other, other) != 0;
+#else // FEAT-SGT-536
+    const auto four = [](const u32* from) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(from)); };
+    const __m128i other = _mm_or_si128(_mm_xor_si128(four(a), four(b)), _mm_xor_si128(four(a + 4), four(b + 4)));
+    return _mm_testz_si128(other, other) != 0;
+#endif
 }
 
 bool Rasterizer::RepeatSelection(SelectedPipeline& selected, bool& other_textures) {
