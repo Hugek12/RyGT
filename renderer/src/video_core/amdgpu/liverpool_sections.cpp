@@ -127,12 +127,16 @@ struct Liverpool::Sections {
     bool in_turns{}, log{};
     std::vector<u32> arms{};  ///< in turns: how many record together in each, the fewest first
     std::vector<u32> windows{}; ///< or, with always as many recorders: SHADGT_READ_AHEAD_TURNS, read_ahead_window in each
+    /// PERF-SGT-549 (SHADGT_RECORDERS_LEAD): draws the command thread may be ahead in a long pass, half as many jobs elsewhere. With
+    /// 256 it stands still for 1.6 ms of a GT7 race frame, and the main recorder waits for it for 1.2 ms of the same frame.
+    std::vector<u32> leads{};
     bool slow_turns{}; ///< DIAG-SGT-531
     u32 Turns() const noexcept {
 #ifdef RYGT_SLOW_TURNS
         if (slow_turns) return SlowTurns::Turns();
 #endif
         if (share_turns) return 2;
+        if (leads.size() > 1) return u32(leads.size());
         return u32(windows.empty() ? arms.size() : windows.size());
     }
     std::string ArmName(u32 arm) const {
@@ -140,6 +144,7 @@ struct Liverpool::Sections {
         if (slow_turns) return SlowTurns::Names[SlowTurns::StageOf(arm)];
 #endif
         if (share_turns) return arm ? "display shared" : "display alone";
+        if (leads.size() > 1) return fmt::format("{} ahead", leads[arm]);
         if (!windows.empty()) return fmt::format("window {} ms", windows[arm]);
         return arms[arm] == 1 ? std::string{"one recorder"} : fmt::format("{} together", arms[arm]);
     }
@@ -941,8 +946,16 @@ void Liverpool::MakeSections() {
     read_ahead_in_turns = !sections->windows.empty();
     const char* const share = std::getenv("SHADGT_SHARE_DISPLAY");
     sections->share_turns = share && *share == '4' && sections->arms.size() == 1 && sections->windows.empty();
+    for (const char* at = std::getenv("SHADGT_RECORDERS_LEAD"); at && *at && sections->leads.size() < FrameTurns::MaxArms;) { // "512", "256,512,1024"
+        char* end = nullptr;
+        const u32 value = u32(std::strtoul(at, &end, 10));
+        if (end == at) break;
+        sections->leads.push_back(std::clamp(value, 64u, 2048u)); // (the pipe holds 4,096 jobs)
+        at = *end == ',' ? end + 1 : "";
+    }
+    if (sections->leads.size() > 1 && (sections->arms.size() > 1 || !sections->windows.empty() || sections->share_turns)) sections->leads.resize(1); // other turns come first
 #ifdef RYGT_SLOW_TURNS
-    sections->slow_turns = SlowTurns::Asked() != 0 && sections->arms.size() == 1 && sections->windows.empty() && !sections->share_turns;
+    sections->slow_turns = SlowTurns::Asked() != 0 && sections->arms.size() == 1 && sections->windows.empty() && !sections->share_turns && sections->leads.size() < 2;
 #endif
     sections->in_turns = sections->Turns() > 1;
     sections->turns = FrameTurns{sections->Turns(), 16};
@@ -961,6 +974,7 @@ void Liverpool::MakeSections() {
     if (const char* const lead_env = std::getenv("SHADGT_DRAW_PIPE_LEAD"); lead_env && *lead_env) {
         sections->lead = lead.most[0] == 0 ? 1u << 20 : std::max(lead.most[0], 64u);
     }
+    if (!sections->leads.empty()) sections->lead = sections->leads[0], lead.now = lead.most[0] = sections->lead / 2;
 }
 
 void Liverpool::StartSections() { // at the first draw: the renderer is made by now
@@ -1066,7 +1080,8 @@ void Liverpool::SectionFrame() {
         s.plain_display = plain, s.share_now = share, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
     }
     if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
-    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns && !s.slow_turns ? s.arms[arm] : s.arms[0];
+    if (s.leads.size() > 1) s.lead = s.leads[arm], lead.now = s.lead / 2; // PERF-SGT-549
+    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns && !s.slow_turns && s.leads.size() < 2 ? s.arms[arm] : s.arms[0];
     if (s.on && together != s.together) EndSection(SectionCut::Turn);
     s.together = together;
     const bool on = together > 1;
