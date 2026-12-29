@@ -192,6 +192,7 @@ u64 MixBuffer(u64 h, AmdGpu::Buffer sharp) {
 u64 MixImage(u64 h, AmdGpu::Image image) {
     const u64 cls = u64(image.base_address != 0);
     image.base_address = 0;
+    image.last_array = u64(image.last_array) - u64(image.base_array), image.base_array = 0; // PERF-SGT-551: how many, not which (StagePlan::FoldImage)
     return MixBytes(Mix(h, cls), &image, sizeof(image));
 }
 
@@ -1182,6 +1183,18 @@ u32 Rasterizer::SeenPlanMode() {
     return mode;
 }
 
+bool Rasterizer::SeesIndirect() {
+    static const bool on = [] {
+        const char* const v = std::getenv("SHADGT_SEEN_INDIRECT");
+        return !(v && v[0] == '0') && SeenPlanMode() != 0 && SeenPlanMode() != 2; // (2: a state has two numbers)
+    }();
+#ifdef RYGT_SLOW_TURNS
+    return on && !AmdGpu::SlowTurns::SmallAsBefore(); // DIAG-SGT-531
+#else
+    return on;
+#endif
+}
+
 u32 Rasterizer::SeenPlanParts() {
     static const u32 parts = [] {
         const char* value = std::getenv("SHADGT_SEEN_PLAN_PARTS");
@@ -1221,7 +1234,7 @@ template <typename Capture>
     return g_guest_unmaps.load(std::memory_order_seq_cst) == unmaps_before ? epoch : ~epoch;
 }
 
-Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::SeenRegs& written) {
+Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::SeenRegs& written, const DrawIndirectParams* indirect) {
     auto& t = MadeSeenTable();
     if (const u64 unmaps = g_code_unmaps.load(std::memory_order_acquire); unmaps != t.fetch_unmaps) { // PERF-SGT-534
         t.fetch_layouts.clear();
@@ -1250,7 +1263,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     if (++t.draws_since_tick >= 64) SeenTick(t);
     if (stats_on) ++t.stats.draws;
     if (!t.phase_on || written.off) {
-        auto full = SelectPipelineAhead();
+        auto full = SelectPipelineAhead(indirect);
         if (stats_on) t.stats.miss_ticks += __rdtsc() - start;
         return full;
     }
@@ -1271,7 +1284,12 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         const char* v = std::getenv("SHADGT_SEEN_CONTENT");
         return v && *v ? v[0] == '1' : !DrawIdentity::Installed();
     });
-    if (tag != 0) {
+    // PERF-SGT-551: an indirect draw has no name (its writers drop the marker) and was selected in full each time: 1.0 ms a GT7 race
+    // frame of the command thread. Its mesh is its name (where its indices lie; draws of one state come with more kinds of pictures
+    // than a place holds), and what the draw's packet adds to the pipeline's key goes into `state`.
+    if (indirect) {
+        tag = 0xEull << 44 | (Mix(regs.index_base_address.Address<VAddr>(), 551) & ((1ull << 44) - 1)) | 1;
+    } else if (tag != 0) {
         t.last_tag = tag;
         t.since_tag = 0;
     } else if (by_content) {
@@ -1292,7 +1310,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     if (tag == 0 || quad || hull || !SeenPlainDraw(regs)) {
         if (tag != 0 && stats_on) ++t.stats.excluded[quad ? 0 : hull ? 1 : 2];
         miss(tag == 0 ? SeenUntagged : SeenExcluded);
-        auto full = SelectPipelineAhead();
+        auto full = SelectPipelineAhead(indirect);
         if (stats_on) t.stats.miss_ticks += __rdtsc() - start;
         return full;
     }
@@ -1332,7 +1350,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     static constinit Common::ReadOnce<bool> both_states_once;
     const bool both_states =
         both_states_once([] { return SeenPlanMode() == 2 && (SeenPlanParts() & AmdGpu::LeanBlocks) != 0; });
-    const u64 state = state_by(lean_blocks);
+    const u64 state = !indirect ? state_by(lean_blocks) : Mix(state_by(lean_blocks), u64{indirect->vertex_sgpr_offset} << 32 | indirect->instance_sgpr_offset | 1ull << 63);
     const u64 unmaps_before = g_guest_unmaps.load(std::memory_order_seq_cst); // PERF-SGT-534 (before the epoch: see `record`)
     const u64 epoch = pipeline_cache.SelectionEpoch() << 32 ^
 #ifdef RYGT_SLOW_TURNS
@@ -1557,9 +1575,9 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         selected.is_compute = false;
         selected.compute = nullptr;
         selected.is_quad_list = false;
-        selected.indirect = false;
-        selected.vertex_sgpr_offset = 0;
-        selected.instance_sgpr_offset = 0;
+        selected.indirect = indirect != nullptr;
+        selected.vertex_sgpr_offset = indirect ? indirect->vertex_sgpr_offset : 0;
+        selected.instance_sgpr_offset = indirect ? indirect->instance_sgpr_offset : 0;
         selected.quad_tess_pipeline = nullptr;
         selected.pipeline = rec.pipeline;
         selected.keepalive[0] = rec.keepalive;
@@ -1584,7 +1602,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
             ++t.stats.verified;
             SeenCapture compared;
             compared.compare = rec.pipeline;
-            auto full = SelectPipelineAhead(nullptr, false, 0, &compared);
+            auto full = SelectPipelineAhead(indirect, false, 0, &compared);
             const bool alike = full && std::ranges::all_of(std::views::iota(0u, u32(Shader::MaxStageTypes)),
                                                   [&](u32 s) {
                                                       const auto& a = full->stages[s];
@@ -1644,7 +1662,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     // What the lookup matched is taken under its lock; read after it, it could be that of a lookup of the
     // recorder's, and this draw's record would have read its descriptors by another shader's layout.
     SeenCapture capture;
-    auto full = SelectPipelineAhead(nullptr, false, 0, &capture);
+    auto full = SelectPipelineAhead(indirect, false, 0, &capture);
     const auto record = [&]() -> SeenRefuse {
         if (!full || !full->pipeline || !capture.taken) return RefuseNoPipeline;
         if (full->is_quad_list) return RefuseQuad;

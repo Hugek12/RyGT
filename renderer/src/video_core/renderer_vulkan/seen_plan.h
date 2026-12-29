@@ -468,7 +468,12 @@ private:
         const u64 w0 = Pair(words), w1 = Pair(words + 2), w2 = Pair(words + 4), w3 = Pair(words + 6);
         const u64 mask = Checked ? u64{0} - (w1 >> 63) : ~u64{0}; // the type's top bit: set for a T#
         key = FoldWords(key, ((w0 & ~Base) | u64((w0 & Base) != 0)) & mask, w1 & mask);
-        return FoldWords(key, w2 & mask, w3 & mask);
+        // PERF-SGT-551: how many layers, not which: no variant of a shader is chosen by that (StageSpecialization::PackInputs), and
+        // each of GT7's trees reads another layer of one array, some 80 draws a race frame.
+        constexpr u64 Layer = 0x1FFF;
+        const u64 first = w2 >> 32 & Layer, last = w2 >> 45 & Layer;
+        const u64 layers = (w2 & ~(Layer << 32 | Layer << 45)) | ((last - first) & Layer) << 45;
+        return FoldWords(key, layers & mask, w3 & mask);
     }
     static u64 FoldSampler(u64 key, const u32* words, u64 levels) {
         return FoldWords(FoldWords(key, levels, 3), Pair(words), Pair(words + 2));

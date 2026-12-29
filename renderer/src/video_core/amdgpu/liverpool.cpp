@@ -1584,7 +1584,9 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
             .tessellate_quads = true,
             .is_indirect = true,
         };
-        selected = rasterizer->SelectPipelineAhead(&params, repeats, pipeline_state);
+        seen_regs.frame = u32(frames_decoded);
+        selected = seen_select && Vulkan::Rasterizer::SeesIndirect() ? rasterizer->SelectSeenAhead(0, seen_regs, &params) // PERF-SGT-551
+                                                                     : rasterizer->SelectPipelineAhead(&params, repeats, pipeline_state);
         indirect_selected = selected != nullptr;
     }
 #ifdef RYTY_GPU

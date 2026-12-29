@@ -416,7 +416,9 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
                                                 .instance_sgpr_offset = indirect->instance,
                                                 .tessellate_quads = true,
                                                 .is_indirect = true};
-        job.selected = rasterizer->SelectPipelineAhead(&params);
+        seen_regs.frame = u32(frames_decoded);
+        job.selected = seen_select && Vulkan::Rasterizer::SeesIndirect() ? rasterizer->SelectSeenAhead(0, seen_regs, &params) // PERF-SGT-551
+                                                                         : rasterizer->SelectPipelineAhead(&params);
     }
     // (Memory was read: a fault may have ended the section. It is looked at only from here on.)
     const auto* const pipeline = job.selected ? job.selected->pipeline : nullptr;

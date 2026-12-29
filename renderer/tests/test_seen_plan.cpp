@@ -211,6 +211,7 @@ struct FullKey {
         Put(sharp);
     }
     void Image(AmdGpu::Image image) {
+        image.last_array = u64(image.last_array) - u64(image.base_array), image.base_array = 0; // as MixImage: how many layers, not which
         words.push_back(image.base_address != 0);
         image.base_address = 0;
         Put(image);
@@ -422,6 +423,26 @@ TEST(SeenPlan, AddressesAndRecordCountsAreNoPartOfTheKey) {
     EXPECT_EQ(draw.Key(), key);
     draw.flat[42] ^= 1; // its width
     EXPECT_NE(draw.Key(), key);
+}
+
+// PERF-SGT-551: each of GT7's trees reads another layer of one array.
+TEST(SeenPlan, WhichLayersOfAnArrayArePartOfNoKey) {
+    Descriptors draw{3};
+    const auto layers = [&](u32 first, u32 last) { draw.flat[45] = (draw.flat[45] & ~0x3FFFFFFu) | first | last << 13; };
+    draw.flat[43] |= 0x80000000u; // a T#
+    layers(8, 8);
+    const u64 one = draw.Key();
+    for (const u32 layer : {0u, 1u, 16u, 0x1FFFu}) {
+        layers(layer, layer);
+        EXPECT_EQ(draw.Key(), one) << layer;
+    }
+    layers(8, 9); // two of them
+    EXPECT_NE(draw.Key(), one);
+    const u64 two = draw.Key();
+    layers(0, 1);
+    EXPECT_EQ(draw.Key(), two);
+    layers(0, 7);
+    EXPECT_NE(draw.Key(), two);
 }
 
 TEST(SeenPlan, WhatTheProgramHoldsTakesNoPlace) {

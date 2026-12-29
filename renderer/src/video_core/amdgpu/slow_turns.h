@@ -32,7 +32,7 @@ inline u32 Asked() {
     return us;
 }
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
-/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 550.
+/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 550 and 551.
 inline u32 Only() {
     static const u32 only = [] {
         const char* const env = std::getenv("RYTY_SLOW_ONLY");
