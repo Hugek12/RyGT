@@ -421,6 +421,9 @@ bool Instance::CreateDevice() {
     if (GetSimulatedGpu() == SimulatedGpu::Pascal) { // FIX-SGT-552
         auto& vk12 = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
         vk12.shaderFloat16 = vk12.shaderFloat16 && !Simulates("f16");
+        // Reported missing on GTX 1060 and 1080: bindless turns itself off (BindlessHeap::Lacks).
+        vk12.descriptorBindingUniformBufferUpdateAfterBind =
+            vk12.descriptorBindingUniformBufferUpdateAfterBind && !Simulates("ubo");
         LOG_WARNING(Render_Vulkan, "FIX-SGT-552: simulating an NVIDIA card before Turing");
     } else if (const auto simulated = GetSimulatedGpu(); simulated != SimulatedGpu::None) {
         auto& vk11 = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
@@ -1282,6 +1285,19 @@ bool Instance::CreateDevice() {
     }
 #endif
 
+    // FIX-SGT-552: settled before the queues below: GT7's compute queues are on by default with
+    // bindless only.
+    if (Common::BindlessOn()) { // PERF-GTS-533: a game's default now, so any GPU may get here
+        if (const char* const lacks =
+                BindlessHeap::Lacks(
+                    features, feature_chain.get<vk::PhysicalDeviceVulkan12Features>(),
+                    properties.limits, vk12_props)) {
+            LOG_WARNING(Render_Vulkan,
+                        "FEAT-SGT-082: bindless is off, this GPU lacks {}: descriptor sets are used",
+                        lacks);
+            Common::RefuseBindless();
+        }
+    }
     const auto family_properties = physical_device.getQueueFamilyProperties();
 
     if (family_properties.empty()) {
@@ -1405,15 +1421,6 @@ bool Instance::CreateDevice() {
         LOG_WARNING(Render_Vulkan, "FIX-SGT-552: this GPU lacks:{}{}",
                     g_no_vertex_input_reads ? " reads of one vertex's inputs in pixel shaders" : "",
                     TakesFloat16Shaders() ? "" : " 16-bit floats in shaders");
-    }
-    if (Common::BindlessOn()) { // PERF-GTS-533: a game's default now, so any GPU may get here
-        if (const char* const lacks =
-                BindlessHeap::Lacks(features, vk12_features, properties.limits, vk12_props)) {
-            LOG_WARNING(Render_Vulkan,
-                        "FEAT-SGT-082: bindless is off, this GPU lacks {}: descriptor sets are used",
-                        lacks);
-            Common::RefuseBindless();
-        }
     }
     vk::StructureChain device_chain = {
         vk::DeviceCreateInfo{
