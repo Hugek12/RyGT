@@ -1507,7 +1507,7 @@ Also found:
 - FIX-GT7-1259 (`SHADGT_VR_COMPILE_AHEAD=0`: off): a car whose paint pipeline is not built yet is drawn without it and looks black (word `skippair` leaves chosen programs out in turn: the same Porsche blinks black). In play
   two are built at once; now as many as in a menu until the driver sits in the car, then two, or four while something seen is missing. Never-seen opponents at Daytona, draws left out a second in the first three seconds of
   driving: 5,950, 6,625, 4,998 before, 1,480, 162, 112 after. On a monitor, in both games (not measured): two, or four while
-  something seen is missing; before the countdown nothing is held back there.
+  something seen is missing, but no more than in a menu on a processor with few threads; before the countdown nothing is held back there.
 - PERF-GT7-917 (`SHADGT_MIRROR_SLOTS=1`: off): in the view before a race a new course's meshes are read from the PC's memory (10 to 70 us a draw on the card, 1 to 5 in the race), 10 pictures a second for some 9 s. Their copies
 - The flat pictures before a start come at exactly half the refresh rate (30, then 45): the game counts two refreshes a picture there (FIX-GT7-901). Letting them overlap like the stereo ones (PERF-GT7-937, build 1019, taken out again) changed nothing at rainy SUGO. The four seconds before, 2 to 25 pictures a second, are the course's loading: 160,000 jobs a second for a dozen pictures.
   were prepared one at a time, with a budget per picture, so slow pictures copied little. `AsyncMirrorPool`: eight at once, and a slow picture has the budget of those it stands for (twice at the most while driving).

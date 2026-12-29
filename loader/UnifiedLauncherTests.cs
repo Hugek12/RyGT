@@ -1857,12 +1857,15 @@ namespace RyGT
             Check(VrFocus.OuterStandard(small) == 58 && VrFocus.OuterSide(small, 58) == 1280 && VrFocus.SharpSide(small, 30, 150) == 736, "VR focus: another headset gets its own pixels");
             string says = VrFocus.Says(big, 20, 30, 150, 1.9);
             Check(says.Contains("2064 x 2064") && !says.Contains(big.Name) && !says.Contains("6400"), "VR focus: the line under the settings names no headset");
-            Check(VrFocus.SaysOff(big, 20).Contains("1280 x 1280") && VrFocus.SaysOff(big, 20).Contains("coarse") && !VrFocus.SaysOff(big, 60).Contains("coarse"), "VR focus: switched off, the line tells the whole picture's size");
+            Func<string, string, string> off = (name, value) => VrFocus.SaysOff(name == null ? new List<EnvVar>() : new List<EnvVar> { new EnvVar { Enabled = true, Name = name, Value = value } }, big);
+            Check(off(VrFocus.Outer, "20").Contains("1280 x 1280") && off(VrFocus.Outer, "20").Contains("coarse") && !off(VrFocus.Outer, "50").Contains("coarse"), "VR focus: switched off, the line tells the whole picture's size");
+            Check(off(VrFocus.OuterPixels, "4000").Contains("4000 x 4000") && off(null, null).Contains("1344 x 1512"), "VR focus: switched off, in pixels and with nothing set");
             Check(VrFocus.StillStandard(150) == 1.9, "VR focus: the eye movement's default");
             var focus = new List<EnvVar> { new EnvVar { Enabled = true, Name = VrFocus.OuterPixels, Value = "1280" }, new EnvVar { Enabled = true, Name = VrFocus.SharpPixels, Value = "2048" } };
             Check(Math.Round(VrFocus.OuterOf(focus, big)) == 20 && Math.Round(VrFocus.WidthOf(focus, big, 150)) == 30, "VR focus: older settings in pixels are read as percent and degrees");
             Check(!VrFocus.OuterKnown(focus, null) && !VrFocus.WidthKnown(focus, null) && VrFocus.OuterKnown(focus, big) && VrFocus.WidthKnown(focus, big), "VR focus: pixels cannot be read without a headset");
-            Check(Math.Round(VrFocus.OuterOf(new List<EnvVar>(), big)) == 32 && Math.Round(VrFocus.WidthOf(new List<EnvVar>(), big, 100)) == 44, "VR focus: nothing set is what the renderer takes then");
+            var bare = new List<EnvVar> { new EnvVar { Enabled = true, Name = VrFocus.On, Value = "1" } };
+            Check(Math.Round(VrFocus.OuterOf(bare, big)) == 32 && Math.Round(VrFocus.WidthOf(bare, big, 100)) == 44, "VR focus: nothing set is what the renderer takes then");
             VrDetail.Write(focus, VrFocus.Outer, 35); VrDetail.Write(focus, VrFocus.Width, 45);
             Check(VrFocus.OuterKnown(focus, null) && VrFocus.WidthKnown(focus, null), "VR focus: percent and degrees need no headset");
             Check(VrFocus.OuterOf(focus, big) == 35 && VrFocus.WidthOf(focus, small, 100) == 45, "VR focus: percent and degrees come before pixels");

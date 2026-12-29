@@ -118,7 +118,7 @@ namespace RyGT
         {
             double percent = VrDetail.Read(env, Outer, 0), pixels = VrDetail.Read(env, OuterPixels, 0);
             if (percent > 0) return percent;
-            return headset == null ? 0 : (pixels > 0 ? pixels : UnsetPixels(headset)) * 100 / headset.Height;
+            return headset == null ? 0 : (pixels > 0 ? pixels : RigPrograms.On(env, On) ? UnsetPixels(headset) : GamesHeight) * 100 / headset.Height;
         }
         public static double WidthOf(List<EnvVar> env, Headset headset, double density)
         {
@@ -129,12 +129,18 @@ namespace RyGT
             return WidthOf(headset, pixels > 0 ? Math.Min(pixels, headset.Height) : OuterSide(headset, OuterOf(env, headset)), density);
         }
 
+        /// What the game draws for an eye when neither the focus nor a size is set.
+        const int GamesWidth = 1344, GamesHeight = 1512;
         /// The same without the focus: one picture for each eye.
-        public static string SaysOff(Headset headset, double outer)
+        public static string SaysOff(List<EnvVar> env, Headset headset)
         {
             if (headset == null) return "Start the game once with your headset connected: then its resolution is known.";
-            return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {0}, everything alike.", OuterSide(headset, outer)) +
-                   (outer < 50 ? " That is coarse without foveated rendering: raise the outer resolution." : "");
+            double percent = VrDetail.Read(env, Outer, 0), pixels = VrDetail.Read(env, OuterPixels, 0);
+            if (percent <= 0 && pixels <= 0)
+                return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {1}, the game's own size. Move the outer resolution for another.", GamesWidth, GamesHeight);
+            int side = percent > 0 ? OuterSide(headset, percent) : (int)Math.Max(960, Math.Min(4096, pixels)) / 16 * 16; // as EyePixels in ryty_vr.cpp
+            return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {0}, everything alike.", side) +
+                   (side < headset.Height / 2 ? " That is coarse without foveated rendering: raise the outer resolution." : "");
         }
 
         /// What the settings come to; names no headset and none of its own numbers.
@@ -334,7 +340,7 @@ namespace RyGT
                     outer.Enabled = outerKnown; // without the focus it is the whole picture's
                     width.Invalidate();
                     outer.Invalidate();
-                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : VrFocus.SaysOff(headset, eye);
+                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : VrFocus.SaysOff(env, headset);
                     values.Clear();
                     values.AddRange(VrDetail.SceneryValues);
                     scenery.Items.Clear();
@@ -383,7 +389,7 @@ namespace RyGT
             monitor.CheckedChanged += delegate { write(VrDetail.Monitor, monitor.Checked ? "1" : "0"); };
             api.SelectedIndexChanged += delegate { if (api.SelectedIndex >= 0) write(VrDetail.Direct3D, api.SelectedIndex == 1 ? "1" : "0"); };
             fill.SelectedIndexChanged += delegate { if (fill.SelectedIndex >= 0) write(VrDetail.Fill, fillValues[fill.SelectedIndex]); };
-            foveated.CheckedChanged += delegate { writeFocus(env => VrDetail.Write(env, VrFocus.On, foveated.Checked ? "1" : "0")); };
+            foveated.CheckedChanged += delegate { writeFocus(env => { if (foveated.Checked) VrDetail.Write(env, VrFocus.On, "1"); else env.RemoveAll(e => e.Name == VrFocus.On); }); };
             outline.CheckedChanged += delegate { write(VrFocus.Outline, outline.Checked ? "1" : "0"); };
             sharpness.ValueChanged += delegate { writeFocus(env => { VrDetail.Write(env, VrFocus.Density, sharpness.Value / 100.0); keepWidth(env); }); };
             width.ValueChanged += delegate { writeFocus(env => VrDetail.Write(env, VrFocus.Width, width.Value)); };

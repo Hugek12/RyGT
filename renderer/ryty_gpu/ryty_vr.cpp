@@ -1085,7 +1085,7 @@ bool CreateInstance() {
 #else
         constexpr bool ask_gaze = true;
 #endif
-        if (ask_gaze && Foveation() && has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
+        if (ask_gaze && has(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME)) {
             extensions.push_back(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
             g_gaze_extension = true;
         }

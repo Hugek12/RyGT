@@ -1204,6 +1204,11 @@ public:
         play_width = std::min(width, ExtraWidth());
         ApplyLimit();
     }
+    /// FIX-GT7-1259: four on a monitor, or the menu's number where that is less (3 with 8 threads, 1 with 4); 0 where a race has as many anyway.
+    static u32 SomeMoreInPlay() {
+        const u32 width = std::min(4u, NumWorkers());
+        return width > PlayWidth() ? width : 0;
+    }
     /// FIX-GT7-1259: SHADGT_COMPILE_PLAY_WIDTH and SHADGT_VR_COMPILE_AHEAD=0 leave the width alone.
     static bool PlayWidthMoves() {
         static const bool on = [] {

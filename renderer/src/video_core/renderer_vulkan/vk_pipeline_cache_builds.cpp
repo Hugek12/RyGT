@@ -447,14 +447,15 @@ void PipelineCache::UpdateCatchUp(std::chrono::steady_clock::time_point now) {
     // FIX-GT7-1259: opponents with a paint not seen before turned black in the headset: with two builds at once their distant models
     // stayed without paint for 10 to 15 s after the start. The view of the car before the start is flat, slow anyway, and draws them
     // already: as many builds as in a menu until the driver sits in the car; then two, or four while something seen is missing.
-    // On a monitor, in both games: nothing is held back before the countdown anyway (RacePlayState), and from there on two or four too.
+    // On a monitor, in both games: nothing is held back before the countdown anyway (RacePlayState), and from there on
+    // two or four too, but never more than a menu's on a small processor: with four at once its submits waited for the driver (FIX-GT7-109).
     if (state.in_play && PipelineBuildWorkers::PlayWidthMoves() && now - state.width_checked >= std::chrono::milliseconds{100}) {
         state.width_checked = now;
         const bool headset = RytyVr::HeadsetRuns();
         u32 width = headset && RytyRaceRunning() && !RytyReplayPlaying() ? ~0u : 0; // (0: two)
         if (RytyVr::InStereo() || (!headset && RytyRaceRunning())) {
             std::scoped_lock lk2{on_screen_mutex};
-            width = on_screen.empty() ? 0 : 4;
+            width = on_screen.empty() ? 0 : headset ? 4 : build_workers->SomeMoreInPlay();
         }
         if (width != state.play_width) build_workers->SetPlayWidth(state.play_width = width);
     }

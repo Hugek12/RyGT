@@ -124,8 +124,8 @@ template<class F> auto TimedProofInvoke(ProofPhaseStats&,bool,F&& fn) {
 
 bool RytyGt7RacePaused();
 bool RytyRaceStartSignal(); // GAME-006: a hook reads the race's state
-bool RytyGt7RaceOnTrack();  // a race, from its countdown to its finish, its pause menu included
-bool RytyReplayPlaying();   // FIX-GTS-531
+bool RytyRaceRunning();     // the same: from the countdown to the finish, not while paused, never in a replay
+bool RytyIdleDemo();        // FEAT-SGT-387
 namespace {
 
 
@@ -1117,7 +1117,7 @@ static bool WetSkipOn() {
 }
 // Only while somebody drives: where the camera jumps (a replay's cuts, photos) what comes into view would be missing for some pictures.
 static bool WetSkipNow() {
-    return RytyGt7RaceOnTrack() && !RytyReplayPlaying();
+    return RytyRaceRunning() && !RytyIdleDemo(); // (the demo at the title is a race with such cuts)
 }
 bool NativeRenderer::IsWetView() const {
     const Stream& s = Ctx().stream;

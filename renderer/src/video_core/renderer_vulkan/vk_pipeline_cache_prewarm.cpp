@@ -196,6 +196,7 @@ std::string PipelineCache::PrecompiledFingerprint() {
     // GFX-GT7-371: count this up when RytyVr::FocusPatch, GlassPatch, EyesPatch, InterfacePatch, RainPatch or TaaPatch (vr_taa.frag) changes what it writes.
     if (RytyVr::FocusWanted()) version += RytyVr::HeapViews() ? "|vr-places-34" : Common::BindlessOn() ? "|vr-places-33" : "|vr-places-32"; // FIX-GT7-951
     if (RytyVr::BindlessPairs()) version += "|pairs-1"; // PERF-GT7-1155: (count this up when EyesPatchCode changes what it writes with bindless)
+    if (Common::VrAsked() && !instance.IsShadingRateAttachmentOn()) version += "|no-rates"; // FIX-GT7-1284: until then every pipeline had the flag
 #ifdef RYGT_VR_DEV
     if (const u64 probe = RytyVr::Probe::Init(instance)) version += fmt::format("|probe2-{:x}", probe); // DIAG-GT7-782
 #endif
