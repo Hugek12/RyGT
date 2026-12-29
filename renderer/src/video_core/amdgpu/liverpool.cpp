@@ -3120,6 +3120,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             case PM4ItOpcode::ClearState: {
                 regs.SetDefaults();
+                LIST_COUNT(Wrote(0, Regs::NumRegs)); // DIAG-SGT-522
                 regs_dirty.MarkAll();
                 pipeline_regs_written = true;
                 seen_regs.written = true; // FEAT-SGT-080
@@ -4309,6 +4310,13 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 lookahead_outer.push_back(lookahead_dcb);
                 const auto outer_ib = CurrentDecodeIb(); // DIAG-063
                 SetCurrentDecodeIb(indirect_buffer->Address<const u32>(), indirect_buffer->ib_size);
+                [[maybe_unused]] const u32 outer_list = [&]() -> u32 { // DIAG-SGT-522
+#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
+                    return ListCount::Begin(indirect_buffer->ib_size);
+#else
+                    return 0;
+#endif
+                }();
                 auto task = ProcessGraphics(
                     {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
                 // PERF-GTS-383 (SHADGT_DIRECT_NESTED_RESUME=1): GT Sport calls each command
@@ -4334,6 +4342,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     mapped_queues[GfxQueueId].nest.pop_back();
                 }
                 SetCurrentDecodeIb(outer_ib.first, outer_ib.second);
+                LIST_COUNT(End(outer_list));
                 // FIX-054: a finished coroutine's frame stays allocated until destroyed. GT Sport
                 // calls thousands of indirect buffers a second, and their 3 KB frames filled the
                 // heap (over 20 GB in a race, then "out of memory").

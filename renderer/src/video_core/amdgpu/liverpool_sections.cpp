@@ -371,6 +371,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         RecordDraw(std::move(draw), compute, direct_draw, indirect);
         return;
     }
+    LIST_COUNT(Draw(regs)); // DIAG-SGT-522
     NoteMarks();
     if (const SectionCut cut = CutByRegisters(direct_draw); cut != SectionCut::None) {
         ++s.away[size_t(cut)];
@@ -1052,6 +1053,7 @@ std::array<u64, 10> Liverpool::WaitsOf() {
 void Liverpool::SectionFrame() {
     auto& s = *sections;
     s.frame = frames_decoded;
+    LIST_COUNT(Tell(frames_decoded)); // DIAG-SGT-522
     const auto now = std::chrono::steady_clock::now();
     if (s.tests.size() > 1) NextTest(now);
     s.on_frames += s.on; // the one that just ended

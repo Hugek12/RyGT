@@ -41,6 +41,7 @@
 #include "common/read_capture.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/amdgpu/regs_delta.h"
+#include "video_core/amdgpu/list_count.h"
 #include "video_core/amdgpu/regs_versions.h"
 
 namespace Vulkan {
@@ -788,6 +789,7 @@ private:
     /// or a mark from when they came), no new number for the pipeline registers.
     void WriteRegs(u32 first, const u32* values, u32 count) {
         u32* const to = &regs.reg_array[first];
+        LIST_COUNT(Wrote(first, count)); // DIAG-SGT-522
         if ((seen_regs.lean & LeanMarks) != 0) {
             u32 other = 0;
             for (u32 i = 0; i < count; ++i) other |= to[i] ^ values[i];
