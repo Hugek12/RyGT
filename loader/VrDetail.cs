@@ -129,6 +129,14 @@ namespace RyGT
             return WidthOf(headset, pixels > 0 ? Math.Min(pixels, headset.Height) : OuterSide(headset, OuterOf(env, headset)), density);
         }
 
+        /// The same without the focus: one picture for each eye.
+        public static string SaysOff(Headset headset, double outer)
+        {
+            if (headset == null) return "Start the game once with your headset connected: then its resolution is known.";
+            return string.Format(CultureInfo.InvariantCulture, "Drawn for each eye: {0} x {0}, everything alike.", OuterSide(headset, outer)) +
+                   (outer < 50 ? " That is coarse without foveated rendering: raise the outer resolution." : "");
+        }
+
         /// What the settings come to; names no headset and none of its own numbers.
         public static string Says(Headset headset, double outer, double width, double density, double still)
         {
@@ -179,7 +187,10 @@ namespace RyGT
             vr.Controls.Add(Hint("Makes a difference on tracks that GT7 simplifies for the headset, such as Spa, Goodwood, Kyoto, Le Mans and Mount Panorama. " +
                                  "It acts on cars there too. Used in the headset only."));
 
-            vr.Controls.Add(Hint("Foveated rendering: the part you look at is drawn sharp, the rest coarser."));
+            var foveated = new ToggleRow { Text = "Foveated rendering", AccessibleName = "Foveated rendering in VR" };
+            vr.Controls.Add(foveated);
+            vr.Controls.Add(Hint("The part you look at is drawn sharp, the rest coarser. Without eye tracking the sharp part stays in the middle. " +
+                                 "Off: everything is drawn at the outer resolution below. Takes effect when the game starts."));
             Func<string, int, int, int, Func<int, string>, Slider> focusSlider = delegate (string name, int least, int most, int large, Func<int, string> format)
             {
                 var slider = new Slider { Minimum = least, Maximum = most, SmallChange = 1, LargeChange = large, Size = new Size(310, 28), AccessibleName = name + " in VR", Format = format };
@@ -199,7 +210,7 @@ namespace RyGT
             var focusStandard = new Button { Text = "Default", Size = new Size(74, 26), Margin = new Padding(0, 1, 0, 1), AccessibleName = "Foveated rendering: default" };
             vr.Controls.Add(new SettingRow("All four back to the default", focusStandard));
             vr.Controls.Add(Hint("Percent of the resolution your headset asks for; above 100% the picture is finer than that and is scaled down. Wider and finer cost speed. " +
-                                 "Without eye tracking the focus stays in the middle. A larger eye movement leaves less sharp picture around quick glances. " +
+                                 "A larger eye movement leaves less sharp picture around quick glances. " +
                                  "Takes effect when the game starts."));
 
             bool reading = false;
@@ -237,13 +248,14 @@ namespace RyGT
                     outer.Value = (int)Math.Round(eye);
                     still.Value = (int)Math.Round(move * 10);
                     bool on = RigPrograms.On(env, VrFocus.On);
-                    foreach (Control one in new Control[] { sharpness, width, outer, still, outline, focusStandard }) one.Enabled = on;
+                    foreach (Control one in new Control[] { sharpness, width, still, outline, focusStandard }) one.Enabled = on;
+                    foveated.Checked = on;
                     outline.Checked = VrDetail.Read(env, VrFocus.Outline, 0) == 1;
                     width.Enabled = on && widthKnown;
-                    outer.Enabled = on && outerKnown;
+                    outer.Enabled = outerKnown; // without the focus it is the whole picture's
                     width.Invalidate();
                     outer.Invalidate();
-                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : "Off: turn on " + VrFocus.On + " on the Advanced page.";
+                    load.Text = on ? VrFocus.Says(headset, eye, wide, density, move) : VrFocus.SaysOff(headset, eye);
                     values.Clear();
                     values.AddRange(VrDetail.SceneryValues);
                     scenery.Items.Clear();
@@ -278,6 +290,7 @@ namespace RyGT
             monitor.CheckedChanged += delegate { write(VrDetail.Monitor, monitor.Checked ? "1" : "0"); };
             api.SelectedIndexChanged += delegate { if (api.SelectedIndex >= 0) write(VrDetail.Direct3D, api.SelectedIndex == 1 ? "1" : "0"); };
             fill.SelectedIndexChanged += delegate { if (fill.SelectedIndex >= 0) write(VrDetail.Fill, fillValues[fill.SelectedIndex]); };
+            foveated.CheckedChanged += delegate { writeFocus(env => VrDetail.Write(env, VrFocus.On, foveated.Checked ? "1" : "0")); };
             outline.CheckedChanged += delegate { write(VrFocus.Outline, outline.Checked ? "1" : "0"); };
             sharpness.ValueChanged += delegate { writeFocus(env => { VrDetail.Write(env, VrFocus.Density, sharpness.Value / 100.0); keepWidth(env); }); };
             width.ValueChanged += delegate { writeFocus(env => VrDetail.Write(env, VrFocus.Width, width.Value)); };

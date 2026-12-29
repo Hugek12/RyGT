@@ -124,6 +124,8 @@ template<class F> auto TimedProofInvoke(ProofPhaseStats&,bool,F&& fn) {
 
 bool RytyGt7RacePaused();
 bool RytyRaceStartSignal(); // GAME-006: a hook reads the race's state
+bool RytyGt7RaceOnTrack();  // a race, from its countdown to its finish, its pause menu included
+bool RytyReplayPlaying();   // FIX-GTS-531
 namespace {
 
 
@@ -1113,6 +1115,10 @@ static bool WetSkipOn() {
     }();
     return on;
 }
+// Only while somebody drives: where the camera jumps (a replay's cuts, photos) what comes into view would be missing for some pictures.
+static bool WetSkipNow() {
+    return RytyGt7RaceOnTrack() && !RytyReplayPlaying();
+}
 bool NativeRenderer::IsWetView() const {
     const Stream& s = Ctx().stream;
     const u32 width = RytyVr::WetViewWidth();
@@ -1176,7 +1182,7 @@ bool NativeRenderer::LeaveOutOfWetView(bool is_indexed, u32 index_offset) {
     }
     const auto what = WhatIsDrawn(*selected, regs, is_indexed, index_offset);
     const u64 key = XXH3_64bits(what.data(), sizeof(what));
-    const auto say = w.draws.Next(key, frame, plain && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
+    const auto say = w.draws.Next(key, frame, plain && WetSkipNow() && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
     if (say == HiddenDraws::Say::LeaveOut) return ++w.left_out, w.left_out_job = r.Rec().job, w.left_out_what = what, true;
     ++w.drawn;
     if (say == HiddenDraws::Say::DrawAndAsk) w.asks = plain && !WritesMemory(*selected->pipeline); // (never asked: never left out)

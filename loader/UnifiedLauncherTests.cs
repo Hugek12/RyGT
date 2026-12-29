@@ -1831,6 +1831,7 @@ namespace RyGT
             Check(VrFocus.OuterStandard(small) == 58 && VrFocus.OuterSide(small, 58) == 1280 && VrFocus.SharpSide(small, 30, 150) == 736, "VR focus: another headset gets its own pixels");
             string says = VrFocus.Says(big, 20, 30, 150, 1.9);
             Check(says.Contains("2064 x 2064") && !says.Contains(big.Name) && !says.Contains("6400"), "VR focus: the line under the settings names no headset");
+            Check(VrFocus.SaysOff(big, 20).Contains("1280 x 1280") && VrFocus.SaysOff(big, 20).Contains("coarse") && !VrFocus.SaysOff(big, 60).Contains("coarse"), "VR focus: switched off, the line tells the whole picture's size");
             Check(VrFocus.StillStandard(150) == 1.9, "VR focus: the eye movement's default");
             var focus = new List<EnvVar> { new EnvVar { Enabled = true, Name = VrFocus.OuterPixels, Value = "1280" }, new EnvVar { Enabled = true, Name = VrFocus.SharpPixels, Value = "2048" } };
             Check(Math.Round(VrFocus.OuterOf(focus, big)) == 20 && Math.Round(VrFocus.WidthOf(focus, big, 150)) == 30, "VR focus: older settings in pixels are read as percent and degrees");

@@ -1209,7 +1209,7 @@ public:
         static const bool on = [] {
             const char* const width = std::getenv("SHADGT_COMPILE_PLAY_WIDTH");
             const char* const ahead = std::getenv("SHADGT_VR_COMPILE_AHEAD");
-            return Common::VrAsked() && !(width && *width) && !(ahead && ahead[0] == '0') && NarrowInPlay();
+            return !(width && *width) && !(ahead && ahead[0] == '0') && NarrowInPlay();
         }();
         return on;
     }

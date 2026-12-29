@@ -118,7 +118,8 @@ pictures. `SHADGT_GPU_MARKERS=1` named its extra draw as the unfinished work. It
   written at each flip from `XR_EXT_eye_gaze_interaction`: full detail within 12 degrees of the gaze, 2x2 to
   25, 4x4 beyond; 20 and 35 around the middle when the eyes are not tracked. Only for passes that draw both
   eyes at full size with depth: without depth they put the picture together, and coarse there made every
-  edge blocky for no gain. `SHADGT_VR_FOVEATION=0` turns it off. Test words: `look` (gaze 30 degrees right),
+  edge blocky for no gain. Off unless `SHADGT_VR_RATES=2` or `4` (GFX-GT7-747), and since FIX-GT7-1284 the pipelines do not ask for it
+  either then: with the flag and without rates the race was black on a Radeon RX 7900 XTX. `SHADGT_VR_FOVEATION=0`: never. Test words: `look` (gaze 30 degrees right),
   `norates`, `allrates`.
 
 Northern Isle, RTX 5090, standing car, pictures a second from the game:
@@ -182,6 +183,8 @@ now set it: `xor eax, eax` at `0x36dbed0` and `0x3709e6e` became `mov al, 1`. `0
 that is for is not known, and it was left alone.
 
 ## The sharp view (`SHADGT_VR_FOCUS=1`)
+
+The launcher's Graphics > VR headset > Foveated rendering.
 
 `ryty_vr_focus.cpp`. A part of each eye's picture, 2048 pixels for 42 degrees, the density the headset asks
 for, is drawn a second time. The headset gets both as one layer of four views (`XR_VARJO_quad_views`), and the
@@ -1503,7 +1506,8 @@ Also found:
 
 - FIX-GT7-1259 (`SHADGT_VR_COMPILE_AHEAD=0`: off): a car whose paint pipeline is not built yet is drawn without it and looks black (word `skippair` leaves chosen programs out in turn: the same Porsche blinks black). In play
   two are built at once; now as many as in a menu until the driver sits in the car, then two, or four while something seen is missing. Never-seen opponents at Daytona, draws left out a second in the first three seconds of
-  driving: 5,950, 6,625, 4,998 before, 1,480, 162, 112 after.
+  driving: 5,950, 6,625, 4,998 before, 1,480, 162, 112 after. On a monitor, in both games (not measured): two, or four while
+  something seen is missing; before the countdown nothing is held back there.
 - PERF-GT7-917 (`SHADGT_MIRROR_SLOTS=1`: off): in the view before a race a new course's meshes are read from the PC's memory (10 to 70 us a draw on the card, 1 to 5 in the race), 10 pictures a second for some 9 s. Their copies
 - The flat pictures before a start come at exactly half the refresh rate (30, then 45): the game counts two refreshes a picture there (FIX-GT7-901). Letting them overlap like the stereo ones (PERF-GT7-937, build 1019, taken out again) changed nothing at rainy SUGO. The four seconds before, 2 to 25 pictures a second, are the course's loading: 160,000 jobs a second for a dozen pictures.
   were prepared one at a time, with a budget per picture, so slow pictures copied little. `AsyncMirrorPool`: eight at once, and a slow picture has the budget of those it stands for (twice at the most while driving).
@@ -1889,6 +1893,7 @@ On a wet road the game draws the scene once more, upside down (1024x512, both ey
 `hidden_draws.h` remembers draws by what they draw (pipeline, indices, counts) and asks with occlusion queries in every fourth picture; after two looks without a pixel they are left out in between.
 
 - Recorder's time for this view (build 1221, rainy Suzuka, whole races, off / on): 0.76 / 0.52 ms at the spot, 0.52 / 0.39 ms on the straight. In all jobs together (some 8.2 ms) and in pictures a second that is within the noise of two races.
+- Only between a race's countdown and its finish: a replay's cuts and photos would show what is late.
 - What comes back into view is late by up to about 6 pictures: 0.5 to 0.8 a picture, 4 to 8 pixels each on average, 1166 of a million at most.
 - The left out draws' jobs stay: their registers are needed by the next draw. That is why it saves less than half of what was reckoned (0.55 ms).
 - Not for the main view: late there is seen. Tried on 27 December and dropped: GT7 tests boxes against its own small depth picture of the same picture. With the course's large fixed surfaces added to it, 1 % fewer draws (PERF-GT7-1225); the last finished real depth is always four pictures old when GT7 asks, and moved to the new camera with a safe margin it saves 0.06 ms (PERF-GT7-1229).

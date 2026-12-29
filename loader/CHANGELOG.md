@@ -9,6 +9,7 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-GT7-1284: "Foveated rendering" is a switch in GT7's VR headset section (`SHADGT_VR_FOCUS`); it was on the Advanced page only.
 * FEAT-GT7-1233: GT7's VR headset section can show the focus area's outline (`SHADGT_VR_FOCUS_OUTLINE`).
 * FEAT-GT7-1222: GT7's Graphics page: "Hidden objects", a switch for what wet roads mirror.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
@@ -68,7 +69,7 @@ release here and `Version.cs` disagree.
 * FEAT-GT7-1102: GT7's wheel settings have "Grip feel": the wheel pulls into a slide of the rear as it begins, and goes
   light bit by bit as the front runs out of grip. Off at first. The force sliders take effect in a running game.
 * FIX-GT7-1107: A strong wheel no longer swings to and fro in GT7's menus: the game's spring to the middle is left out there.
-  A wheel that keeps still on it can have it back: "Menu spring" on the Rig page.
+  A wheel that keeps still on it can have it back: "Menu spring" on the "Wheel & Pedals" page.
 * FIX-RT-169: a Simucube 3 (Simucube Link Hub) is recognised as a wheel, with its force feedback, without setting
   anything by hand.
 * GFX-GT7-452 to 456: GT7 in VR: signs seen through other cars' windows no longer smear while the cars turn, clear lamp covers show the lamp behind them in the sharp view (the Prius's rear lights were scrambled), opponents' turning rims blur instead of flickering, what a quick glance uncovers no longer starts as streaks, and trees on distant hills throw shadows in their own shape instead of squares (`SHADGT_GT7_FAR_SHADOW`, about 128 MB of video memory a map).

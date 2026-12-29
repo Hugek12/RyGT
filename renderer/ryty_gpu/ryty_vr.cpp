@@ -5414,7 +5414,9 @@ void CopySharpView(vk::CommandBuffer commands, Picture& picture, vk::Image wide)
 }
 
 bool WantsFoveation() {
-    return g_device_ok && Foveation();
+    // FIX-GT7-1284: only where a pass will bring rates. By default none does (GFX-GT7-747), but every pipeline still said that one may
+    // come, and on a Radeon RX 7900 XTX the race stayed black in the headset with that.
+    return g_device_ok && Foveation() && (LargestRate() >= 2 || !SoftPrograms().empty());
 }
 
 bool SoftProgram(u32 hash) {
