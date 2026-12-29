@@ -150,7 +150,7 @@ static void NoteCheckerboardRead(VAddr address, u64 program, bool storage) {
 void NativeRenderer::BindBuffers(const Shader::Info& stage, const AmdGpu::Regs& regs, bool compute,
                                  Shader::Backend::Bindings& binding, DrawBindings& b, u32 first,
                                  u32 last) {
-    const u64 alignment = r.instance.StorageMinAlignment();
+    const u64 alignment = std::max<u64>(r.instance.StorageMinAlignment(), 16); // (16: PERF-SGT-546 reads the user data in rows of four words)
 #if !defined(NDEBUG)
     if (r.FrameDumpCollecting() && !compute &&
         regs.depth_buffer.DepthAddress() == 0x100ca70000 &&

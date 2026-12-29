@@ -389,7 +389,7 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
     const bool verify = Common::g_buffer_verify.load(std::memory_order_relaxed);
     const u32* const flat = stage.flattened_ud_buf.data();
     const u64 flat_bytes = stage.flattened_ud_buf.size() * sizeof(u32);
-    const u64 alignment = r.instance.StorageMinAlignment();
+    const u64 alignment = std::max<u64>(r.instance.StorageMinAlignment(), 16); // (PERF-SGT-546)
     const u64 small_bytes = SmallBufferCopyBytes();
     const bool has_direct = plan.direct && r.buffer_cache.GetDirectMemory();
     const u32 table_set = Shader::Backend::StageSet(u32(stage.sw_stage));
