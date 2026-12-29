@@ -29,6 +29,7 @@
 #include "common/lean_switch.h"
 #include "video_core/amdgpu/draw_identity.h"
 #include "video_core/amdgpu/read_ahead_states.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/state_blocks.h"
 #include "video_core/renderer_vulkan/seen_plan.h"
 #include "video_core/renderer_vulkan/stage_contents.h"
@@ -500,10 +501,18 @@ u64 DrawnThing(const AmdGpu::Regs& regs) {
 }
 } // namespace
 
+/// (Not in the table's constructor: SelectSeenAhead, which holds that, would lose its speed profile.)
+[[gnu::noinline]] static u64 StateWeight() noexcept;
+
 struct Rasterizer::SeenTable {
     bool used{}; ///< a selection was stored here
     std::array<SeenBucket, SeenBuckets> buckets{};
     std::array<SeenRecord, SeenBuckets * SeenWays> records{};
+    /// PERF-SGT-533: 1: a tag's records lie by their registers, each state in a bucket of its own; 0: all of a tag's in one. Some 45
+    /// of GT7's draws come with 8 to 31 states in turn (the faces of the live reflections); in one bucket they threw each other out,
+    /// and about 160 draws a race frame were selected in full again. SHADGT_SEEN_BY_STATE=0: as before. (0 too where a state has
+    /// two numbers, SHADGT_SEEN_PLAN=2.)
+    const u64 state_weight = StateWeight();
     u64 state{};
     bool state_valid{};
     /// Fetch shader layouts by code address, for vertex stages without a translated layout
@@ -939,9 +948,10 @@ void Rasterizer::SeenWindow(SeenTable& t, bool force_line) {
                 refused.empty() ? "" : refused.substr(1), s.not_canonical * per_frame);
     LOG_WARNING(Render_Vulkan,
                 "FEAT-SGT-080: seen phase {} more, a frame: stand-in tags {:.0f}; excluded quad {:.0f} "
-                "hull {:.0f} not plain {:.0f}; verify other program copy {}, another variant that fits too {}",
+                "hull {:.0f} not plain {:.0f}; verify other program copy {}, another variant that fits too {}; unmaps so far {}, of code {}",
                 t.phase_index, s.stand_in * per_frame, s.excluded[0] * per_frame,
-                s.excluded[1] * per_frame, s.excluded[2] * per_frame, s.verify_copy, s.verify_other);
+                s.excluded[1] * per_frame, s.excluded[2] * per_frame, s.verify_copy, s.verify_other,
+                g_guest_unmaps.load(), g_code_unmaps.load());
     MemoLine(t.phase_index, frames, ticks_per_us); // FEAT-SGT-084
     t.stats = {};
     t.window_start = now;
@@ -1000,6 +1010,28 @@ void Rasterizer::SeenTick(SeenTable& t) {
     t.draws_since_tick = 0;
     t.coarse_now = steady_clock::now();
     SeenWindow(t, false);
+#ifdef RYGT_REPLAY
+    if (static const bool tell = std::getenv("RYTY_REPLAY_SEEN") != nullptr; tell && NativeRenderer::ReplayQuiet()) { // DIAG-SGT-522
+        static u64 ticks = 0;
+        static const SeenStats first = t.stats;
+        // (as if the game had given back memory without code, sixteen times a flight's second)
+        if (static const bool unmap = std::getenv("RYTY_REPLAY_UNMAPS") != nullptr; unmap && ticks % 64 == 0) {
+            g_guest_unmaps.fetch_add(1, std::memory_order_seq_cst);
+            if (const char* const any = std::getenv("SHADGT_SEEN_CODE_UNMAPS"); any && any[0] == '0') g_code_unmaps.fetch_add(1, std::memory_order_seq_cst);
+        }
+        if (++ticks % 1024 == 0) {
+            const auto& s = t.stats;
+            std::string why;
+            for (u32 i = 0; i < SeenReasons; ++i) {
+                if (s.misses[i] != first.misses[i]) why += fmt::format(" {} {}", SeenReasonNames[i], s.misses[i] - first.misses[i]);
+            }
+            const u64 draws = s.draws - first.draws, hits = s.hits - first.hits;
+            std::fprintf(stderr, "[seen] %llu draws, %llu hits; misses%s; %.2f us a hit, %.2f a miss; compared in full %llu, other than that %llu; unmaps %llu, of code %llu\n", (unsigned long long)draws, (unsigned long long)hits,
+                         why.c_str(), hits ? double(s.hit_ticks - first.hit_ticks) / SeenTicksPerUs() / hits : 0.0, draws != hits ? double(s.miss_ticks - first.miss_ticks) / SeenTicksPerUs() / (draws - hits) : 0.0,
+                         (unsigned long long)(s.verified - first.verified), (unsigned long long)(s.verify_failed - first.verify_failed), (unsigned long long)g_guest_unmaps.load(), (unsigned long long)g_code_unmaps.load());
+        }
+    }
+#endif
     if (t.coarse_now - t.last_sweep < seconds{2}) return;
     t.last_sweep = t.coarse_now;
     // Records nobody hit for about ten seconds let their pipelines go.
@@ -1091,9 +1123,25 @@ Rasterizer::SeenPlanStats Rasterizer::TakeSeenPlanStats() {
     return stats;
 }
 
+/// PERF-SGT-534: the code a new record goes by is noted, and only then it is asked whether anything was unmapped since its draw began:
+/// an unmap counts itself first and looks at the notes then, so one of the two sees the other. The record's epoch: one that never
+/// holds if there was an unmap. (A function of its own: a branch more in SelectSeenAhead would cost that its speed profile.)
+template <typename Capture>
+[[gnu::noinline]] static u64 EpochWithCode(u64 epoch, u64 unmaps_before, const SeenRecord& rec, const Rasterizer::SelectedPipeline& full,
+                                           const Capture& capture) noexcept {
+    constexpr u64 MostCode = 128_KB;
+    for (u32 i = 0; i < rec.num_stages; ++i) {
+        const auto& stage = full.stages[rec.sw[i]];
+        g_code_pages.Note(rec.pgm[i], MostCode);
+        g_code_pages.Note(rec.pgm_base[i], MostCode);
+        if (capture.fetch[rec.sw[i]]) g_code_pages.Note(FetchAddress(*rec.infos[i], {stage.user_data.data(), stage.num_user_data}), MostCode);
+    }
+    return g_guest_unmaps.load(std::memory_order_seq_cst) == unmaps_before ? epoch : ~epoch;
+}
+
 Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::SeenRegs& written) {
     auto& t = MadeSeenTable();
-    if (const u64 unmaps = g_guest_unmaps.load(std::memory_order_acquire); unmaps != t.fetch_unmaps) {
+    if (const u64 unmaps = g_code_unmaps.load(std::memory_order_acquire); unmaps != t.fetch_unmaps) { // PERF-SGT-534
         t.fetch_layouts.clear();
         t.fetch_unmaps = unmaps;
     }
@@ -1203,9 +1251,20 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     const bool both_states =
         both_states_once([] { return SeenPlanMode() == 2 && (SeenPlanParts() & AmdGpu::LeanBlocks) != 0; });
     const u64 state = state_by(lean_blocks);
+    const u64 unmaps_before = g_guest_unmaps.load(std::memory_order_seq_cst); // PERF-SGT-534 (before the epoch: see `record`)
     const u64 epoch = pipeline_cache.SelectionEpoch() << 32 ^
-                      g_guest_unmaps.load(std::memory_order_acquire);
-    const u32 b = u32((tag * 0x9E3779B97F4A7C15ull) >> 51) & (SeenBuckets - 1);
+#ifdef RYGT_SLOW_TURNS
+                      (AmdGpu::SlowTurns::SeenAsBefore() ? unmaps_before : g_code_unmaps.load(std::memory_order_seq_cst));
+#else
+                      g_code_unmaps.load(std::memory_order_seq_cst);
+#endif
+    // PERF-SGT-533: by its registers as well (state_weight 1), and without a branch: with one this function would lose its speed profile.
+#ifdef RYGT_SLOW_TURNS
+    const u64 weight = AmdGpu::SlowTurns::SeenAsBefore() ? 0 : t.state_weight; // DIAG-SGT-531
+#else
+    const u64 weight = t.state_weight;
+#endif
+    const u32 b = u32(((tag + state * weight) * 0x9E3779B97F4A7C15ull) >> 51) & (SeenBuckets - 1);
     auto& bucket = t.buckets[b];
     auto& states = both_states && lean_blocks ? bucket.block_state : bucket.state;
 
@@ -1526,7 +1585,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         const u64 inputs = FoldParts(full->pipeline, parts);
         rec.inputs = inputs;
         rec.parts = parts;
-        rec.epoch = epoch;
+        rec.epoch = EpochWithCode(epoch, unmaps_before, rec, *full, capture); // PERF-SGT-534
         rec.last_use = __rdtsc();
         rec.pipeline = full->pipeline;
         rec.keepalive = full->keepalive[0];
@@ -1611,6 +1670,11 @@ void Rasterizer::TakeSeenCapture(SeenCapture& capture) {
     }
     pipeline_cache.SeenPinHeld(std::span<const Shader::Info* const>{pins.data(), pins.size()});
     capture.taken = true;
+}
+
+static u64 StateWeight() noexcept {
+    const char* const v = std::getenv("SHADGT_SEEN_BY_STATE");
+    return u64((!v || v[0] != '0') && Rasterizer::SeenPlanMode() != 2);
 }
 
 } // namespace Vulkan

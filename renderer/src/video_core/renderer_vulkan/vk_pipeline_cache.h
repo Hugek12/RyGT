@@ -3,6 +3,7 @@
 
 #pragma once
 #include "common/read_once.h"
+#include "video_core/renderer_vulkan/code_pages.h"
 #include "video_core/renderer_vulkan/shader_fix_scan_cache.h"
 
 #include <atomic>
@@ -76,6 +77,9 @@ namespace Vulkan {
 /// FIX-GTS-361: counts guest unmaps (Rasterizer::UnmapMemory), so addresses checked as mapped
 /// before one are checked again.
 inline std::atomic<u64> g_guest_unmaps{0};
+/// PERF-SGT-534: those of memory with code that seen draws' records go by. SHADGT_SEEN_CODE_UNMAPS=0: all of them.
+inline std::atomic<u64> g_code_unmaps{0};
+inline CodePages g_code_pages;
 #ifndef NDEBUG
 class ReadAheadKeyTrace;
 #endif
