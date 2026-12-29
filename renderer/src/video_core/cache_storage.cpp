@@ -346,8 +346,10 @@ void DataBase::Open() {
                     // FIX-GT7-912
                     parts += Common::IsGt7() ? ", joined mad v2" : ", joined mad";
                 }
-                if (Shader::InterpByAttribute()) {
-                    parts += ", interp by attribute (switch)";
+                // PERF-SGT-547: NVIDIA only; AMD's stores keep their name.
+                if (Shader::InterpByAttribute() &&
+                    Vulkan::GetStoreGpuFamily() == Vulkan::StoreGpuFamily::Other) {
+                    parts += ", interp by GPU";
                 }
                 if (const u32 cap = Shader::LoopCap(); cap != 0) { // FEAT-SGT-539
                     parts += fmt::format(", loop cap {}", cap);

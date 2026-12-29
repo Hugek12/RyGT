@@ -70,14 +70,15 @@ inline bool JoinedPixelMath() {
     return on && !RelaxedFloat();
 }
 
-/// PERF-SGT-264 (off by default again since PERF-SGT-270; SHADGT_INTERP_BY_ATTRIBUTE=1 turns it on): where pixel inputs are interpolated by hand
-/// (NVIDIA by default), only the attributes the program also reads with V_INTERP_MOV are; the
-/// others use the GPU's interpolation, as AMD's older compiler already does (PERF-SGT-151).
-/// About 13% of a median GT7 pixel shader's value operations were hand interpolation.
+/// PERF-SGT-264, 547 (on by default; SHADGT_INTERP_BY_ATTRIBUTE=0 turns it off): where pixel inputs
+/// are interpolated by hand (NVIDIA by default), GpuInterpolationPass gives those back to the GPU
+/// that it interpolates the same. About 13% of a median GT7 pixel shader's value operations were
+/// hand interpolation. Off by default from PERF-SGT-270 to 547: it went by V_INTERP_MOV alone, and
+/// GT Sport's loading screen had artifacts. Own shader store.
 inline bool InterpByAttribute() {
     static const bool on = [] {
         const char* env = std::getenv("SHADGT_INTERP_BY_ATTRIBUTE");
-        return env && env[0] == '1'; // PERF-SGT-270: off by default (GT Sport loading-screen artifacts)
+        return !(env && env[0] == '0');
     }();
     return on;
 }
@@ -162,6 +163,9 @@ struct Profile {
     /// PERF-SGT-151: AMD's older compiler interpolates by hand only the attributes the program
     /// also reads with V_INTERP_MOV (SHADGT_MANUAL_INTERP_ALL=1: every attribute).
     bool manual_interp_mov_only{};
+    /// PERF-SGT-547: inputs interpolated by hand go back to the GPU where that gives the same
+    /// (GpuInterpolationPass).
+    bool gpu_interpolation{};
     bool needs_lds_barriers{};
     /// FIX-188: #65's Intel Arc translation (memory-only compute barriers, 64-bit shared memory
     /// as two 32-bit halves); other GPUs keep the translation they had before it.
