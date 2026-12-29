@@ -91,6 +91,11 @@ target_include_directories(shadgt_code_pages_test PRIVATE ${CMAKE_SOURCE_DIR} ${
 target_compile_features(shadgt_code_pages_test PRIVATE cxx_std_23)
 target_link_libraries(shadgt_code_pages_test PRIVATE GTest::gtest_main)
 gtest_discover_tests(shadgt_code_pages_test)
+add_executable(shadgt_job_shaders_test test_job_shaders.cpp)
+target_include_directories(shadgt_job_shaders_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_job_shaders_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_job_shaders_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_job_shaders_test)
 
 add_executable(shadps4_packed_float_test test_packed_float.cpp)
 target_include_directories(shadps4_packed_float_test PRIVATE ${CMAKE_SOURCE_DIR}/src)

@@ -1143,14 +1143,13 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectComputePipelineAhead() {
     selected.seen_tag = 0; // FEAT-SGT-083
     selected.retained_verify = false;
     std::scoped_lock lk{pipeline_cache.LookupMutex()};
-    selected.compute = pipeline_cache.GetComputePipeline(true);
+    selected.compute = pipeline_cache.ComputePipelineAhead(selected.keepalive[1]); // PERF-SGT-535
     if (pipeline_cache.TakeComputeDeferred()) {
         // PERF-GTS-501: its build started; no selection, so the dispatch is a barrier job for
         // the buffer stage and the recorder looks the pipeline up itself (and waits for it).
         selected_recycler.Give(std::move(snapshot));
         return nullptr;
     }
-    selected.keepalive[1] = pipeline_cache.KeepAlive(selected.compute);
     selected.vertices.number = 0;
     if (selected.compute) {
         CopyComputeStage(selected.stages);

@@ -4,6 +4,7 @@
 #pragma once
 #include "common/read_once.h"
 #include "video_core/renderer_vulkan/code_pages.h"
+#include "video_core/renderer_vulkan/job_shaders.h"
 #include "video_core/renderer_vulkan/shader_fix_scan_cache.h"
 
 #include <atomic>
@@ -291,6 +292,9 @@ public:
     /// and returns without waiting for it; TakeComputeDeferred then says the recorder must look
     /// it up again at the dispatch.
     const ComputePipeline* GetComputePipeline(bool select_ahead = false);
+    /// PERF-SGT-535: GetComputePipeline(true) for the command thread, and what keeps the pipeline: a job like the last one of its
+    /// program takes what that one found. SHADGT_JOB_SHADERS=0: each is looked up in full; 2: that too, and compared.
+    const ComputePipeline* ComputePipelineAhead(std::shared_ptr<const void>& keepalive);
     /// PERF-SGT-507: the recorder's, with the lookup lock held. A new pipeline is waited for without the lock.
     const ComputePipeline* GetComputePipelineUnlocked();
     bool TakeComputeDeferred() {
@@ -325,6 +329,8 @@ public:
     /// `other` as well. A draw can fit several (an unbound resource is not compared, see Program::ahead_memo), and the
     /// lookup takes the one it found last. Lookup lock held, right after the lookup.
     bool AlsoFits(const GraphicsPipelineKey& found, const GraphicsPipelineKey& other);
+    /// The same for one stage: whether what the lookup just matched as `matched` fits that shader's variant `variant` too.
+    bool VariantFits(const Shader::Info* matched, u32 sw, u64 variant);
     /// FEAT-SGT-080: what GetGraphicsPipeline does at every draw besides the lookup (the catch-up,
     /// the read-ahead's queued builds, stored pipelines), for draws the command thread selected
     /// from their stored selection. Takes the lookup lock.
@@ -633,6 +639,20 @@ private:
     };
     tsl::robin_map<ComputePipelineKey, PendingCompute> pending_computes;
     bool compute_deferred{}; ///< PERF-GTS-501, see GetComputePipeline
+    /// PERF-SGT-535, the command thread's (under the lookup lock). The pipeline keeps the info and the module in use.
+    struct JobShader {
+        Shader::Info* info{};
+        vk::ShaderModule module{};
+        const ComputePipeline* pipeline{};
+        std::shared_ptr<const void> keepalive;
+        ComputePipelineKey key{};
+        std::chrono::steady_clock::time_point noted{}; ///< its last use, as pipeline_last_use has it
+    };
+    JobShaders<JobShader> job_shaders;
+    std::vector<u64> job_inputs;
+    JobShaders<JobShader>::Key JobShaderKey(u64 program) const noexcept;
+    JobShaders<JobShader>::Entry* JobShaderAsBefore();
+    void NoteJobShader(const ComputePipeline& pipeline, const std::shared_ptr<const void>& keepalive);
     /// PERF-GTS-493: the end-of-race report's state (under the lookup lock).
     struct RaceReport {
         bool in_race = false;

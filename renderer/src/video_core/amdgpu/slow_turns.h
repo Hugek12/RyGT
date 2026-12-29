@@ -17,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -31,7 +31,7 @@ inline u32 Asked() {
     return us;
 }
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
-/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534.
+/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535.
 inline u32 Only() {
     static const u32 only = [] {
         const char* const env = std::getenv("RYTY_SLOW_ONLY");
@@ -41,6 +41,7 @@ inline u32 Only() {
 }
 inline u32 Turns() { return Only() != 0 ? 2 : u32(Slowed); }
 inline bool SeenAsBefore() { return g_stage.load(std::memory_order_relaxed) == SeenBefore; }
+inline bool JobsAsBefore() { return g_stage.load(std::memory_order_relaxed) == JobsBefore; }
 inline u32 StageOf(u32 arm) { return arm != 0 && Only() != 0 ? Only() : arm; }
 /// `units` of the stage's work are about to be done: its share of the time, going by how many a picture has. Its own thread's.
 [[gnu::noinline]] inline void Take(Stage stage, u32 units = 1) noexcept {
