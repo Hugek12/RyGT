@@ -22,6 +22,7 @@
 #include "common/perf_monitor.h"
 #include "common/recorders_switch.h"
 #include "common/thread_waits.h"
+#include "ryty_gpu/native/region_init_gaps.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/gpu_markers.h"
 #include "video_core/renderer_vulkan/smooth_mirror.h"
@@ -493,10 +494,32 @@ void NativeRenderer::CloseSection(u32 draws, u32 helpers) {
         c.stream_now = own;
     }
     Splice(); // the section
+    std::vector<std::pair<VAddr, VAddr>> region_wishes;
     for (SectionPart* const part : parts) {
-        for (const auto& [address, size] : part->region_wishes) std::ignore = MakeRegion(address, size, false);
-        for (const auto& [address, size] : part->mirror_wishes) std::ignore = MirrorBuffer(address, size);
+        for (const auto& [address, size] : part->region_wishes) {
+            if (size == 0 || address + size < address) continue;
+            const VAddr begin = Common::AlignDown(address, 4096);
+            const VAddr end = Common::AlignUp(address + size, 4096);
+            if (end <= begin) continue;
+            region_wishes.emplace_back(begin, end);
+        }
         part->region_wishes.clear();
+    }
+    Native::CoalesceRegionWishes(region_wishes, 1_GB);
+    boost::container::small_vector<const Region*, 4> failed_regions;
+    for (const auto& [from, to] : region_wishes) {
+        if (const Region* const cur = RegionOver(from, to - from)) {
+            if (cur->begin <= from && cur->end >= to) continue;
+            if (std::ranges::find(failed_regions, cur) != failed_regions.end()) continue;
+        }
+        if (!MakeRegion(from, to - from, false)) {
+            if (const Region* const cur = RegionOver(from, to - from)) {
+                failed_regions.push_back(cur);
+            }
+        }
+    }
+    for (SectionPart* const part : parts) {
+        for (const auto& [address, size] : part->mirror_wishes) std::ignore = MirrorBuffer(address, size);
         part->mirror_wishes.clear();
     }
     registry->UploadBehindAgain();
