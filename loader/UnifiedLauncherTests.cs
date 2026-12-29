@@ -755,6 +755,14 @@ namespace RyGT
                   (string)second["Vulkan/device_name"] == "\"NVIDIA GeForce RTX 4070\"",
                   "Each device is a choice by name, written as the Display page saves it");
             Check(!RecompManifest.Refresh(manifestFolder, new List<VulkanDevice>()), "Without a device the file stays as it is");
+            // FIX-RT-179: the precompile advice is for AMD cards.
+            var radeonOnly = new List<VulkanDevice> { new VulkanDevice { Index = 0, Name = "AMD Radeon RX 7800 XT", Uuid = "aaa" } };
+            Check(VulkanDevices.PlaysOnRadeon(radeonOnly, "", -1) && !VulkanDevices.PlaysOnRadeon(cards, "", -1) &&
+                  !VulkanDevices.PlaysOnRadeon(new List<VulkanDevice>(), "", -1),
+                  "Automatic is an AMD card where there is no NVIDIA one beside it");
+            Check(VulkanDevices.PlaysOnRadeon(cards, "DEF", 0) && !VulkanDevices.PlaysOnRadeon(cards, "abc", 1) &&
+                  VulkanDevices.PlaysOnRadeon(cards, "", 1) && !VulkanDevices.PlaysOnRadeon(cards, "gone", 1),
+                  "The chosen device decides, by its UUID before its number");
             Check(LoaderForm.RecompSetup(manifestFolder, new[] { "--recomp-setup", "--modules=X:\\m" }) == 3,
                   "RecompLauncher's setup step without a game folder stops before changing anything");
             // FIX-RT-076: the launcher's own window opened with --game shows that game, and is not transient.

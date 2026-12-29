@@ -9,6 +9,9 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FIX-RT-179: "Precompile shaders on the splash screen" is off by default for GT Sport too, as it is for GT7. A saved
+  setting stays, and earlier packages came with it on for GT Sport. On an AMD graphics card, both games' Shaders pages advise against it for now: it may be why some
+  crashes come sooner at later starts.
 * FEAT-RT-176: the wheel, the pedals and the shifter are on the Rig page, which GT Sport now has too; Controls keeps the
   controller and the keyboard, and GT7's belts, seat, SimHub and Simucube settings are on the Rig page's last tab.
   * "My wheel is", "My pedals are" and "My shifter is": pick the device from a list of what is connected, when it gets no
