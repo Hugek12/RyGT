@@ -13,6 +13,9 @@ release here and `Version.cs` disagree.
 * FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
   when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals
   make at the first touch is no longer taken for a pedal. Other pedals are detected as before.
+* FIX-RT-179: "Precompile shaders on the splash screen" is off by default for GT Sport too, as it is for GT7. A saved
+  setting stays, and earlier packages came with it on for GT Sport. On an AMD graphics card, both games' Shaders pages advise against it for now: it may be why some
+  crashes come sooner at later starts.
 * FEAT-RT-176: the wheel, the pedals and the shifter are on the Rig page, which GT Sport now has too; Controls keeps the
   controller and the keyboard, and GT7's belts, seat, SimHub and Simucube settings are on the Rig page's last tab.
   * "My wheel is", "My pedals are" and "My shifter is": pick the device from a list of what is connected, when it gets no
@@ -33,6 +36,8 @@ release here and `Version.cs` disagree.
   the start. Off by default. It is the Advanced page's `SHADGT_GT7_POWER_PACK`, so one switched on there shows as on.
 * FEAT-SGT-513: GT7's Graphics page has a Car reflections option: Game default (256), High (512) and Ultra (1024),
   for sharper reflections on the cars and in rear-view mirrors in PS4 Pro mode; it warns that Ultra is expensive (SHADGT_GT7_CUBE_PIXELS).
+* FEAT-GT7-349: GT7's Display page has Units: a list each for speed and distance, weight, power, torque, fuel economy,
+  temperature and car dimensions, so they no longer depend on the game language (SHADGT_GT7_UNITS).
 * FEAT-SGT-511: GT7's Graphics page has a Wet road reflections option: Game default and 4x to 64x. The lights of
   far lamps on a wet road no longer come and go as the car moves; from 16x the reflections are sharper too
   (SHADGT_GT7_WET_MIRROR_SMOOTH).
