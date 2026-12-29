@@ -271,6 +271,9 @@ void DataBase::Open() {
                     !(env && *env) && Vulkan::LdsBarriersInStoreVersion()) {
                     parts += ", lds barriers";
                 }
+                if (Vulkan::VertexOrderCheckInStoreVersion()) { // FIX-SGT-554
+                    parts += ", order check at 26";
+                }
                 // PERF-SGT-151: AMD's older compiler interpolates by hand only the attributes
                 // read with V_INTERP_MOV; stores made with every attribute by hand stay apart.
                 if (const char* env = std::getenv("SHADGT_MANUAL_INTERP_ALL");

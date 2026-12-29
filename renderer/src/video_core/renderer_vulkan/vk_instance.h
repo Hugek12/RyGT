@@ -940,6 +940,9 @@ inline u32 TessAttrPad() {
 /// barriers and never did, so those stay in use (cache_storage.cpp).
 bool LdsBarriersInStoreVersion();
 
+/// FIX-SGT-554: AMD-307's vertex order check is on.
+bool VertexOrderCheckInStoreVersion();
+
 /// FIX-SGT-552: pixel shaders can't read one vertex's inputs here (NVIDIA before Turing, some
 /// Intel).
 bool NoVertexInputReads();
