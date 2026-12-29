@@ -20,6 +20,7 @@
 #include "common/ryty_config.h"
 #include "common/debug.h"
 #include "common/perf_monitor.h"
+#include "common/report_once.h"
 #include "common/types.h"
 #include "core/emulator_settings.h"
 #include "core/libraries/kernel/process.h"
@@ -2277,11 +2278,16 @@ void RytyPrepareGpuCrash(const char* what); // FEAT-SGT-332, ryty_game_patch.cpp
 #endif
 
 void Instance::LogDeviceFault() const {
-    // DIAG-206 / DIAG-243: once, after the device was lost.
-    static std::atomic_flag logged = ATOMIC_FLAG_INIT;
-    if (logged.test_and_set()) {
-        return;
-    }
+    // DIAG-206 / DIAG-243: once, after the device was lost. FIX-SGT-543: another thread that finds it lost waits
+    // for the report here, as its caller stops the game next.
+    static Common::ReportOnce once;
+    once.Run([this] {
+        WriteDeviceFault();
+        Common::Log::Flush();
+    }, std::chrono::seconds{10});
+}
+
+void Instance::WriteDeviceFault() const {
     LOG_CRITICAL(Render_Vulkan, "DIAG-243: the GPU device was lost");
 #ifdef RYTY_GPU
     RytyPrepareGpuCrash("the GPU device was lost"); // FEAT-SGT-332

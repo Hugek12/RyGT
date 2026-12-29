@@ -785,6 +785,7 @@ public:
     [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
 
 private:
+    void WriteDeviceFault() const; ///< LogDeviceFault's report (FIX-SGT-543)
     /// Creates the logical device opportunistically enabling extensions
     bool CreateDevice();
 
