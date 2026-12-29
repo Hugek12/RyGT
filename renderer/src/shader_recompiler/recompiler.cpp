@@ -631,6 +631,9 @@ IR::Program TranslateProgramBack(FrontendHandle state) {
     LimitListCounts(program, info);
     Shader::Optimization::ConstantPropagationPass(program.post_order_blocks);
     Shader::Optimization::DeadCodeEliminationPass(program);
+    if (info.sw_stage == SwStage::Fragment && profile.gpu_interpolation) {
+        Shader::Optimization::GpuInterpolationPass(program, runtime_info); // PERF-SGT-547
+    }
  #ifndef NDEBUG
     NanTracePass(program, info);
  #endif

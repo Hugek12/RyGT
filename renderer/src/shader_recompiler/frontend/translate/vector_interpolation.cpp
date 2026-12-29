@@ -70,9 +70,9 @@ bool Translator::ManualInterpolation(u32 attr_index) const {
     if (!profile.needs_manual_interpolation) {
         return false;
     }
-    // PERF-SGT-264: by attribute on the KHR barycentric path too (SHADGT_INTERP_BY_ATTRIBUTE).
+    // On the KHR barycentric path GpuInterpolationPass decides later (PERF-SGT-547).
     if (!profile.manual_interp_mov_only ||
-        !(profile.supports_amd_shader_explicit_vertex_parameter || InterpByAttribute())) {
+        !profile.supports_amd_shader_explicit_vertex_parameter) {
         return true;
     }
     return attr_index < 64 && (interp_mov_attrs >> attr_index & 1) != 0;
