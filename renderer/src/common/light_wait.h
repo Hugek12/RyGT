@@ -17,12 +17,6 @@
 namespace Common {
 
 #if defined(_WIN32) && defined(__clang__)
-/// Whether the processor has MWAITX.
-inline const bool has_mwaitx = [] {
-    int id[4]{};
-    __cpuid(id, static_cast<int>(0x80000001u));
-    return (id[2] & (1 << 29)) != 0;
-}();
 inline const bool light_wait = [] {
     const char* const env = std::getenv("SHADGT_LIGHT_WAIT");
     int id[4]{};
@@ -38,15 +32,6 @@ __attribute__((target("mwaitx"), noinline)) void MwaitWhile(const std::atomic<T>
     }
 }
 #endif
-
-/// One turn of a wait for memory the card writes, always the light way where there is one.
-template <typename T>
-inline void PauseWhile(const std::atomic<T>& value, T seen) {
-#if defined(_WIN32) && defined(__clang__)
-    if (has_mwaitx) return MwaitWhile(value, seen);
-#endif
-    for (int i = 0; i < 16 && value.load(std::memory_order_acquire) == seen; ++i) _mm_pause();
-}
 
 /// One turn of a spin loop that waits for `value` to be something else than `seen`; how many PAUSEs it is worth.
 template <typename T>

@@ -17,7 +17,6 @@
 
 namespace Vulkan {
 
-class CmdBuf;
 class CommandRing;
 class Instance;
 
@@ -77,8 +76,6 @@ public:
     /// value `wait` (0: nothing) and the second queue's `side_wait` (0: nothing; PERF-SGT-496). Returns the value it signals.
     u64 Submit(CommandRing& ring, const vk::CommandBuffer* slot, vk::Semaphore graphics, u64 wait, vk::Semaphore side = {},
                u64 side_wait = 0);
-    /// PERF-SGT-532: the last command of the list being recorded: the card writes its value (OpenValue) where Run looks.
-    [[gnu::noinline]] void MarkEnd(const CmdBuf& cmd) noexcept;
     /// Runs `fn` once `value` is reached, in order. Returns its number, for WaitRan.
     u64 Defer(u64 value, Common::UniqueFunction<void>&& fn);
     void WaitRan(u64 number);
@@ -93,7 +90,6 @@ public:
 private:
     void Run(std::stop_token stop);
     void WaitFor(u64 value);
-    void MakeMark();
     void TellStuck(const char* who, u64 value, u64 seconds, bool refresh = true);
 
     struct Op {
@@ -104,9 +100,6 @@ private:
     Semaphore& graphics;
     Semaphore timeline;
     std::atomic<u64> submitted{0};      ///< the last value handed to the card
-    vk::UniqueBuffer mark_buffer;       ///< PERF-SGT-532
-    vk::UniqueDeviceMemory mark_memory;
-    const std::atomic<u32>* mark{};     ///< in it: the value of the last list the card is through with; null: not used
     std::atomic<u64> list_waits{0};     ///< the last graphics value a list waits for
     std::atomic<u64> graphics_waits{0}; ///< the last compute value a graphics submission waits for
     std::mutex mutex;

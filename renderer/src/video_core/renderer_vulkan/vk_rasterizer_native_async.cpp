@@ -1428,7 +1428,6 @@ void NativeRenderer::SubmitAsync() {
     { const CommandMark mark{s.cmd, "list before its last barrier", std::source_location::current(), {}}; }
     GlobalBarrier();
     { const CommandMark mark{s.cmd, "list past its last barrier", std::source_location::current(), {}}; }
-    async->MarkEnd(s.cmd); // PERF-SGT-532
     // The graphics submission that is next (or being made) waits for this one.
     const u64 tick = ActiveSubmitSignal() ? ActiveSubmitSignal() : r.scheduler.CurrentTick();
 #if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))

@@ -17,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, Semaphore = Slowed, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "answers by the semaphore"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -31,7 +31,7 @@ inline u32 Asked() {
     return us;
 }
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
-/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: the answers go by the driver's semaphore (PERF-SGT-532).
+/// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are.
 inline u32 Only() {
     static const u32 only = [] {
         const char* const env = std::getenv("RYTY_SLOW_ONLY");
@@ -39,7 +39,7 @@ inline u32 Only() {
     }();
     return only;
 }
-inline u32 Turns() { return Only() != 0 ? 2 : u32(Slowed); }
+inline u32 Turns() { return Only() != 0 ? 2 : u32(Count); }
 inline u32 StageOf(u32 arm) { return arm != 0 && Only() != 0 ? Only() : arm; }
 /// `units` of the stage's work are about to be done: its share of the time, going by how many a picture has. Its own thread's.
 [[gnu::noinline]] inline void Take(Stage stage, u32 units = 1) noexcept {

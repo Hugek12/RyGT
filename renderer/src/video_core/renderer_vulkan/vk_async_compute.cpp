@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
-#include <cstring>
 #include <immintrin.h>
 #include <optional>
 
@@ -12,12 +11,10 @@
 #include "ryty_gpu/ryty_replay_record.h"
 #include "common/assert.h"
 #include "common/game_title.h"
-#include "common/light_wait.h"
 #include "common/logging/log.h"
 #include "common/thread.h"
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "ryty_gpu/ryty_vr_times.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/second_queue.h"
 #include "video_core/renderer_vulkan/gpu_markers.h"
 #include "video_core/renderer_vulkan/vk_async_compute.h"
@@ -56,45 +53,7 @@ AsyncCompute::AsyncCompute(const Instance& instance_, Semaphore& graphics_)
     GpuMarkers::g_tell_async = [] {
         if (g_lists) g_lists->TellLists();
     };
-    MakeMark();
     thread = std::jthread([this](std::stop_token stop) { Run(stop); });
-}
-
-/// PERF-SGT-532 (SHADGT_ANSWER_MARKS=0: off): GT7 builds a frame on some twenty answers of this queue, one after the other. The
-/// driver's semaphore tells of a list's end some 40 us after the card is through with it (NVIDIA, measured by such marks), awake
-/// or asleep. So the card writes it into memory as well, behind all the list's work, and the answers go by that.
-void AsyncCompute::MakeMark() {
-    if (const char* const env = std::getenv("SHADGT_ANSWER_MARKS"); (env && env[0] == '0') || SameQueue()) return;
-    const vk::Device device = instance.GetDevice();
-    auto [made, buffer] = device.createBufferUnique({.size = 64, .usage = vk::BufferUsageFlagBits::eTransferDst});
-    if (made != vk::Result::eSuccess) return;
-    const auto needs = device.getBufferMemoryRequirements(*buffer);
-    const auto kinds = instance.GetPhysicalDevice().getMemoryProperties();
-    constexpr auto wanted = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached;
-    for (u32 kind = 0; kind < kinds.memoryTypeCount; ++kind) {
-        if (!(needs.memoryTypeBits >> kind & 1) || (kinds.memoryTypes[kind].propertyFlags & wanted) != wanted) continue;
-        auto [got, memory] = device.allocateMemoryUnique({.allocationSize = needs.size, .memoryTypeIndex = kind});
-        if (got != vk::Result::eSuccess || device.bindBufferMemory(*buffer, *memory, 0) != vk::Result::eSuccess) return;
-        const auto [mapped, bytes] = device.mapMemory(*memory, 0, VK_WHOLE_SIZE);
-        if (mapped != vk::Result::eSuccess) return;
-        std::memset(bytes, 0, 64);
-        mark = static_cast<const std::atomic<u32>*>(bytes);
-        mark_buffer = std::move(buffer), mark_memory = std::move(memory);
-        return;
-    }
-}
-
-void AsyncCompute::MarkEnd(const CmdBuf& cmd) noexcept {
-    if (!mark) return;
-    // What the list wrote is there for the processor before the mark is.
-    const vk::MemoryBarrier2 work{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
-                                  .dstStageMask = vk::PipelineStageFlagBits2::eAllTransfer | vk::PipelineStageFlagBits2::eHost,
-                                  .dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eHostRead | vk::AccessFlagBits2::eHostWrite};
-    const vk::MemoryBarrier2 told{.srcStageMask = vk::PipelineStageFlagBits2::eAllTransfer, .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
-                                  .dstStageMask = vk::PipelineStageFlagBits2::eHost, .dstAccessMask = vk::AccessFlagBits2::eHostRead};
-    cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &work});
-    cmd.fillBuffer(*mark_buffer, 0, sizeof(u32), u32(OpenValue()));
-    cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &told});
 }
 
 AsyncCompute::~AsyncCompute() {
@@ -336,21 +295,7 @@ void AsyncCompute::Run(std::stop_token stop) {
 #ifdef RYGT_REPLAY
         if (ReplayStamps::On()) ReplayStamps::Watch(op.value, [&] { return timeline.Refresh(), timeline.IsFree(op.value); });
 #endif
-        bool there = false;
-        bool by_mark = mark != nullptr; // PERF-SGT-532
-#ifdef RYGT_SLOW_TURNS
-        by_mark &= AmdGpu::SlowTurns::g_stage.load(std::memory_order_relaxed) != AmdGpu::SlowTurns::Semaphore; // DIAG-SGT-531
-#endif
-        if (by_mark) {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds{1};
-            while (true) {
-                const u32 seen = mark->load(std::memory_order_acquire);
-                there = s32(seen - u32(op.value)) >= 0; // the lists of one queue end in order, so a later one's mark counts as well
-                if (there || stop.stop_requested() || std::chrono::steady_clock::now() >= until) break;
-                Common::PauseWhile(*mark, seen);
-            }
-        }
-        if (!there) WaitFor(op.value);
+        WaitFor(op.value);
         RYVR_TIME('z', op.value);
 #ifdef RYGT_REPLAY
         ReplayRecord::Flight::LaneList(op.value, 3);
