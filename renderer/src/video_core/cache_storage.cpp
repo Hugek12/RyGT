@@ -265,10 +265,10 @@ void DataBase::Open() {
                         parts += fmt::format(", {}={}", name, env[0]);
                     }
                 }
-                // FIX-SGT-139: RX 7000/9000 stores made before were translated without the
-                // shared memory barriers that are now on by default there.
+                // FIX-SGT-139, FEAT-SGT-541: stores made before were translated without the shared
+                // memory barriers that are now on by default (RX 7000/9000 first, then every GPU).
                 if (const char* env = std::getenv("SHADGT_LDS_BARRIERS");
-                    !(env && *env) && Vulkan::AmdLdsBarriersByDefault()) {
+                    !(env && *env) && Vulkan::LdsBarriersInStoreVersion()) {
                     parts += ", lds barriers";
                 }
                 // PERF-SGT-151: AMD's older compiler interpolates by hand only the attributes

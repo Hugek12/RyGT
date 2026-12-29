@@ -61,10 +61,10 @@ StoreGpuFamily GetStoreGpuFamily() {
     return g_store_gpu_family;
 }
 
-static bool g_radv_rdna3_or_newer{false}; // FIX-SGT-410
+static bool g_lds_barriers_in_store_version{true}; // FEAT-SGT-541
 
-bool IsRadvRdna3OrNewer() {
-    return g_radv_rdna3_or_newer;
+bool LdsBarriersInStoreVersion() {
+    return g_lds_barriers_in_store_version;
 }
 
 namespace {
@@ -1926,18 +1926,9 @@ void Instance::CollectDeviceParameters() {
             // its translations, so these cards keep a store of their own.
             g_store_gpu_family = StoreGpuFamily::AmdLegacy;
         }
-    } else if (driver_id == vk::DriverId::eMesaRadv) {
-        // FIX-SGT-410: Mesa's RADV (Linux, Proton) names the chip after "RADV ": NAVI3x and
-        // GFX11xx are RDNA3/3.5, NAVI4x and GFX12xx RDNA4 ("AMD Radeon RX 7900 XTX (RADV NAVI31)",
-        // "AMD Radeon 780M (RADV GFX1103_R1)").
-        if (const auto pos = model_name.find("(RADV "); pos != std::string::npos) {
-            const std::string_view chip = std::string_view{model_name}.substr(pos + 6);
-            g_radv_rdna3_or_newer = chip.starts_with("NAVI3") || chip.starts_with("NAVI4") ||
-                                    chip.starts_with("GFX11") || chip.starts_with("GFX12");
-        }
-        LOG_INFO(Render_Vulkan, "FIX-SGT-410: RADV on {}: RDNA3 or newer {}", model_name,
-                 g_radv_rdna3_or_newer);
     }
+    g_lds_barriers_in_store_version = driver_id != vk::DriverId::eNvidiaProprietary &&
+                                      driver_id != vk::DriverId::eMesaKosmickrisp; // FEAT-SGT-541
     LOG_INFO(Render_Vulkan, "GPU_Integrated: {}", IsIntegrated() ? "Yes" : "No");
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Driver: {}", driver_name);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Version: {}", api_version);
