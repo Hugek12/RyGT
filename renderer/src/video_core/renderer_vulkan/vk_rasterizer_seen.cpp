@@ -509,8 +509,8 @@ struct Rasterizer::SeenTable {
     std::array<SeenBucket, SeenBuckets> buckets{};
     std::array<SeenRecord, SeenBuckets * SeenWays> records{};
     /// PERF-SGT-533: 1: a tag's records lie by their registers, each state in a bucket of its own; 0: all of a tag's in one. Some 45
-    /// of GT7's draws come with 8 to 31 states in turn (the faces of the live reflections); in one bucket they threw each other out,
-    /// and about 160 draws a race frame were selected in full again. SHADGT_SEEN_BY_STATE=0: as before. (0 too where a state has
+    /// of GT7's draws come with 8 to 31 states in turn; in one bucket they threw each other out: about 60 draws a race frame selected in
+    /// full again. (As many more come with a state never seen before: this does nothing for them.) SHADGT_SEEN_BY_STATE=0: as before. (0 too where a state has
     /// two numbers, SHADGT_SEEN_PLAN=2.)
     const u64 state_weight = StateWeight();
     u64 state{};
