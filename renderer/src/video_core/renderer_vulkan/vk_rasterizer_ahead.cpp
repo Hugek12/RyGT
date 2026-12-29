@@ -378,7 +378,7 @@ static void RefreshWords(Shader::Info& info, const Rasterizer::RepeatRules& rule
 static bool SameEight(const u32* a, const u32* b) {
     const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a));
     const __m256i y = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b));
-    const __m256i other = _mm256_xor_si256(x, y);
+    const __m256i other = _mm256_castps_si256(_mm256_xor_ps(_mm256_castsi256_ps(x), _mm256_castsi256_ps(y))); // (AVX alone: FEAT-SGT-536)
     return _mm256_testz_si256(other, other) != 0;
 }
 

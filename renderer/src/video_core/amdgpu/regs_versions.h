@@ -10,7 +10,7 @@
 #include <cstring>
 #include <span>
 #include <string_view>
-#if defined(__AVX2__)
+#if defined(__AVX2__) || defined(__SSE2__)
 #include <immintrin.h>
 #endif
 
@@ -153,6 +153,18 @@ inline u32 CopyChanged(const u32* from, u32* to, const RegGroupMasks::Block& mas
     if (differs == 0) return 0;
     for (u32 i = 0; i < 4; ++i) {
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(to + i * 8), now[i]);
+    }
+#elif defined(__SSE2__) // the build for older processors (FEAT-SGT-536), in the same steps: it keeps its speed profile
+    __m128i now[8];
+    for (u32 i = 0; i < 8; ++i) {
+        now[i] = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + i * 4));
+        const __m128i was = _mm_loadu_si128(reinterpret_cast<const __m128i*>(to + i * 4));
+        const u32 same = u32(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(now[i], was))));
+        differs |= (same ^ 0xFu) << (i * 4);
+    }
+    if (differs == 0) return 0;
+    for (u32 i = 0; i < 8; ++i) {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(to + i * 4), now[i]);
     }
 #else
     for (u32 i = 0; i < RegGroupMasks::BlockDwords; ++i) {

@@ -206,6 +206,24 @@ namespace RyGT
                   ((System.Windows.Forms.ComboBox)pages["Game"].Controls.Find("PlayerCountry", true).Single()).Items.Count > 200,
                   "The Game page has the player name and country");
             var display = pages["Display"];
+            // FEAT-GT7-349: GT7's units, one list each, saved together as the renderer takes them.
+            Func<LoaderForm, string, System.Windows.Forms.ComboBox> unitList = (shown, name) =>
+                (System.Windows.Forms.ComboBox)((Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm)
+                    .GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(shown))["Display"].Controls.Find("Unit_" + name, true).SingleOrDefault();
+            Check((unitList(form, "speed") != null) == (game.Kind == GameKind.GT7), "Units are on GT7's Display page only");
+            if (game.Kind == GameKind.GT7)
+            {
+                foreach (string[] unit in LoaderForm.UnitSettings)
+                    Check(unitList(form, unit[1]).SelectedIndex == 0 && unitList(form, unit[1]).Items.Count == unit.Length / 2, unit[0] + ": the game language's unless chosen");
+                unitList(form, "speed").SelectedItem = "mph, miles";
+                unitList(form, "power").SelectedItem = "kW";
+                Check(File.ReadAllText(game.ConfigPath(root)).Contains("\"units\":\"speed:mph;power:kw\""), "The chosen units are saved");
+                using (var again = new LoaderForm(game.Kind, root))
+                    Check((string)unitList(again, "speed").SelectedItem == "mph, miles" && (string)unitList(again, "power").SelectedItem == "kW" &&
+                          unitList(again, "weight").SelectedIndex == 0, "The chosen units are shown again");
+                unitList(form, "speed").SelectedIndex = unitList(form, "power").SelectedIndex = 0;
+                Check(File.ReadAllText(game.ConfigPath(root)).Contains("\"units\":\"\""), "No units are saved for the game language's");
+            }
             var scene = (System.Windows.Forms.ComboBox)display.Controls.Find("SceneResolution", true).Single();
             var output = (System.Windows.Forms.ComboBox)display.Controls.Find("OutputResolution", true).Single();
             Check((string)scene.SelectedItem == "Game default", "Existing profiles use the game's scene size");
@@ -755,6 +773,14 @@ namespace RyGT
                   (string)second["Vulkan/device_name"] == "\"NVIDIA GeForce RTX 4070\"",
                   "Each device is a choice by name, written as the Display page saves it");
             Check(!RecompManifest.Refresh(manifestFolder, new List<VulkanDevice>()), "Without a device the file stays as it is");
+            // FIX-RT-179: the precompile advice is for AMD cards.
+            var radeonOnly = new List<VulkanDevice> { new VulkanDevice { Index = 0, Name = "AMD Radeon RX 7800 XT", Uuid = "aaa" } };
+            Check(VulkanDevices.PlaysOnRadeon(radeonOnly, "", -1) && !VulkanDevices.PlaysOnRadeon(cards, "", -1) &&
+                  !VulkanDevices.PlaysOnRadeon(new List<VulkanDevice>(), "", -1),
+                  "Automatic is an AMD card where there is no NVIDIA one beside it");
+            Check(VulkanDevices.PlaysOnRadeon(cards, "DEF", 0) && !VulkanDevices.PlaysOnRadeon(cards, "abc", 1) &&
+                  VulkanDevices.PlaysOnRadeon(cards, "", 1) && !VulkanDevices.PlaysOnRadeon(cards, "gone", 1),
+                  "The chosen device decides, by its UUID before its number");
             Check(LoaderForm.RecompSetup(manifestFolder, new[] { "--recomp-setup", "--modules=X:\\m" }) == 3,
                   "RecompLauncher's setup step without a game folder stops before changing anything");
             // FIX-RT-076: the launcher's own window opened with --game shows that game, and is not transient.

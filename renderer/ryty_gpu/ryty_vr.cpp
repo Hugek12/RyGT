@@ -1336,7 +1336,7 @@ bool MakePicture(Picture& picture, u32 width, u32 height, u32 layers, vk::Format
         .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                  (layers == 2 && format == vk::Format::eR8G8B8A8Unorm && (PostPass() || Fill::Wanted()) ? VK_IMAGE_USAGE_STORAGE_BIT : 0u),
     };
-    const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO};
+    const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
     if (vmaCreateImage(g_vulkan->GetAllocator(), &info, &allocation, &picture.image, &picture.memory,
                        nullptr) != VK_SUCCESS) {
         picture = {};
@@ -3051,7 +3051,7 @@ private:
             .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = static_cast<VkImageUsageFlags>(usage),
         };
-        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO};
+        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
         if (vmaCreateImage(g_vulkan->GetAllocator(), &info, &allocation, &picture.image, &picture.memory, nullptr) !=
             VK_SUCCESS) {
             drawn = {};
@@ -4796,7 +4796,7 @@ bool MakeRates(u32 width, u32 height) {
         .usage = VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR |
                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     };
-    const VmaAllocationCreateInfo device_memory{.usage = VMA_MEMORY_USAGE_AUTO};
+    const VmaAllocationCreateInfo device_memory{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
     const VkBufferCreateInfo buffer{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                     .size = u64{columns} * rows * 2 * Rates::kSlots,
                                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
@@ -4899,7 +4899,7 @@ void MakeSoftRates(Scheduler& scheduler) {
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     };
-    const VmaAllocationCreateInfo device_memory{.usage = VMA_MEMORY_USAGE_AUTO};
+    const VmaAllocationCreateInfo device_memory{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
     VkImage image{};
     VmaAllocation memory{};
     frames = 100; // (in case it fails)
@@ -5182,7 +5182,7 @@ bool SmoothingReady(Picture& picture, u32 width, u32 height) {
             .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         };
-        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO};
+        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
         if (vmaCreateImage(g_vulkan->GetAllocator(), &info, &allocation, &picture.smooth_from,
                            &picture.smooth_from_memory, nullptr) != VK_SUCCESS) {
             picture.smooth_from = {};
@@ -5368,7 +5368,7 @@ void CopySharpView(vk::CommandBuffer commands, Picture& picture, vk::Image wide)
             .tiling = VK_IMAGE_TILING_OPTIMAL,
             .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
         };
-        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO};
+        const VmaAllocationCreateInfo allocation{.usage = VMA_MEMORY_USAGE_AUTO, .priority = Vulkan::TargetMemoryPriority};
         if (vmaCreateImage(g_vulkan->GetAllocator(), &info, &allocation, &picture.sharp, &picture.sharp_memory,
                            nullptr) != VK_SUCCESS) {
             picture.sharp = {};

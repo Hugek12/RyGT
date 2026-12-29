@@ -301,7 +301,7 @@ bool NativeRenderer::ExactUses() {
         const char* env = std::getenv("SHADGT_VR_EXACT_USES");
         return !(env && env[0] == '0');
     }();
-    return on && Common::VrAsked(); // FIX-GT7-911: on a monitor planned buffers are bound without a note, the block rule covers them
+    return on && Common::VrAsked(); // FIX-GT7-911: on a monitor by blocks (planned buffers are noted since PERF-SGT-525; the exact rule was not tried with them)
 }
 
 bool NativeRenderer::UsesByList() {
@@ -309,7 +309,7 @@ bool NativeRenderer::UsesByList() {
         const char* env = std::getenv("SHADGT_VR_USE_LISTS");
         return !(env && env[0] == '0');
     }();
-    // On a monitor planned buffers are bound without a note, and a second queue may split a list while a job is bound.
+    // On a monitor a second queue may split a list while a job is bound (and planned buffers had no note before PERF-SGT-525).
     return on && Common::VrAsked() && RytyVr::Ab::Side('e');
 }
 

@@ -23,6 +23,7 @@
 #include "common/ryty_config.h"
 #include "common/debug.h"
 #include "common/perf_monitor.h"
+#include "common/report_once.h"
 #include "common/types.h"
 #include "common/vr_switch.h"
 #include "core/emulator_settings.h"
@@ -66,10 +67,10 @@ StoreGpuFamily GetStoreGpuFamily() {
     return g_store_gpu_family;
 }
 
-static bool g_radv_rdna3_or_newer{false}; // FIX-SGT-410
+static bool g_lds_barriers_in_store_version{true}; // FEAT-SGT-541
 
-bool IsRadvRdna3OrNewer() {
-    return g_radv_rdna3_or_newer;
+bool LdsBarriersInStoreVersion() {
+    return g_lds_barriers_in_store_version;
 }
 
 namespace {
@@ -1964,18 +1965,9 @@ void Instance::CollectDeviceParameters() {
             // its translations, so these cards keep a store of their own.
             g_store_gpu_family = StoreGpuFamily::AmdLegacy;
         }
-    } else if (driver_id == vk::DriverId::eMesaRadv) {
-        // FIX-SGT-410: Mesa's RADV (Linux, Proton) names the chip after "RADV ": NAVI3x and
-        // GFX11xx are RDNA3/3.5, NAVI4x and GFX12xx RDNA4 ("AMD Radeon RX 7900 XTX (RADV NAVI31)",
-        // "AMD Radeon 780M (RADV GFX1103_R1)").
-        if (const auto pos = model_name.find("(RADV "); pos != std::string::npos) {
-            const std::string_view chip = std::string_view{model_name}.substr(pos + 6);
-            g_radv_rdna3_or_newer = chip.starts_with("NAVI3") || chip.starts_with("NAVI4") ||
-                                    chip.starts_with("GFX11") || chip.starts_with("GFX12");
-        }
-        LOG_INFO(Render_Vulkan, "FIX-SGT-410: RADV on {}: RDNA3 or newer {}", model_name,
-                 g_radv_rdna3_or_newer);
     }
+    g_lds_barriers_in_store_version = driver_id != vk::DriverId::eNvidiaProprietary &&
+                                      driver_id != vk::DriverId::eMesaKosmickrisp; // FEAT-SGT-541
     LOG_INFO(Render_Vulkan, "GPU_Integrated: {}", IsIntegrated() ? "Yes" : "No");
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Driver: {}", driver_name);
     LOG_INFO(Render_Vulkan, "GPU_Vulkan_Version: {}", api_version);
@@ -2324,19 +2316,16 @@ void RytyPrepareGpuCrash(const char* what); // FEAT-SGT-332, ryty_game_patch.cpp
 #endif
 
 void Instance::LogDeviceFault() const {
-    // DIAG-206 / DIAG-243: once, after the device was lost.
-    static std::atomic_flag logged = ATOMIC_FLAG_INIT;
-    // PERF-SGT-516: whoever comes later ends the process with an assert; let the report be written first (5 s at most, as
-    // it may hold a lock the report needs).
-    static std::atomic<bool> done{false};
-    static thread_local bool reporting = false;
-    if (logged.test_and_set()) {
-        for (int i = 0; !reporting && i < 500 && !done.load(std::memory_order_acquire); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds{10});
-        }
-        return;
-    }
-    reporting = true;
+    // DIAG-206 / DIAG-243: once, after the device was lost. FIX-SGT-543: another thread that finds it lost waits
+    // for the report here, as its caller stops the game next.
+    static Common::ReportOnce once;
+    once.Run([this] {
+        WriteDeviceFault();
+        Common::Log::Flush();
+    }, std::chrono::seconds{10});
+}
+
+void Instance::WriteDeviceFault() const {
     LOG_CRITICAL(Render_Vulkan, "DIAG-243: the GPU device was lost");
 #ifdef RYTY_GPU
     RytyPrepareGpuCrash("the GPU device was lost"); // FEAT-SGT-332
@@ -2446,7 +2435,6 @@ void Instance::LogDeviceFault() const {
                      back, entry.hash.load(std::memory_order_relaxed), (info >> 8) & 1,
                      info & 0xff);
     }
-    done.store(true, std::memory_order_release);
 }
 
 // DIAG-243 (shadgt7's name): the same report as LogDeviceFault, once.

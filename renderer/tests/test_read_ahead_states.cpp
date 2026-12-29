@@ -17,6 +17,7 @@
 #include "video_core/amdgpu/keep_close.h"
 #include "video_core/amdgpu/read_ahead_states.h"
 #include "video_core/amdgpu/regs_delta.h"
+#include "video_core/amdgpu/regs_versions.h"
 #include "video_core/amdgpu/state_blocks.h"
 
 using AmdGpu::ReadAheadStates;
@@ -445,4 +446,29 @@ TEST(ReadAheadStates, DrawPacketRegistersDoNotMakeANewState) {
     EXPECT_TRUE(ReadAheadStates::AffectsPipeline(0xA29F, 1));
     regs[0xA29F] = 1;
     EXPECT_TRUE(states.Offer(regs));
+}
+
+TEST(RegVersions, CopyChangedFindsEachRegister) {
+    // FEAT-SGT-536: with and without AVX2 the same registers count, and all of the block is copied.
+    using Masks = AmdGpu::RegGroupMasks;
+    std::array<u32, Masks::BlockDwords> was{}, now{};
+    for (u32 i = 0; i < Masks::BlockDwords; ++i) was[i] = now[i] = i * 0x01000193u;
+    Masks::Block masks{};
+    for (u32 i = 0; i < Masks::BlockDwords; ++i) masks[i % masks.size()] |= 1u << i;
+    auto to = was;
+    EXPECT_EQ(AmdGpu::CopyChanged(now.data(), to.data(), masks), 0u);
+    for (u32 i = 0; i < Masks::BlockDwords; ++i) {
+        for (const u32 bit : {0x1u, 0x80000000u}) {
+            auto from = now;
+            from[i] ^= bit;
+            to = was;
+            EXPECT_EQ(AmdGpu::CopyChanged(from.data(), to.data(), masks), 1u << (i % masks.size())) << i;
+            EXPECT_EQ(to, from) << i;
+        }
+    }
+    auto from = now;
+    from[0] ^= 1, from[31] ^= 1;
+    to = was;
+    EXPECT_EQ(AmdGpu::CopyChanged(from.data(), to.data(), masks), 1u | 1u << (31 % masks.size()));
+    EXPECT_EQ(to, from);
 }

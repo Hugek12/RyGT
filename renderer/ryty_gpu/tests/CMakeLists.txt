@@ -267,6 +267,19 @@ if(WIN32)
     add_test(NAME parallel_hash_dispatch COMMAND parallel_hash_dispatch_test)
 endif()
 
+# FEAT-SGT-536: needs the renderer's Zydis and Xbyak submodules, and runs what it writes.
+if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND EXISTS "${SHADGT_ROOT}/externals/zydis/dependencies/zycore/CMakeLists.txt")
+    set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+    set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${SHADGT_ROOT}/externals/zydis" zydis EXCLUDE_FROM_ALL)
+    add_executable(older_cpu_test older_cpu_test.cpp "${SHADGT_ROOT}/ryty_gpu/ryty_older_cpu.cpp")
+    target_compile_features(older_cpu_test PRIVATE cxx_std_23)
+    target_include_directories(older_cpu_test PRIVATE "${SHADGT_ROOT}" "${SHADGT_ROOT}/externals/xbyak")
+    target_compile_options(older_cpu_test PRIVATE /EHsc)
+    target_link_libraries(older_cpu_test PRIVATE Zydis)
+    add_test(NAME older_cpu COMMAND older_cpu_test)
+endif()
+
 add_test(NAME parallel_snapshot_source_fragments
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_parallel_snapshot_fragments.py"
             "${NATIVE_RASTERIZER_ALL}"

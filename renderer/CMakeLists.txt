@@ -87,10 +87,15 @@ else()
 endif()
 
 if (ARCHITECTURE STREQUAL "x86_64")
-    # Target x86-64-v3 CPU architecture as this is a good balance between supporting performance critical
-    # instructions like AVX2 and maintaining support for older CPUs.
-    # (PREFETCHW is not in it, though every 64-bit Windows since 8.1 asks for it: PERF-GT7-920)
-    add_compile_options(-march=x86-64-v3 -mprfchw)
+    # FEAT-SGT-536: AVX but not AVX2, BMI and FMA, which Sandy Bridge, Ivy Bridge and Bulldozer lack.
+    # GT7 races ran as fast as with x86-64-v3 (RTX 4070 Laptop). RYGT_AVX2=ON builds for x86-64-v3.
+    # (PREFETCHW is in neither, though every 64-bit Windows since 8.1 asks for it: PERF-GT7-920)
+    option(RYGT_AVX2 "Build for processors with AVX2 only (x86-64-v3)" OFF)
+    if (RYGT_AVX2)
+        add_compile_options(-march=x86-64-v3 -mprfchw)
+    else()
+        add_compile_options(-march=x86-64-v2 -mavx -mprfchw)
+    endif()
 endif()
 
 cmake_host_system_information(RESULT PROC_INFO QUERY PROCESSOR_DESCRIPTION)
@@ -1224,6 +1229,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
                src/video_core/renderer_vulkan/liverpool_to_vk.h
                src/video_core/renderer_vulkan/vk_common.cpp
                src/video_core/renderer_vulkan/vk_common.h
+               src/video_core/renderer_vulkan/vertex_bind_memory.h
                src/video_core/renderer_vulkan/vk_compute_pipeline.cpp
                src/video_core/renderer_vulkan/vk_compute_pipeline.h
                src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
