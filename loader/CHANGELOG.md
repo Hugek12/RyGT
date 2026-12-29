@@ -9,6 +9,10 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
+* FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
+  when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals
+  make at the first touch is no longer taken for a pedal. Other pedals are detected as before.
 * FEAT-RT-176: the wheel, the pedals and the shifter are on the Rig page, which GT Sport now has too; Controls keeps the
   controller and the keyboard, and GT7's belts, seat, SimHub and Simucube settings are on the Rig page's last tab.
   * "My wheel is", "My pedals are" and "My shifter is": pick the device from a list of what is connected, when it gets no

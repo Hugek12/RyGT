@@ -1441,6 +1441,37 @@ namespace RyGT
             wheel.Save();
             text = File.ReadAllText(input);
             Check(!text.Contains("Throttle") && text.Contains("Gear1 = JOYBUTTON:3 @ Shifter base"), "Cleared in the file too");
+
+            // FIX-RT-178: a Logitech's pedals read the middle until the first touch, jump up to where they rest and count down when pressed.
+            var logitech = new Wheel(Path.Combine(root, "wheel-parts-logitech"), GameInfo.GTSport);
+            send = logitech.OnProbeLine;
+            foreach (var line in new[] { "devices", "device 0 046d c299 1 1 4 19 1 G25", "state 0 0,0,0,0 - - 0,0,0,0" }) send(line);
+            logitech.DetectAll(Wheel.Role.Pedals);
+            send("state 0 0,30500,32767,32767 - - 0,0,0,0");
+            Check(!logitech.StepDetect(), "The jump at the first touch is no pedal");
+            send("state 0 0,32767,-32768,32767 - - 0,0,0,0");
+            Check(logitech.StepDetect() && logitech.RowOf("Throttle").Source == "JOYAXIS:2" && logitech.RowOf("Throttle").Invert, "The pedal pressed is found, and reversed");
+            Check(logitech.Live(logitech.RowOf("Throttle")) == 1000, "Pressed is full");
+            send("state 0 0,32767,32767,32767 - - 0,0,0,0");
+            Check(logitech.Live(logitech.RowOf("Throttle")) == 0 && !logitech.StepDetect(), "Let go is nothing");
+            send("state 0 0,-32768,32767,32767 - - 0,0,0,0");
+            Check(logitech.StepDetect() && logitech.RowOf("Brake").Source == "JOYAXIS:1" && logitech.RowOf("Brake").Invert, "The next pedal too");
+            logitech.CancelDetect();
+
+            // Two pedals on one axis that rests in the middle: up and down.
+            var centred = new Wheel(Path.Combine(root, "wheel-parts-centred"), GameInfo.GTSport);
+            foreach (var line in new[] { "devices", "device 0 346e 0002 1 1 1 20 1 Wheel base", "device 1 1234 0001 0 0 2 0 0 Pedal set", "state 0 0 - - 0", "state 1 0,32767 - - 0,32767" }) centred.OnProbeLine(line);
+            centred.StartDetect(centred.RowOf("Throttle"));
+            centred.OnProbeLine("state 1 32767,32767 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Throttle").Source == "JOYAXIS:0" && !centred.RowOf("Throttle").Invert, "Upwards from the middle is not reversed");
+            centred.OnProbeLine("state 1 0,32767 - - 0,32767");
+            centred.StartDetect(centred.RowOf("Brake"));
+            centred.OnProbeLine("state 1 -32768,32767 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Brake").Invert, "Downwards from the middle is");
+            centred.OnProbeLine("state 1 0,32767 - - 0,32767");
+            centred.StartDetect(centred.RowOf("Clutch"));
+            centred.OnProbeLine("state 1 0,-32768 - - 0,32767");
+            Check(centred.StepDetect() && centred.RowOf("Clutch").Source == "JOYAXIS:1" && !centred.RowOf("Clutch").Invert, "A pedal that rests high needs no reversing");
         }
 
         /// FIX-RT-063: the setup log line names each applied custom variable and its value.
