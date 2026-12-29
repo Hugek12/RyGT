@@ -1052,8 +1052,9 @@ void Liverpool::SectionFrame() {
         static u64 before = 0;
         if (frames_decoded % 16 == 3) began = now, before = SlowTurns::g_added[arm].load();
         if (frames_decoded % 16 == 15) {
+            if (std::chrono::duration<double, std::milli>(now - began).count() < 12 * 40) ++SlowTurns::g_quiet_turns; // the flight itself
             const double added = double(SlowTurns::g_added[arm].load() - before) / 12;
-            std::fprintf(stderr, "[slow] picture %llu, %s: %.3f a picture, pictures of %.2f ms\n", (unsigned long long)frames_decoded, SlowTurns::Names[arm], arm == SlowTurns::Card ? added : added / TicksAUs() / 1000,
+            std::fprintf(stderr, "[slow] picture %llu, %s: %.3f a picture, pictures of %.2f ms\n", (unsigned long long)frames_decoded, SlowTurns::Names[SlowTurns::StageOf(arm)], arm == SlowTurns::Card ? added : added / TicksAUs() / 1000,
                          std::chrono::duration<double, std::milli>(now - began).count() / 12);
         }
     }
@@ -1083,6 +1084,13 @@ void Liverpool::SectionFrame() {
 #ifdef _WIN32
     if (s.log && s.in_turns && frames_decoded % 16 == 0 && frames_decoded >= 16) {
         s.loads.TurnEnded(u32((frames_decoded - 1) / 16 % s.Turns()), 16, WaitsOf());
+#if defined(RYGT_SLOW_TURNS) && defined(RYGT_REPLAY)
+        if (const u32 quiet = SlowTurns::g_quiet_turns; quiet == 1) {
+            s.loads.Begin();
+        } else if (quiet % 2 == 1) { // as many turns of each
+            for (u32 i = 0; i < s.Turns(); ++i) std::fprintf(stderr, "[load] %u turns, %s: %s\n", quiet - 1, s.ArmName(i).c_str(), s.loads.Tell(i, TicksAUs() * 1000, 40).c_str());
+        }
+#endif
     }
 #endif
     if (s.in_turns) {
@@ -1110,7 +1118,9 @@ void Liverpool::SectionFrame() {
                 LOG_WARNING(Render, "PERF-SGT-516, processor time, ms a frame, {}: {}", s.ArmName(i), s.loads.Tell(i, TicksAUs() * 1000));
                 LOG_WARNING(Render, "PERF-SGT-516, waiting, ms a frame, {}: {}", s.ArmName(i), s.loads.TellWaits(i, TicksAUs() * 1000));
             }
+#ifndef RYGT_REPLAY // (it counts a flight as a whole)
             if (s.log) s.loads.Begin();
+#endif
 #endif
         }
     }

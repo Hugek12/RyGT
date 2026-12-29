@@ -22,6 +22,7 @@ inline constexpr std::array<const char*, Count> Names{"as it is", "command threa
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
+inline u32 g_quiet_turns = 0; ///< the replay's: turns of a flight so far (the decoder's)
 
 inline u32 Asked() {
     static const u32 us = [] {
