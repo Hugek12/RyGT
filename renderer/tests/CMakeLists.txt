@@ -186,6 +186,13 @@ target_include_directories(shadps4_depth_attachment_test PRIVATE ${CMAKE_SOURCE_
 target_link_libraries(shadps4_depth_attachment_test PRIVATE GTest::gtest_main fmt::fmt Vulkan::Headers)
 gtest_discover_tests(shadps4_depth_attachment_test)
 
+# FIX-SGT-538: a new command list keeps nothing of the vertex and index buffers bound in the last.
+add_executable(shadgt_vertex_bind_memory_test test_vertex_bind_memory.cpp)
+target_include_directories(shadgt_vertex_bind_memory_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_vertex_bind_memory_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_vertex_bind_memory_test PRIVATE GTest::gtest_main Boost::headers Vulkan::Headers)
+gtest_discover_tests(shadgt_vertex_bind_memory_test)
+
 add_executable(shadgt_upload_chunk_trim_test test_upload_chunk_trim.cpp)
 target_include_directories(shadgt_upload_chunk_trim_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(shadgt_upload_chunk_trim_test PRIVATE GTest::gtest_main)
