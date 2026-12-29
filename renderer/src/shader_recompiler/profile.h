@@ -52,6 +52,24 @@ inline bool RelaxedFloat() {
     return on;
 }
 
+/// PERF-SGT-548 (SHADGT_JOINED_PIXEL_MATH=1 or 0; unset: joined_pixel_math_default): pixel shaders
+/// without NoContraction, so the driver may join a multiply and an add into one operation. Last
+/// bits may differ. Pixel shaders that write a depth keep it, as every other stage does: places and
+/// depths have to agree between shaders. The preserve modes stay, unlike with relaxed float (joined
+/// maths without them drew GT7's tyres black, FIX-SGT-289); where that is on, this changes nothing.
+/// Own shader store.
+inline std::atomic<bool> joined_pixel_math_default{false};
+inline bool JoinedPixelMath() {
+    static const bool on = [] {
+        const char* env = std::getenv("SHADGT_JOINED_PIXEL_MATH");
+        if (env && (env[0] == '0' || env[0] == '1')) {
+            return env[0] == '1';
+        }
+        return joined_pixel_math_default.load(std::memory_order_relaxed);
+    }();
+    return on && !RelaxedFloat();
+}
+
 /// PERF-SGT-264 (off by default again since PERF-SGT-270; SHADGT_INTERP_BY_ATTRIBUTE=1 turns it on): where pixel inputs are interpolated by hand
 /// (NVIDIA by default), only the attributes the program also reads with V_INTERP_MOV are; the
 /// others use the GPU's interpolation, as AMD's older compiler already does (PERF-SGT-151).

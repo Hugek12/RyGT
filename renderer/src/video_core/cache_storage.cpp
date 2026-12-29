@@ -339,6 +339,9 @@ void DataBase::Open() {
                 if (Shader::RelaxedFloat()) {
                     parts += ", relaxed float";
                 }
+                if (Shader::JoinedPixelMath()) { // PERF-SGT-548
+                    parts += ", joined pixel math";
+                }
                 if (Shader::JoinedMad()) { // PERF-SGT-479
                     // FIX-GT7-912
                     parts += Common::IsGt7() ? ", joined mad v2" : ", joined mad";

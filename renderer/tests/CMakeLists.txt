@@ -963,6 +963,7 @@ set(GCN_TEST_SOURCES
     test_tess_lds_shader.cpp
     test_bindless_reads.cpp
     test_shader_guards.cpp
+    test_joined_pixel_math.cpp
     test_srt_walker_registry.cpp
     test_seen_plan.cpp
     test_descriptor_guards.cpp
@@ -976,6 +977,9 @@ add_executable(shadps4_gcn_test ${GCN_TEST_SOURCES})
 add_test(NAME bindless_reads_switched COMMAND shadps4_gcn_test --gtest_filter=BindlessReads.*)
 set_tests_properties(bindless_reads_switched PROPERTIES ENVIRONMENT
     "SHADGT_BINDLESS=1;SHADGT_JOINED_MAD=1")
+add_test(NAME joined_pixel_math_switched COMMAND shadps4_gcn_test --gtest_filter=JoinedPixelMath.*)
+set_tests_properties(joined_pixel_math_switched PROPERTIES ENVIRONMENT
+    "SHADGT_RELAXED_FLOAT=0;SHADGT_JOINED_PIXEL_MATH=1") # PERF-SGT-548
 
 foreach(t ${TEST_TARGETS})
     target_include_directories(${t} PRIVATE

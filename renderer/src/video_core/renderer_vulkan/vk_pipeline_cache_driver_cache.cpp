@@ -263,6 +263,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                                      std::memory_order_relaxed);
     LOG_INFO(Render_Vulkan, "PERF-GT7-318: bindless {}, joined multiply-adds {}", Common::BindlessOn() ? "on" : "off",
              Shader::JoinedMad() ? "on" : "off");
+    Shader::joined_pixel_math_default.store(VideoCore::CurrentTitleDefaults().joined_pixel_math &&
+                                                instance.GetVendorID() == 0x10DE,
+                                            std::memory_order_relaxed);
+    LOG_INFO(Render_Vulkan, "PERF-SGT-548: joined pixel shader maths {}", Shader::JoinedPixelMath() ? "on" : "off");
     const auto& vk12_props = instance.GetVk12Properties();
     profile = Shader::Profile{
         .max_viewport_width = instance.GetMaxViewportWidth(),
