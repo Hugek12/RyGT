@@ -128,7 +128,9 @@ struct Liverpool::Sections {
     std::vector<u32> arms{};  ///< in turns: how many record together in each, the fewest first
     std::vector<u32> windows{}; ///< or, with always as many recorders: SHADGT_READ_AHEAD_TURNS, read_ahead_window in each
     /// PERF-SGT-549 (SHADGT_RECORDERS_LEAD): draws the command thread may be ahead in a long pass, half as many jobs elsewhere. With
-    /// 256 it stands still for 1.6 ms of a GT7 race frame, and the main recorder waits for it for 1.2 ms of the same frame.
+    /// 256 it stood still for 2.1 ms of a GT7 race frame, and the main recorder waited for it for 1.1 ms of the same frame. In turns
+    /// (three recorders, wet race, 28 stretches of 10 s) 512 is 0.25 +- 0.04 ms a frame faster, 1024 0.09 +- 0.08, 2048 slower by
+    /// 0.12 +- 0.05: probably what lies between the threads falls out of the cache then.
     std::vector<u32> leads{};
     bool slow_turns{}; ///< DIAG-SGT-531
     u32 Turns() const noexcept {
@@ -191,7 +193,8 @@ struct Liverpool::Sections {
     bool smooth_mirror{}; ///< the wet road's mirror is drawn into pictures of our own (FEAT-SGT-511); off, it is a pass like others, and a long one
     std::array<u16, 256> lengths{}; ///< by pass_key: the draws it had last time
     u64 frame{~u64{0}}, pushed{};
-    u32 lead{256};
+    u32 lead{512};
+    u32 lead_alone{}; ///< of one recorder, in its turns
     KeepClose keep;
     FrameTurns turns{2, 16};
     TurnPairs pairs{16};
@@ -975,7 +978,8 @@ void Liverpool::MakeSections() {
     if (const char* const lead_env = std::getenv("SHADGT_DRAW_PIPE_LEAD"); lead_env && *lead_env) {
         sections->lead = lead.most[0] == 0 ? 1u << 20 : std::max(lead.most[0], 64u);
     }
-    if (!sections->leads.empty()) sections->lead = sections->leads[0], lead.now = lead.most[0] = sections->lead / 2;
+    if (!sections->leads.empty()) sections->lead = sections->leads[0];
+    sections->lead_alone = lead.most[0];
 }
 
 void Liverpool::StartSections() { // at the first draw: the renderer is made by now
@@ -1082,11 +1086,12 @@ void Liverpool::SectionFrame() {
         s.plain_display = plain, s.share_now = share, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
     }
     if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
-    if (s.leads.size() > 1) s.lead = s.leads[arm], lead.now = s.lead / 2; // PERF-SGT-549
+    if (s.leads.size() > 1) s.lead = s.leads[arm]; // PERF-SGT-549
     const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns && !s.slow_turns && s.leads.size() < 2 ? s.arms[arm] : s.arms[0];
     if (s.on && together != s.together) EndSection(SectionCut::Turn);
     s.together = together;
     const bool on = together > 1;
+    if (lead.count < 2) lead.now = on && s.lead_alone != 0 ? std::max(s.lead / 2, s.lead_alone) : s.lead_alone; // PERF-SGT-549
     if (on != s.on) {
         EndSection(SectionCut::Turn);
         if (on) {
