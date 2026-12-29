@@ -1098,7 +1098,11 @@ void PipelineCache::NoteJobShader(const ComputePipeline& pipeline, const std::sh
     job_shaders.For(JobShaderKey(info->pgm_hash), job_inputs).found = {info, S().modules[0], &pipeline, keepalive, compute_key, retention_now};
 }
 
-const ComputePipeline* PipelineCache::ComputePipelineAhead(std::shared_ptr<const void>& keepalive) {
+std::shared_ptr<const void> PipelineCache::TakeJobKeepAlive() {
+    return std::move(job_keepalive);
+}
+
+const ComputePipeline* PipelineCache::ComputePipelineAhead() {
     const u32 mode = JobShadersMode();
 #if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
     static const bool tell = std::getenv("RYTY_REPLAY_SEEN") != nullptr; // DIAG-SGT-522
@@ -1142,7 +1146,7 @@ const ComputePipeline* PipelineCache::ComputePipelineAhead(std::shared_ptr<const
             S().modules[0] = found.module;
             compute_key = found.key;
             if (found.noted != retention_now) pipeline_last_use[found.pipeline] = found.noted = retention_now;
-            keepalive = found.keepalive;
+            job_keepalive = found.keepalive;
 #if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
             told.known = true;
 #endif
@@ -1152,7 +1156,7 @@ const ComputePipeline* PipelineCache::ComputePipelineAhead(std::shared_ptr<const
     const JobShaders<JobShader>::Entry* const same = mode == 2 ? JobShaderAsBefore() : nullptr;
     const JobShader before = same ? same->found : JobShader{};
     const ComputePipeline* const pipeline = GetComputePipeline(true);
-    keepalive = KeepAlive(pipeline);
+    job_keepalive = KeepAlive(pipeline);
     if (mode == 2) {
         static u64 jobs = 0, known = 0, fits = 0, other = 0;
         ++jobs, known += before.pipeline != nullptr;
@@ -1170,7 +1174,7 @@ const ComputePipeline* PipelineCache::ComputePipelineAhead(std::shared_ptr<const
                          (unsigned long long)jobs, (unsigned long long)known, (unsigned long long)fits, (unsigned long long)other);
         }
     }
-    if (mode != 0 && pipeline) NoteJobShader(*pipeline, keepalive);
+    if (mode != 0 && pipeline) NoteJobShader(*pipeline, job_keepalive);
     return pipeline;
 }
 

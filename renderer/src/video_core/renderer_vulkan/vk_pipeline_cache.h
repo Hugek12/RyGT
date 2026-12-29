@@ -292,9 +292,11 @@ public:
     /// and returns without waiting for it; TakeComputeDeferred then says the recorder must look
     /// it up again at the dispatch.
     const ComputePipeline* GetComputePipeline(bool select_ahead = false);
-    /// PERF-SGT-535: GetComputePipeline(true) for the command thread, and what keeps the pipeline: a job like the last one of its
-    /// program takes what that one found. SHADGT_JOB_SHADERS=0: each is looked up in full; 2: that too, and compared.
-    const ComputePipeline* ComputePipelineAhead(std::shared_ptr<const void>& keepalive);
+    /// PERF-SGT-535: GetComputePipeline(true) for the command thread: a job like the last one of its program takes what that one
+    /// found. SHADGT_JOB_SHADERS=0: each is looked up in full; 2: that too, and compared.
+    const ComputePipeline* ComputePipelineAhead();
+    /// What keeps that pipeline. (A call as KeepAlive's was, not noexcept: SelectComputePipelineAhead would lose its speed profile.)
+    std::shared_ptr<const void> TakeJobKeepAlive();
     /// PERF-SGT-507: the recorder's, with the lookup lock held. A new pipeline is waited for without the lock.
     const ComputePipeline* GetComputePipelineUnlocked();
     bool TakeComputeDeferred() {
@@ -650,6 +652,7 @@ private:
     };
     JobShaders<JobShader> job_shaders;
     std::vector<u64> job_inputs;
+    std::shared_ptr<const void> job_keepalive; ///< of the last ComputePipelineAhead
     JobShaders<JobShader>::Key JobShaderKey(u64 program) const noexcept;
     JobShaders<JobShader>::Entry* JobShaderAsBefore();
     void NoteJobShader(const ComputePipeline& pipeline, const std::shared_ptr<const void>& keepalive);
