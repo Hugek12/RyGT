@@ -346,6 +346,12 @@ void DataBase::Open() {
                 if (Shader::InterpByAttribute()) {
                     parts += ", interp by attribute (switch)";
                 }
+                if (const u32 cap = Shader::LoopCap(); cap != 0) { // FEAT-SGT-539
+                    parts += fmt::format(", loop cap {}", cap);
+                }
+                if (Shader::SharedRangeChecks()) { // FEAT-SGT-540
+                    parts += ", shared range checks";
+                }
                 // PERF-SGT-257: fragment reads without the direct path (read in place by
                 // descriptor) are translations of their own.
                 if (Shader::DirectLearning::FragmentInPlace()) {

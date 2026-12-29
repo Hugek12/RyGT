@@ -954,6 +954,7 @@ set(GCN_TEST_SOURCES
     test_color_export.cpp
     test_tess_lds_shader.cpp
     test_bindless_reads.cpp
+    test_shader_guards.cpp
     test_srt_walker_registry.cpp
     test_seen_plan.cpp
     test_descriptor_guards.cpp
