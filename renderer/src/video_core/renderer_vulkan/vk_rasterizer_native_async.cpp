@@ -285,7 +285,7 @@ bool NativeRenderer::ExactUses() {
         const char* env = std::getenv("SHADGT_VR_EXACT_USES");
         return !(env && env[0] == '0');
     }();
-    return on && Common::VrAsked(); // FIX-GT7-911: on a monitor planned buffers are bound without a note, the block rule covers them
+    return on && Common::VrAsked(); // FIX-GT7-911: on a monitor by blocks (planned buffers are noted since PERF-SGT-525; the exact rule was not tried with them)
 }
 
 bool NativeRenderer::UsesByList() {
@@ -293,7 +293,7 @@ bool NativeRenderer::UsesByList() {
         const char* env = std::getenv("SHADGT_VR_USE_LISTS");
         return !(env && env[0] == '0');
     }();
-    // On a monitor planned buffers are bound without a note, and a second queue may split a list while a job is bound.
+    // On a monitor a second queue may split a list while a job is bound (and planned buffers had no note before PERF-SGT-525).
     return on && Common::VrAsked() && RytyVr::Ab::Side('e');
 }
 
@@ -364,10 +364,22 @@ bool NativeRenderer::AsyncWriteOk(VAddr address, u64 size, u64& wait) {
 
 /// A place written for the first time: who used it is not known, so this time the job goes with the graphics.
 void NativeRenderer::AddAsyncRange(VAddr begin, VAddr end, bool exact) {
-    if (async_ranges.size() >= 48) {
-        async_ranges.erase(std::ranges::find(async_ranges, false, &AsyncRange::exact)); // (few are, and those stay)
+    // PERF-SGT-525 (SHADGT_LANE_PLACES=48: as before): in a wet race GT7's jobs write to 53 such places, with room for 48 here and the one
+    // known longest going first. So 36 of them were forgotten and new again all the time, two or three a picture, and each took the rest of
+    // its queue with it: some 40 jobs a picture stood behind the draws, and the game waits for their answers.
+    static const size_t room = [] {
+        const char* const env = std::getenv("SHADGT_LANE_PLACES");
+        return env && *env ? std::clamp<size_t>(std::strtoull(env, nullptr, 10), 24, 1024) : size_t{128};
+    }();
+    if (async_ranges.size() >= room) {
+        auto oldest = std::ranges::find(async_ranges, false, &AsyncRange::exact); // (few are, and those stay)
+        for (auto it = oldest; room != 48 && it != async_ranges.end(); ++it) {
+            if (!it->exact && it->asked < oldest->asked) oldest = it;
+        }
+        async_ranges.erase(oldest);
     }
     async_ranges.push_back({begin, end, r.scheduler.CurrentTick(), exact});
+    async_ranges.back().asked = frame;
     async_lowest = std::min(async_lowest, begin);
     async_highest = std::max(async_highest, end);
     async_blocks = {}; // PERF-GT7-766
@@ -440,10 +452,11 @@ bool NativeRenderer::AsyncBlocksOk(VAddr address, u64 size, u64& wait) {
     size = Common::AlignUp(address + size, Block) - Common::AlignDown(address, Block);
     address = Common::AlignDown(address, Block);
     bool known = false;
-    for (const auto& range : async_ranges) {
+    for (auto& range : async_ranges) {
         if (address >= range.end || range.begin >= address + size) {
             continue;
         }
+        range.asked = frame;
         known |= range.begin <= address && address + size <= range.end;
         if (exact) continue;
         if (r.scheduler.IsFree(range.used)) {
