@@ -509,6 +509,9 @@ namespace RyGT
             return Math.Max(0, Math.Min(1000, value));
         }
 
+        /// A resting position this close to the middle is a centred axis to the game (CentredRestLimit in WheelInput.cpp).
+        const int CentredRest = 8000;
+
         /// How far the game sees a pedal pressed, 0 to 1000 (pedalAmount in WheelInput.cpp): from where it rests, high or low.
         int PedalTravel(int value, int rest, bool invert)
         {
@@ -633,7 +636,13 @@ namespace RyGT
                         int moved = device.Axes[axis] - start[axis];
                         if (Math.Abs(moved) < 20000 || found.Contains(id + " JOYAXIS:" + axis)) continue; // (the last pedal, let go)
                         var row = detecting;
+                        bool pedal = IsPedal(row.Action);
+                        // FIX-RT-178: a Logitech's pedals read the middle until one is touched, then all jump up to where they rest.
+                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && PresentFor(device.Id) == 1) continue;
+                        int rest = axis < device.Rest.Length ? device.Rest[axis] : start[axis];
                         Assign(device, "JOYAXIS:" + axis);
+                        // The game reads a pedal that rests in the middle upwards, unless it is reversed.
+                        if (pedal && moved < 0 && Math.Abs(rest) <= CentredRest) row.Invert = true;
                         // Steering was turned right: if that lowered the axis, the game needs it reversed.
                         if (row.Action == "Steering" && moved < 0) row.Invert = true;
                         return true;

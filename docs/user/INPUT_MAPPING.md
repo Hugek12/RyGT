@@ -104,11 +104,11 @@ Handbrake = JOYBUTTON:24@Shifter
 
 ### Picking your wheel, pedals and shifter
 
-RyGT gives force feedback to the wheels it knows. If yours only steers, or the force goes to another device (a shifter with motors, for example), pick your wheel base in the launcher: **Rig > Wheel > My wheel is**. The choice is saved in `<serial>.ryty-wheel.ini` on your PC, for each game, and counts from the next start of the game. It needs a wheel whose Windows driver offers DirectInput force feedback; the launcher says so when it does not.
+RyGT gives force feedback to the wheels it knows. If yours only steers, or the force goes to another device (a shifter with motors, for example), pick your wheel base in the launcher: **Wheel & Pedals > Wheel > My wheel is**. The choice is saved in `<serial>.ryty-wheel.ini` on your PC, for each game, and counts from the next start of the game. It needs a wheel whose Windows driver offers DirectInput force feedback; the launcher says so when it does not.
 
-**Rig > Pedals** and **Rig > Shifter** have the same list. Picked pedals are used alone, whatever else is connected; without a pick RyGT looks on the wheel first and then on other devices. Pedals and shifters need no force feedback. **Detect all** asks for each pedal, or each gear, in turn and saves them in `ryty-input.ini`. A picked shifter or pedal set is not taken for the wheel, and with the wheel picked too it gets no centering spring.
+**Wheel & Pedals > Pedals** and **Wheel & Pedals > Shifter** have the same list. Picked pedals are used alone, whatever else is connected; without a pick RyGT looks on the wheel first and then on other devices. Pedals and shifters need no force feedback. **Detect all** asks for each pedal, or each gear, in turn and saves them in `ryty-input.ini`. A picked shifter or pedal set is not taken for the wheel, and with the wheel picked too it gets no centering spring.
 
-A wheel whose force stops now and then (its own software ends an endless force): turn on **Rig > Wheel > Fix a force that drops out**. It is off by default, because on other wheels the force can feel rougher with it.
+A wheel whose force stops now and then (its own software ends an endless force): turn on **Wheel & Pedals > Wheel > Fix a force that drops out**. It is off by default, because on other wheels the force can feel rougher with it.
 
 ### ryty-wheel.ini
 

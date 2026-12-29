@@ -2804,7 +2804,7 @@ namespace RyGT
             foreach (var name in pageNames)
             {
                 string page = name;
-                var item = new SidebarItem(page) { Width = 224 };
+                var item = new SidebarItem(page == "Rig" ? ControlsPage.RigTitle : page) { Width = 224 };
                 item.Click += delegate { ShowSettings(page); };
                 sidebarParts.Add(item);
                 pageItems[page] = item;

@@ -9,6 +9,10 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
+* FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
+  when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals
+  make at the first touch is no longer taken for a pedal. Other pedals are detected as before.
 * FIX-RT-179: "Precompile shaders on the splash screen" is off by default for GT Sport too, as it is for GT7. A saved
   setting stays, and earlier packages came with it on for GT Sport. On an AMD graphics card, both games' Shaders pages advise against it for now: it may be why some
   crashes come sooner at later starts.
