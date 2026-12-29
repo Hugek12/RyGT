@@ -232,11 +232,18 @@ int main() {
     //     F3 0F BC C0 (tzcnt eax, eax); F3 0F BC CB (tzcnt ecx, ebx); 01 C8 (add eax, ecx)
     const size_t t_tzcnt_run = h.AddTest({0xF3, 0x0F, 0xBC, 0xC0, 0xF3, 0x0F, 0xBC, 0xCB, 0x01, 0xC8});
 
-    // 26. 4-byte LZCNT before a RIP-relative instruction: neither can move, so it is trapped.
-    const size_t t_lzcnt32_trap = h.AddTest({0xF3, 0x0F, 0xBD, 0xC0, 0x4C, 0x8D, 0x15, 0x00, 0x00, 0x00, 0x00});
+    // 26. 4-byte LZCNT before a RIP-relative instruction, which is encoded anew elsewhere.
+    const size_t t_lzcnt32_before_relative = h.AddTest({0xF3, 0x0F, 0xBD, 0xC0, 0x4C, 0x8D, 0x15, 0x00, 0x00, 0x00, 0x00});
     // 27. 4-byte TZCNT before a branch target: test ebx, ebx; jne over it; tzcnt eax, eax; 2-byte nop.
     const size_t t_tzcnt32_target =
         h.AddTest({0x85, 0xDB, 0x75, 0x04, 0xF3, 0x0F, 0xBC, 0xC0, 0x66, 0x90});
+    // 29. The same with nothing around it that can move, and no place in reach of a short jump.
+    //     jc over the LZCNT (never taken; what follows is a target), then jumps to the next byte.
+    std::vector<uint8_t> hemmed_in = {0x0F, 0x82, 0xA4, 0x00, 0x00, 0x00};
+    for (int i = 0; i < 80; ++i) hemmed_in.insert(hemmed_in.end(), {0xEB, 0x00});
+    hemmed_in.insert(hemmed_in.end(), {0xF3, 0x0F, 0xBD, 0xC0});
+    for (int i = 0; i < 80; ++i) hemmed_in.insert(hemmed_in.end(), {0xEB, 0x00});
+    const size_t t_lzcnt32_hemmed_in = h.AddTest(hemmed_in);
     // 28. A TZCNT that a game patch replaces after the search.
     h.AddTest({0xF3, 0x48, 0x0F, 0xBC, 0xC3});
     h.patched_site = h.last_payload;
@@ -364,16 +371,24 @@ int main() {
     r = h.Get(t_tzcnt_run)(0ull, 0x80ull, 0, 0, &fl, &rz); // tzcnt(0)=32 + tzcnt(0x80)=7 -> 39
     Check(rz == 1, "tzcnt_run(0,0x80)", r, 39ull, fl, 0, kZf);
 
-    // --- Left to the exception handler: what follows cannot move ---
-    // The error's record may be written over the red zone (FIX-074), so that is not checked here.
-    r = h.Get(t_lzcnt32_trap)(0, 0, 0, 0, &fl, &rz);
-    Check(true, "lzcnt32_trap(0)", r, 32, fl, kCf, kCf | kZf);
-    r = h.Get(t_lzcnt32_trap)(0x80000000ull, 0, 0, 0, &fl, &rz);
-    Check(true, "lzcnt32_trap(msb)", r, 0, fl, kZf, kCf | kZf);
-    std::printf("red zone after an exception: %s\n", rz == 1 ? "kept" : "overwritten");
+    // --- Neighbours that are relative to their place, or jumped to ---
+    r = h.Get(t_lzcnt32_before_relative)(0, 0, 0, 0, &fl, &rz);
+    Check(rz == 1, "lzcnt32 before rip-relative (0)", r, 32, fl, kCf, kCf | kZf);
+    r = h.Get(t_lzcnt32_before_relative)(0x80000000ull, 0, 0, 0, &fl, &rz);
+    Check(rz == 1, "lzcnt32 before rip-relative (msb)", r, 0, fl, kZf, kCf | kZf);
     r = h.Get(t_tzcnt32_target)(8, 0, 0, 0, &fl, &rz);
-    Check(true, "tzcnt32_target(8)", r, 3, fl, 0, kCf | kZf);
-    Check(h.result.trapped == 2, "trapped", h.result.trapped, 2, 0, 0, 0);
+    Check(rz == 1, "tzcnt32 before a target (8)", r, 3, fl, 0, kCf | kZf);
+    r = h.Get(t_tzcnt32_target)(8, 1, 0, 0, &fl, &rz);
+    Check(rz == 1, "tzcnt32 jumped over", r, 8, fl, 0, kZf);
+
+    // --- Left to the exception handler ---
+    // The error's record may be written over the red zone (FIX-074), so that is not checked here.
+    r = h.Get(t_lzcnt32_hemmed_in)(0, 0, 0, 0, &fl, &rz);
+    Check(true, "lzcnt32 trapped (0)", r, 32, fl, kCf, kCf | kZf);
+    r = h.Get(t_lzcnt32_hemmed_in)(0x80000000ull, 0, 0, 0, &fl, &rz);
+    Check(true, "lzcnt32 trapped (msb)", r, 0, fl, kZf, kCf | kZf);
+    std::printf("red zone after an exception: %s\n", rz == 1 ? "kept" : "overwritten");
+    Check(h.result.trapped == 1, "trapped", h.result.trapped, 1, 0, 0, 0);
 
     // --- A place a game patch rewrote between the search and the change stays as the patch left it ---
     Check(h.result.changed == 1 && std::memcmp(h.image + h.patched_site, "\x90\x90\x90\x90\x90", 5) == 0,

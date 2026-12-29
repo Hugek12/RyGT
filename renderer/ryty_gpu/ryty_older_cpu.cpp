@@ -8,9 +8,9 @@
 //   - MOVBE, ANDN, BEXTR, BLSI, BLSMSK and BLSR raise an illegal-instruction error;
 //   - LZCNT and TZCNT raise nothing: they run as BSR and BSF, with other results.
 // So the code is changed when the game starts: each such instruction becomes a jump to an equal
-// sequence of older instructions. One too short for a jump is joined with what follows it. Where
-// that cannot be done, LZCNT and TZCNT become UD2, and the exception handler carries out those and
-// the instructions that raise the error by themselves (RytyOlderCpuHandleIllegal).
+// sequence of older instructions. One too short for a jump is joined with what stands next to it, or
+// gets there by short jumps through places made free near by. Where that cannot be done, LZCNT and TZCNT become UD2, and the exception handler carries out those and
+// the instructions that raise the error by themselves (RytyOlderCpuEmulate).
 //
 // Changed for RyGT: several images (the game and its .guest.prx modules); the red-zone trampolines
 // (FIX-074), which hold moved game instructions, are searched too; the search runs before the game
@@ -34,7 +34,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include <cpuid.h>
@@ -82,7 +84,6 @@ struct Site {
     bool has_bextr_const;
     uint32_t bextr_const_ctrl;
     uint64_t bextr_const_def_off;
-    uint8_t bytes[24]; // the code here and after it, to notice what the game patches changed
 };
 
 } // namespace
@@ -98,7 +99,8 @@ struct RytyOlderCpuImage {
 
     std::vector<Site> sites;               // only between the search and the change
     std::vector<uint8_t> branch_targets;   // the same: one bit a byte
-    std::vector<uint8_t> visited;          // the same
+    std::vector<uint8_t> visited;          // the same: where instructions start
+    std::vector<std::vector<uint8_t>> before; // the same: each range's code, to notice game patches
     std::vector<TrappedSite> trapped_sites; // sorted by rip; constant once published
 
     uint64_t rewritten_trampoline[kSlotCount]{};
@@ -358,15 +360,53 @@ void EmitJccRel32(Xbyak::CodeGenerator& c, uint8_t cc, uintptr_t target) {
     c.dd(static_cast<uint32_t>(rel));
 }
 
-enum class FuseTailKind { None, RawBytes, Ret, JmpRel, JccRel };
+enum class FuseTailKind { None, Moved, Ret, JmpRel, JccRel };
+
+// An instruction to carry out elsewhere, as it is.
+struct MovedInstruction {
+    const uint8_t* bytes;
+    const ZydisDecodedInstruction* inst;
+    const ZydisDecodedOperand* ops;
+    uintptr_t rip;
+};
 
 struct FuseTail {
     FuseTailKind kind = FuseTailKind::None;
-    const uint8_t* raw = nullptr;
+    MovedInstruction moved{};
     size_t orig_extra_len = 0;
     uint8_t jcc_cc = 0;
     uintptr_t branch_target = 0;
 };
+
+bool EmitMoved(Xbyak::CodeGenerator& c, const MovedInstruction& moved) {
+    const ZydisDecodedInstruction& inst = *moved.inst;
+    bool relative = false;
+    for (uint8_t i = 0; i < inst.operand_count_visible; ++i) {
+        relative |= moved.ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY && moved.ops[i].mem.base == ZYDIS_REGISTER_RIP;
+    }
+    if (!relative) {
+        for (size_t i = 0; i < inst.length; ++i) c.db(moved.bytes[i]);
+        return true;
+    }
+    ZydisEncoderRequest request;
+    if (!ZYAN_SUCCESS(ZydisEncoderDecodedInstructionToEncoderRequest(&inst, moved.ops, inst.operand_count_visible, &request))) {
+        return false;
+    }
+    for (uint8_t i = 0; i < inst.operand_count_visible; ++i) {
+        const ZydisDecodedOperand& op = moved.ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_RIP) continue;
+        ZyanU64 address = 0;
+        if (!ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&inst, &op, moved.rip, &address))) return false;
+        request.operands[i].mem.displacement = static_cast<ZyanI64>(address);
+    }
+    uint8_t encoded[ZYDIS_MAX_INSTRUCTION_LENGTH];
+    ZyanUSize size = sizeof(encoded);
+    if (!ZYAN_SUCCESS(ZydisEncoderEncodeInstructionAbsolute(&request, encoded, &size, reinterpret_cast<ZyanU64>(c.getCurr())))) {
+        return false;
+    }
+    c.db(encoded, size);
+    return true;
+}
 
 uint16_t OperandRegMask(const ZydisDecodedOperand& op) {
     uint16_t mask = 0;
@@ -986,53 +1026,46 @@ bool EmitLoweredOp(Xbyak::CodeGenerator& c, const LowerOpDesc& op) {
     return false;
 }
 
-// Emits a trampoline into the image's arena for a contiguous run of 1..N lowered guest instructions
-// (plus optional `tail` fusion for widening a single 4-byte instruction).
-uintptr_t EmitTrampolineRun(Image& image, const LowerOpDesc* run, size_t run_count, size_t run_bytes,
-                            const FuseTail& tail = {}) {
-    if (!run || run_count == 0) return 0;
-    const size_t max_buf = 512 * run_count;
-    if (!image.arena || image.arena_size - image.arena_used < max_buf) return 0;
-
+// Emits, near the image, the moved instructions of `before`, then the lowered ones of `run`, then
+// `tail`, and a jump to `ret_addr`. 0 if that cannot be done.
+uintptr_t EmitStub(Image& image, std::span<const MovedInstruction> before, std::span<const LowerOpDesc> run,
+                   const FuseTail& tail, uintptr_t ret_addr) {
+    const size_t max_buf = 512 * run.size() + 32 * before.size() + 64;
     const size_t aligned = (image.arena_used + 15u) & ~size_t(15u);
-    if (aligned + max_buf > image.arena_size) return 0;
-
-    uint8_t* stub_ptr = image.arena + aligned;
-    const uintptr_t stub_addr = reinterpret_cast<uintptr_t>(stub_ptr);
-    const uintptr_t first_rip = run[0].orig_rip;
-    const uintptr_t ret_addr = first_rip + run_bytes + tail.orig_extra_len;
-    if (!FitsRel32(first_rip + 5, stub_addr)) return 0;
-
+    if (image.arena == nullptr || aligned + max_buf > image.arena_size) return 0;
+    uint8_t* const stub = image.arena + aligned;
+    if (!FitsRel32(ret_addr, reinterpret_cast<uintptr_t>(stub)) ||
+        !FitsRel32(ret_addr, reinterpret_cast<uintptr_t>(stub) + max_buf)) {
+        return 0;
+    }
     try {
-        Xbyak::CodeGenerator c(max_buf, stub_ptr);
-        for (size_t i = 0; i < run_count; ++i) {
-            if (!EmitLoweredOp(c, run[i])) return 0;
+        Xbyak::CodeGenerator c(max_buf, stub);
+        for (const auto& moved : before) {
+            if (!EmitMoved(c, moved)) return 0;
         }
-
-        if (tail.kind == FuseTailKind::RawBytes) {
-            for (size_t i = 0; i < tail.orig_extra_len; ++i) c.db(tail.raw[i]);
-            if (!FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 5, ret_addr)) return 0;
-            EmitJmpRel32(c, ret_addr);
-        } else if (tail.kind == FuseTailKind::Ret) {
+        for (const auto& op : run) {
+            if (!EmitLoweredOp(c, op)) return 0;
+        }
+        const auto reaches = [&](uintptr_t target) {
+            return FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 6, target);
+        };
+        if (tail.kind == FuseTailKind::Moved && !EmitMoved(c, tail.moved)) return 0;
+        if (tail.kind == FuseTailKind::Ret) {
             c.ret();
         } else if (tail.kind == FuseTailKind::JmpRel) {
-            if (!FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 5, tail.branch_target)) return 0;
+            if (!reaches(tail.branch_target)) return 0;
             EmitJmpRel32(c, tail.branch_target);
-        } else if (tail.kind == FuseTailKind::JccRel) {
-            if (!FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 6, tail.branch_target)) return 0;
-            EmitJccRel32(c, tail.jcc_cc, tail.branch_target);
-            if (!FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 5, ret_addr)) return 0;
-            EmitJmpRel32(c, ret_addr);
         } else {
-            if (!FitsRel32(reinterpret_cast<uintptr_t>(c.getCurr()) + 5, ret_addr)) return 0;
+            if (tail.kind == FuseTailKind::JccRel) {
+                if (!reaches(tail.branch_target)) return 0;
+                EmitJccRel32(c, tail.jcc_cc, tail.branch_target);
+            }
+            if (!reaches(ret_addr)) return 0;
             EmitJmpRel32(c, ret_addr);
         }
         c.ready();
-
-        const size_t emitted = c.getSize();
-        if (emitted == 0 || aligned + emitted > image.arena_size) return 0;
-        image.arena_used = aligned + emitted;
-        return stub_addr;
+        image.arena_used = aligned + c.getSize();
+        return reinterpret_cast<uintptr_t>(stub);
     } catch (...) {
         return 0;
     }
@@ -1160,7 +1193,7 @@ bool ValidateCodeTarget(const ZydisDecoder& dec, const unsigned char* image,
     return true;
 }
 
-bool SafeToFuseFollowup(const ZydisDecodedInstruction& next, const ZydisDecodedOperand* next_ops,
+bool CanMove(const ZydisDecodedInstruction& next,
                         bool need_bmi1, bool need_movbe, bool need_lzcnt) {
     if (next.length == 0 || next.length > 15) return false;
     if (IsPrivilegedOrInvalid(next)) return false;
@@ -1173,12 +1206,6 @@ bool SafeToFuseFollowup(const ZydisDecodedInstruction& next, const ZydisDecodedO
     // Never fuse another unsupported instruction or SSE4a instruction.
     if (ClassifyMnemonic(next.mnemonic, need_bmi1, need_movbe, need_lzcnt) >= 0) return false;
     if (next.meta.isa_set == ZYDIS_ISA_SET_SSE4A) return false;
-    // Do not fuse instructions with RIP-relative operands (raw bytes would compute wrong EA in arena).
-    for (uint8_t i = 0; i < next.operand_count; ++i) {
-        if (next_ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY && next_ops[i].mem.base == ZYDIS_REGISTER_RIP) {
-            return false;
-        }
-    }
     return true;
 }
 
@@ -1306,6 +1333,11 @@ bool Decode(const uint8_t* at, size_t available, ZydisDecodedInstruction* inst, 
            ZYAN_SUCCESS(ZydisDecoderDecodeFull(&GetFeatures().decoder, at, available, inst, ops));
 }
 
+bool EndsCode(const ZydisDecodedInstruction& inst) {
+    return inst.mnemonic == ZYDIS_MNEMONIC_RET || inst.mnemonic == ZYDIS_MNEMONIC_JMP ||
+           inst.mnemonic == ZYDIS_MNEMONIC_UD2;
+}
+
 } // namespace
 
 bool RytyOlderCpuNeeded() {
@@ -1325,6 +1357,7 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
         image.image_size = std::max(image.image_size, range.end);
     }
     const auto& exec_ranges = image.ranges;
+    for (const auto& range : exec_ranges) image.before.emplace_back(base + range.start, base + range.end);
     image.visited.assign((image.image_size + 7) / 8, 0);
     image.branch_targets.assign((image.image_size + 7) / 8, 0);
 
@@ -1340,6 +1373,7 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
 
     // Clang's relative jump tables: 4-byte distances from the table to places in the function that
     // jumps through it. Numbers that point anywhere else end the table, so data is not followed.
+    std::vector<uint64_t> tables; // the functions with a table that was followed
     const auto scan_jump_table = [&](uint64_t table, uint64_t pc) {
         if ((table & 3u) != 0) return;
         const auto next = std::upper_bound(functions.begin(), functions.end(), pc);
@@ -1357,6 +1391,7 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
             targets.push_back(static_cast<uint64_t>(target));
         }
         if (targets.size() < 2) return;
+        tables.push_back(first);
         for (const uint64_t target : targets) {
             if (GetBit(image.visited, target) || ValidateCodeTarget(f.decoder, base, exec_ranges, target)) {
                 enqueue(target);
@@ -1402,9 +1437,6 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
                             site.bextr_const_def_off = const_def_off[control];
                         }
                     }
-                    for (size_t i = 0; i < sizeof(site.bytes) && InExecRanges(exec_ranges, pc + i); ++i) {
-                        site.bytes[i] = base[pc + i];
-                    }
                     image.sites.push_back(site);
                 }
 
@@ -1445,7 +1477,9 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
                     }
                 }
 
-                if (inst.mnemonic == ZYDIS_MNEMONIC_JMP && ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                if (inst.mnemonic == ZYDIS_MNEMONIC_JMP && (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER ||
+                                                            (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                                                             ops[0].mem.index != ZYDIS_REGISTER_NONE))) {
                     indirect_jumps.push_back(pc);
                 }
                 if (inst.mnemonic == ZYDIS_MNEMONIC_RET || inst.mnemonic == ZYDIS_MNEMONIC_JMP ||
@@ -1478,11 +1512,13 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
     // search did not reach are found by decoding it in order. What enters them is unknown: each
     // counts as a branch target, and in a function with an indirect jump all the others do too.
     std::sort(indirect_jumps.begin(), indirect_jumps.end());
+    std::sort(tables.begin(), tables.end());
     std::vector<uint64_t> starts;
     for (size_t i = 0; i + 1 < functions.size(); ++i) {
         const uint64_t first = functions[i];
         const uint64_t last = functions[i + 1];
         bool missed = false;
+        bool ended = false; // after a jump or return: what only fills the space up to the next code
         uint64_t at = first;
         starts.clear();
         while (at < last) {
@@ -1491,14 +1527,17 @@ RytyOlderCpuImage* RytyOlderCpuScan(uint8_t* base, std::span<const RytyOlderCpuR
                                                             DecodableBytes(exec_ranges, at), &inst))) {
                 break;
             }
-            starts.push_back(at);
-            missed |= !GetBit(image.visited, at) && inst.mnemonic != ZYDIS_MNEMONIC_NOP &&
-                      inst.mnemonic != ZYDIS_MNEMONIC_INT3;
+            const bool filling = inst.mnemonic == ZYDIS_MNEMONIC_NOP || inst.mnemonic == ZYDIS_MNEMONIC_INT3;
+            ended = EndsCode(inst) || (ended && filling);
+            if (!filling || !ended) starts.push_back(at);
+            missed |= !GetBit(image.visited, at) && !filling;
             at += inst.length;
         }
-        if (!missed || at != last) continue;
+        if (at != last) continue;
         const auto jump = std::lower_bound(indirect_jumps.begin(), indirect_jumps.end(), first);
-        const bool jumps_anywhere = jump != indirect_jumps.end() && *jump < last;
+        const bool jumps = jump != indirect_jumps.end() && *jump < last;
+        const bool jumps_anywhere = jumps && (missed || !std::binary_search(tables.begin(), tables.end(), first));
+        if (!missed && !jumps_anywhere) continue;
         std::erase_if(starts, [&](uint64_t start) { return !jumps_anywhere && GetBit(image.visited, start); });
         for (const uint64_t start : starts) enqueue(start);
         drain_queue();
@@ -1531,8 +1570,15 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
     }
 
     const auto is_target = [&](uint64_t off) { return GetBit(image.branch_targets, off); };
-    const auto unchanged = [&](const Site& site, size_t bytes) {
-        return bytes <= sizeof(site.bytes) && std::memcmp(base + site.off, site.bytes, bytes) == 0;
+    // Whether no game patch has written there since the search.
+    const auto unchanged = [&](uint64_t off, size_t bytes) {
+        for (size_t i = 0; i < image.ranges.size(); ++i) {
+            const ExecRange& range = image.ranges[i];
+            if (off >= range.start && off + bytes <= range.end) {
+                return std::memcmp(base + off, image.before[i].data() + (off - range.start), bytes) == 0;
+            }
+        }
+        return false;
     };
     // Whether the constant still reaches the BEXTR: nothing jumps in between, and it is still there.
     const auto constant_holds = [&](const Site& site) {
@@ -1547,13 +1593,32 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
                inst.mnemonic == ZYDIS_MNEMONIC_MOV && ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
                static_cast<uint32_t>(ops[1].imm.value.u) == site.bextr_const_ctrl;
     };
-    const auto write_jump = [&](const Site& site, uintptr_t stub, size_t bytes) {
-        uint8_t* const at = base + site.off;
-        const int32_t distance = static_cast<int32_t>(static_cast<int64_t>(stub) -
-                                                      static_cast<int64_t>(image.image_base + site.off + 5));
-        at[0] = 0xE9;
-        std::memcpy(at + 1, &distance, 4);
-        std::memset(at + 5, 0x90, bytes - 5);
+    // Places of five bytes and more that no code uses any more, for the way of a short jump.
+    std::vector<uint64_t> free_places;
+    std::vector<uint64_t> short_places; // and of two bytes, for another short jump
+    // The parts already changed, in order.
+    std::vector<ExecRange> changed;
+    const auto is_changed = [&](uint64_t start, uint64_t end) {
+        const auto next = std::lower_bound(changed.begin(), changed.end(), end,
+                                           [](const ExecRange& r, uint64_t key) { return r.start < key; });
+        return next != changed.begin() && std::prev(next)->end > start;
+    };
+    const auto put_jump = [&](uint64_t off, uintptr_t target) {
+        const int32_t distance =
+            static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(image.image_base + off + 5));
+        base[off] = 0xE9;
+        std::memcpy(base + off + 1, &distance, 4);
+    };
+    const auto write_jump = [&](uint64_t off, uintptr_t stub, size_t bytes) {
+        std::memset(base + off, 0x90, bytes);
+        put_jump(off, stub);
+        const ExecRange range{off, off + bytes};
+        changed.insert(std::upper_bound(changed.begin(), changed.end(), range,
+                                        [](const ExecRange& a, const ExecRange& b) { return a.start < b.start; }),
+                       range);
+        size_t at = 5;
+        for (; at + 5 <= bytes; at += 5) free_places.push_back(off + at);
+        for (; at + 2 <= bytes; at += 2) short_places.push_back(off + at);
     };
 
     constexpr size_t kMaxRun = 8;
@@ -1561,10 +1626,19 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
         ZydisDecodedInstruction inst;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     };
-    static Decoded decoded[kMaxRun]; // large; the loader's lock keeps this to one thread
+    static Decoded decoded[kMaxRun + 2]; // large; the loader's lock keeps this to one thread
+    const auto decode_at = [&](uint64_t off, Decoded& out) {
+        return Decode(base + off, DecodableBytes(image.ranges, off), &out.inst, out.ops) && unchanged(off, out.inst.length);
+    };
+    const auto can_move = [&](const Decoded& d) { return CanMove(d.inst, f.need_bmi1, f.need_movbe, f.need_lzcnt); };
+    const auto moved = [&](uint64_t off, const Decoded& d) {
+        return MovedInstruction{base + off, &d.inst, d.ops, image.image_base + off};
+    };
+
+    std::vector<size_t> left; // too short for a jump, with nothing next to them that can move
     for (size_t index = 0; index < sites.size();) {
         const Site& site = sites[index];
-        if (!unchanged(site, site.len)) {
+        if (!unchanged(site.off, site.len)) {
             ++result.changed;
             ++index;
             continue;
@@ -1577,7 +1651,7 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
         while (count < kMaxRun && index + count < sites.size()) {
             const Site& next = sites[index + count];
             const uint64_t off = site.off + bytes;
-            if (next.off != off || (count != 0 && (is_target(off) || !unchanged(next, next.len))) ||
+            if (next.off != off || (count != 0 && (is_target(off) || !unchanged(off, next.len))) ||
                 !Decode(base + off, next.len, &decoded[count].inst, decoded[count].ops)) {
                 break;
             }
@@ -1586,62 +1660,184 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
             bytes += next.len;
             ++count;
         }
-
-        size_t done = 0;
-        if (count != 0 && bytes >= 5) {
-            if (const uintptr_t stub = EmitTrampolineRun(image, run, count, bytes)) {
-                write_jump(site, stub, bytes);
-                done = count;
-            } else if (count > 1 && site.len >= 5) {
-                if (const uintptr_t single = EmitTrampolineRun(image, run, 1, site.len)) {
-                    write_jump(site, single, site.len);
-                    done = 1;
-                }
-            }
-        } else if (count == 1) {
-            // Too short for a jump: take the next instruction along.
-            const uint64_t next_off = site.off + site.len;
-            Decoded& next = decoded[1];
-            if (!is_target(next_off) &&
-                Decode(base + next_off, DecodableBytes(image.ranges, next_off), &next.inst, next.ops) &&
-                bytes + next.inst.length >= 5 && unchanged(site, bytes + next.inst.length)) {
-                const uint8_t* const raw = base + next_off;
-                const bool relative = next.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && next.ops[0].imm.is_relative;
-                const uintptr_t target =
-                    relative ? image.image_base + next_off + next.inst.length + static_cast<uintptr_t>(next.ops[0].imm.value.s) : 0;
-                FuseTail tail{};
-                tail.orig_extra_len = next.inst.length;
-                tail.branch_target = target;
-                if (SafeToFuseFollowup(next.inst, next.ops, f.need_bmi1, f.need_movbe, f.need_lzcnt)) {
-                    tail.kind = FuseTailKind::RawBytes;
-                    tail.raw = raw;
-                } else if (next.inst.mnemonic == ZYDIS_MNEMONIC_RET && raw[0] == 0xC3) {
-                    tail.kind = FuseTailKind::Ret;
-                } else if (next.inst.mnemonic == ZYDIS_MNEMONIC_JMP && relative) {
-                    tail.kind = FuseTailKind::JmpRel;
-                } else if (relative && raw[0] >= 0x70 && raw[0] <= 0x7F) {
-                    tail.kind = FuseTailKind::JccRel;
-                    tail.jcc_cc = raw[0] & 0x0F;
-                } else if (relative && raw[0] == 0x0F && raw[1] >= 0x80 && raw[1] <= 0x8F) {
-                    tail.kind = FuseTailKind::JccRel;
-                    tail.jcc_cc = raw[1] & 0x0F;
-                }
-                if (tail.kind != FuseTailKind::None) {
-                    if (const uintptr_t stub = EmitTrampolineRun(image, run, 1, bytes, tail)) {
-                        write_jump(site, stub, bytes + next.inst.length);
-                        done = 1;
-                    }
-                }
-            }
-        }
-        if (done != 0) {
-            for (size_t i = 0; i < done; ++i) ++image.rewritten_trampoline[sites[index + i].slot];
-            result.rewritten += done;
-            index += done;
+        if (count == 0) {
+            ++index;
             continue;
         }
 
-        if (site.slot == kSlotLzcnt || site.slot == kSlotTzcnt) {
+        const uint64_t end = site.off + bytes;
+        const uintptr_t after = image.image_base + end;
+        size_t done = 0;
+        if (bytes >= 5) {
+            if (const uintptr_t stub = EmitStub(image, {}, {run, count}, {}, after)) {
+                write_jump(site.off, stub, bytes);
+                done = count;
+            } else if (count > 1 && site.len >= 5) {
+                if (const uintptr_t single = EmitStub(image, {}, {run, 1}, {}, image.image_base + site.off + site.len)) {
+                    write_jump(site.off, single, site.len);
+                    done = 1;
+                }
+            }
+        }
+        // Too short for a jump: take the next instruction along.
+        Decoded& next = decoded[kMaxRun];
+        if (done == 0 && bytes < 5 && !is_target(end) && decode_at(end, next) && bytes + next.inst.length >= 5) {
+            const uint8_t* const raw = base + end;
+            const bool relative = next.ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && next.ops[0].imm.is_relative;
+            FuseTail tail{};
+            tail.orig_extra_len = next.inst.length;
+            tail.branch_target = relative ? after + next.inst.length + static_cast<uintptr_t>(next.ops[0].imm.value.s) : 0;
+            if (can_move(next)) {
+                tail.kind = FuseTailKind::Moved;
+                tail.moved = moved(end, next);
+            } else if (next.inst.mnemonic == ZYDIS_MNEMONIC_RET && raw[0] == 0xC3) {
+                tail.kind = FuseTailKind::Ret;
+            } else if (next.inst.mnemonic == ZYDIS_MNEMONIC_JMP && relative) {
+                tail.kind = FuseTailKind::JmpRel;
+            } else if (relative && raw[0] >= 0x70 && raw[0] <= 0x7F) {
+                tail.kind = FuseTailKind::JccRel;
+                tail.jcc_cc = raw[0] & 0x0F;
+            } else if (relative && raw[0] == 0x0F && raw[1] >= 0x80 && raw[1] <= 0x8F) {
+                tail.kind = FuseTailKind::JccRel;
+                tail.jcc_cc = raw[1] & 0x0F;
+            }
+            if (tail.kind != FuseTailKind::None) {
+                if (const uintptr_t stub = EmitStub(image, {}, {run, count}, tail, after + next.inst.length)) {
+                    write_jump(site.off, stub, bytes + next.inst.length);
+                    done = count;
+                }
+            }
+        }
+        // Or the one before it.
+        if (done == 0 && bytes < 5 && !is_target(site.off)) {
+            Decoded& previous = decoded[kMaxRun + 1];
+            for (uint64_t start = site.off; start-- > 0 && site.off - start <= 15;) {
+                if (!GetBit(image.visited, start)) continue;
+                const size_t length = static_cast<size_t>(site.off - start);
+                if (length + bytes >= 5 && decode_at(start, previous) && previous.inst.length == length &&
+                    can_move(previous) && !is_changed(start, site.off)) {
+                    const MovedInstruction first = moved(start, previous);
+                    if (const uintptr_t stub = EmitStub(image, {&first, 1}, {run, count}, {}, after)) {
+                        write_jump(start, stub, length + bytes);
+                        done = count;
+                    }
+                }
+                break;
+            }
+        }
+        if (done == 0) {
+            left.push_back(index);
+            ++index;
+            continue;
+        }
+        for (size_t i = 0; i < done; ++i) ++image.rewritten_trampoline[sites[index + i].slot];
+        result.rewritten += done;
+        index += done;
+    }
+
+    // The rest: a jump of two bytes to a free place near by, and from there on. If there is none,
+    // instructions near by are moved to make one, or the way goes on with a second short jump.
+    const auto in_reach = [](uint64_t from, uint64_t place) {
+        const int64_t distance = static_cast<int64_t>(place) - static_cast<int64_t>(from + 2);
+        return distance >= -128 && distance <= 127;
+    };
+    const auto make_place = [&](uint64_t from, size_t wanted) {
+        const uint64_t lowest = from > 160 ? from - 160 : 0;
+        for (uint64_t start = lowest; start < from + 130; ++start) {
+            if (!GetBit(image.visited, start) || !InExecRanges(image.ranges, start)) continue;
+            // Never run: the filling after a jump or return.
+            Decoded& first = decoded[1];
+            if (decode_at(start, first) && EndsCode(first.inst)) {
+                const uint64_t filling = start + first.inst.length;
+                uint64_t at = filling;
+                Decoded& d = decoded[2];
+                while (at < filling + 16 && !GetBit(image.visited, at) && decode_at(at, d) &&
+                       (d.inst.mnemonic == ZYDIS_MNEMONIC_NOP || d.inst.mnemonic == ZYDIS_MNEMONIC_INT3)) {
+                    at += d.inst.length;
+                }
+                if (at - filling >= 5 && in_reach(from, filling) && !is_changed(filling, at)) {
+                    changed.insert(std::upper_bound(changed.begin(), changed.end(), filling,
+                                                    [](uint64_t key, const ExecRange& r) { return key < r.start; }),
+                                   {filling, at});
+                    free_places.push_back(filling);
+                    return true;
+                }
+            }
+            if (!in_reach(from, start + 5)) continue;
+            MovedInstruction host[4];
+            size_t count = 0;
+            uint64_t at = start;
+            while (count < 4 && at - start < wanted && (count == 0 || !is_target(at)) && GetBit(image.visited, at) &&
+                   decode_at(at, decoded[1 + count]) && can_move(decoded[1 + count])) {
+                host[count] = moved(at, decoded[1 + count]);
+                at += decoded[1 + count].inst.length;
+                ++count;
+            }
+            if (at - start < wanted || is_changed(start, at)) continue;
+            // None of the instructions still to be changed may be moved: can_move refuses them.
+            if (const uintptr_t stub = EmitStub(image, {host, count}, {}, {}, image.image_base + at)) {
+                write_jump(start, stub, static_cast<size_t>(at - start));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto short_jump = [&](uint64_t from, uint64_t to) {
+        base[from] = 0xEB;
+        base[from + 1] = static_cast<uint8_t>(static_cast<int8_t>(static_cast<int64_t>(to) - static_cast<int64_t>(from + 2)));
+    };
+    // Where a short jump at `from` has to go to reach the stub; 0 if there is no way.
+    const auto find_way = [&](const auto& self, uint64_t from, uintptr_t stub, int hops) -> uint64_t {
+        const auto reachable = [&](uint64_t place) { return in_reach(from, place); };
+        auto place = std::find_if(free_places.begin(), free_places.end(), reachable);
+        if (place == free_places.end() && make_place(from, 10)) {
+            place = std::find_if(free_places.begin(), free_places.end(), reachable);
+        }
+        if (place != free_places.end()) {
+            const uint64_t found = *place;
+            free_places.erase(place);
+            put_jump(found, stub);
+            return found;
+        }
+        if (hops == 0) return 0;
+        while (make_place(from, 7)) {
+        }
+        std::vector<uint64_t> next;
+        std::copy_if(short_places.begin(), short_places.end(), std::back_inserter(next), reachable);
+        std::sort(next.begin(), next.end());
+        // The furthest ones first, either way.
+        for (size_t i = 0; i < next.size(); ++i) {
+            const uint64_t through = i % 2 == 0 ? next[next.size() - 1 - i / 2] : next[i / 2];
+            const auto taken = std::find(short_places.begin(), short_places.end(), through);
+            if (taken == short_places.end()) continue;
+            short_places.erase(taken);
+            if (const uint64_t to = self(self, through, stub, hops - 1)) {
+                short_jump(through, to);
+                return through;
+            }
+        }
+        return 0;
+    };
+    for (const size_t index : left) {
+        const Site& site = sites[index];
+        LowerOpDesc run{&decoded[0].inst, decoded[0].ops, image.image_base + site.off, false, 0};
+        changed.insert(std::upper_bound(changed.begin(), changed.end(), site.off,
+                                        [](uint64_t key, const ExecRange& r) { return key < r.start; }),
+                       {site.off, site.off + site.len});
+        bool done = false;
+        if (Decode(base + site.off, site.len, &decoded[0].inst, decoded[0].ops)) {
+            if (const uintptr_t stub = EmitStub(image, {}, {&run, 1}, {}, image.image_base + site.off + site.len)) {
+                if (const uint64_t to = find_way(find_way, site.off, stub, 16)) {
+                    std::memset(base + site.off, 0x90, site.len);
+                    short_jump(site.off, to);
+                    done = true;
+                }
+            }
+        }
+        if (done) {
+            ++image.rewritten_trampoline[site.slot];
+            ++result.rewritten;
+        } else if (site.slot == kSlotLzcnt || site.slot == kSlotTzcnt) {
             uint8_t* const at = base + site.off;
             TrappedSite trapped{};
             trapped.rip = image.image_base + site.off;
@@ -1656,7 +1852,6 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
         } else {
             ++result.raising;
         }
-        ++index;
     }
 
     if (image.arena != nullptr) {
@@ -1674,6 +1869,7 @@ RytyOlderCpuResult RytyOlderCpuRewrite(RytyOlderCpuImage* found) {
     }
     std::vector<Site>().swap(image.sites);
     std::vector<uint8_t>().swap(image.visited);
+    std::vector<std::vector<uint8_t>>().swap(image.before);
     std::vector<uint8_t>().swap(image.branch_targets);
     g_images[slot] = found;
     g_image_count.store(slot + 1, std::memory_order_release);

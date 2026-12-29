@@ -600,8 +600,9 @@ LONG WINAPI ReportCrash(EXCEPTION_POINTERS* info) {
     }
     if (HandleBreak(info)) return EXCEPTION_CONTINUE_EXECUTION;
     if (HandleWatch(info)) return EXCEPTION_CONTINUE_EXECUTION;
-    if (HandleSse4a(info)) return EXCEPTION_CONTINUE_EXECUTION;
+    // Before SSE4a, whose check asks Windows about the page: this one can come often.
     if (RendererHandlesIllegalInstruction(info)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (HandleSse4a(info)) return EXCEPTION_CONTINUE_EXECUTION;
     const auto* record = info->ExceptionRecord;
     if (!IsFatal(record->ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
     if (reported.exchange(true)) {
