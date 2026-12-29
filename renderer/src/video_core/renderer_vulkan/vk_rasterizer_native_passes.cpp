@@ -567,6 +567,9 @@ void NativeRenderer::GpuTimeCollect() {
         if (result == vk::Result::eSuccess && t.compute) { // DIAG-GT7-819
             static u64 from = 0;
             if (t.frame >= from + 600) from = t.frame;
+#ifdef RYGT_REPLAY
+            if (ReplayQuiet()) from = t.frame; // DIAG-SGT-522: the pictures of a flight
+#endif
             for (u32 i = 0; t.frame >= 100 && t.frame < from + 3 && i + 1 < t.used && i < t.segments.size(); ++i) {
                 const GpuSegment& g = t.segments[i];
                 std::fprintf(stderr, "[ga] f%llu %.4f %.4f | %u>%u | %u cs %llx x%llu |%s\n", (unsigned long long)t.frame,
@@ -599,7 +602,11 @@ void NativeRenderer::GpuTimeCollect() {
                             t.frame, double(stamps[0]) * period_ms, double(stamps[t.used - 1]) * period_ms,
                             t.cpu_s * 1000.0, t.cpu_end_s * 1000.0, gap_ms, cpu_gap_ms, draws, dispatches, width);
             }
-            if (t.frame >= gpu_time_first_frame + 3 && t.frame < gpu_time_first_frame + 5) { // DIAG-GT7-749
+            bool list_it = t.frame >= gpu_time_first_frame + 3 && t.frame < gpu_time_first_frame + 5;
+#ifdef RYGT_REPLAY
+            list_it = ReplayQuiet(); // DIAG-SGT-522: the pictures of a flight
+#endif
+            if (list_it) { // DIAG-GT7-749
                 static const bool on = std::getenv("SHADGT_DIAG_GPU_FRAME") != nullptr;
                 for (u32 i = 0; on && i + 1 < t.used && i < t.segments.size(); ++i) {
                     const GpuSegment& g = t.segments[i];

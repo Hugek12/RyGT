@@ -1810,7 +1810,7 @@ void NativeRenderer::DispatchDirect() {
                 seg->max_groups_cs = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
             }
         }
-#ifdef RYGT_VR_DEV
+#if defined(RYGT_VR_DEV) || (defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN))
         if (in_async && s.gpu_timing) GpuTimeMark(s, __LINE__); // DIAG-GT7-819: when each job is done
 #endif
         ProbeDispatch(pipeline->GetStage(Shader::SwStage::Compute), b, true); // DIAG-175

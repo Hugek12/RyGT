@@ -6739,6 +6739,24 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             ReplayNoteUse(frame, 'g', std::hash<GraphicsPipelineKey>{}(pipeline->GetGraphicsKey()), fragment ? fragment->pgm_hash : 0,
                           targets.colors[0] ? targets.colors[0] : targets.depth);
         }
+        if (static const bool ask = std::getenv("RYTY_REPLAY_NOWHERE") != nullptr; ask && ReplayQuiet() && (targets.state.num_color_attachments == 0 || !targets.colors[0]) && !targets.depth) {
+            // DIAG-SGT-522: a draw into no picture at all
+            const auto* const vertex = pipeline->GetStages()[u32(Shader::SwStage::Vertex)];
+            const auto* const fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+            const auto view = s.dynamic.viewports.empty() ? vk::Viewport{} : s.dynamic.viewports[0];
+            const auto cut = s.dynamic.scissors.empty() ? vk::Rect2D{} : s.dynamic.scissors[0];
+            u32 written = 0, pictures = 0;
+            for (const auto* const stage : pipeline->GetStages()) {
+                if (!stage) continue;
+                for (const auto& buffer : stage->buffers) written += buffer.is_written;
+                for (const auto& image : stage->images) pictures += image.is_written;
+            }
+            std::fprintf(stderr, "[nowhere] %llu vs %llx ps %llx area %ux%u view %.0f,%.0f %.0fx%.0f cut %d,%d %ux%u, %u indices %u instances, topology %u, colour mask %x base %llx, depth test %d write %d func %u base %llx valid %d, render control %08x override %08x, buffers written %u pictures written %u, queries %d\n",
+                         (unsigned long long)frame, (unsigned long long)(vertex ? vertex->pgm_hash : 0), (unsigned long long)(fragment ? fragment->pgm_hash : 0), targets.state.width, targets.state.height, view.x, view.y,
+                         view.width, view.height, cut.offset.x, cut.offset.y, cut.extent.width, cut.extent.height, u32(regs.num_indices), regs.num_instances.NumInstances(), u32(regs.primitive_type), regs.color_target_mask.raw,
+                         (unsigned long long)(regs.color_buffers[0] ? regs.color_buffers[0].Address() : 0), int(regs.depth_control.depth_enable), int(regs.depth_control.depth_write_enable), u32(regs.depth_control.depth_func),
+                         (unsigned long long)regs.depth_buffer.DepthAddress(), int(regs.depth_buffer.DepthValid()), std::bit_cast<u32>(regs.depth_render_control), std::bit_cast<u32>(regs.depth_render_override), written, pictures, int(!OcclusionIdle()));
+        }
         // DIAG-SGT-522: RYTY_REPLAY_DRAWS=<hex address>: every draw into the pictures that begin there.
         static const u64 told_of = [] { const char* const env = std::getenv("RYTY_REPLAY_DRAWS"); return env ? std::strtoull(env, nullptr, 16) : 0ull; }();
         if (told_of != 0 && ((targets.colors[0] && targets.colors[0]->info.guest_address == told_of) || (targets.depth && targets.depth->info.guest_address == told_of))) {
