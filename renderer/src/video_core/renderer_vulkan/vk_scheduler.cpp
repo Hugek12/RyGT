@@ -27,6 +27,7 @@
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "ryty_gpu/ryty_vr_stats.h"
 #include "ryty_gpu/ryty_vr_times.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_async_compute.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "common/nvtx.h"
@@ -357,6 +358,7 @@ void Scheduler::CommandThread(std::stop_token stoken) {
             commands.WaitForWork(position, stoken);
             continue;
         }
+        SLOW_TURN(Vulkan); // DIAG-SGT-531
         Common::UpdateCoreOwner(2, true); // PERF-GT7-048
 #ifndef NDEBUG
         const auto start = std::chrono::steady_clock::now();

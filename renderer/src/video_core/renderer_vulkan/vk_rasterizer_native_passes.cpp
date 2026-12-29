@@ -10,6 +10,7 @@
 #include <atomic>
 #include <fmt/format.h>
 
+#include "video_core/amdgpu/slow_turns.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "common/read_once.h"
@@ -211,6 +212,19 @@ NativeRenderer::Stream& NativeRenderer::Begin() {
                                           .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
                                           .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
             s.cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &done});
+        }
+    }
+#endif
+#ifdef RYGT_SLOW_TURNS
+    if (AmdGpu::SlowTurns::TakeCard()) { // DIAG-SGT-531
+        static const u64 more = [] { const char* const env = std::getenv("RYTY_SLOW_CARD_MB"); return (env ? std::strtoull(env, nullptr, 10) : 128ull) << 20; }();
+        static const auto scratch = device->CreateBuffer({.size = more, .usage = Native::Rhi::BufferUsageTransferDst, .memory = Native::Rhi::MemoryKind::DeviceLocal, .name = "slow turns"});
+        if (scratch) {
+            const vk::MemoryBarrier2 all{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands, .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands, .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite};
+            s.cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &all});
+            s.cmd.fillBuffer(vk::Buffer{Handle<VkBuffer_T>(scratch->NativeHandle())}, 0, more, 0);
+            s.cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &all});
         }
     }
 #endif

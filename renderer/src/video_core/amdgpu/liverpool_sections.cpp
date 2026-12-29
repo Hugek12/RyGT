@@ -47,6 +47,7 @@
 #include "video_core/amdgpu/draw_section.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/thread_loads.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/smooth_mirror.h"
@@ -126,11 +127,18 @@ struct Liverpool::Sections {
     bool in_turns{}, log{};
     std::vector<u32> arms{};  ///< in turns: how many record together in each, the fewest first
     std::vector<u32> windows{}; ///< or, with always as many recorders: SHADGT_READ_AHEAD_TURNS, read_ahead_window in each
+    bool slow_turns{}; ///< DIAG-SGT-531
     u32 Turns() const noexcept {
+#ifdef RYGT_SLOW_TURNS
+        if (slow_turns) return SlowTurns::Count;
+#endif
         if (share_turns) return 2;
         return u32(windows.empty() ? arms.size() : windows.size());
     }
     std::string ArmName(u32 arm) const {
+#ifdef RYGT_SLOW_TURNS
+        if (slow_turns) return SlowTurns::Names[arm];
+#endif
         if (share_turns) return arm ? "display shared" : "display alone";
         if (!windows.empty()) return fmt::format("window {} ms", windows[arm]);
         return arms[arm] == 1 ? std::string{"one recorder"} : fmt::format("{} together", arms[arm]);
@@ -253,6 +261,7 @@ static void Add(std::atomic<u64>& counter, u64 more) { // one writer
 // The command thread.
 
 void Liverpool::RecordJob(Common::UniqueFunction<void>&& draw, bool compute, bool direct_draw, const IndirectSgprs* indirect) {
+    SLOW_TURN(Commands); // DIAG-SGT-531
 #ifdef RYGT_REPLAY
     Vulkan::ReplayTest::Slow(Vulkan::ReplayTest::Stage::Commands); // DIAG-SGT-522
 #endif
@@ -716,6 +725,7 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
     auto& native = *view.Native();
     const u64 since = s.log ? __rdtsc() : 0;
     const u32 count = chunk.count;
+    SLOW_TURN(OfRecorder(who), count); // DIAG-SGT-531
     RYTY_DELAY(1); // DIAG-SGT-522
     native.BeginChunk(chunk.number);
     ForEachDraw(chunk, [&](SectionDraw& job) { RunSectionDraw(job, state, view, true); });
@@ -931,6 +941,9 @@ void Liverpool::MakeSections() {
     read_ahead_in_turns = !sections->windows.empty();
     const char* const share = std::getenv("SHADGT_SHARE_DISPLAY");
     sections->share_turns = share && *share == '4' && sections->arms.size() == 1 && sections->windows.empty();
+#ifdef RYGT_SLOW_TURNS
+    sections->slow_turns = SlowTurns::Asked() != 0 && sections->arms.size() == 1 && sections->windows.empty() && !sections->share_turns;
+#endif
     sections->in_turns = sections->Turns() > 1;
     sections->turns = FrameTurns{sections->Turns(), 16};
     sections->pairs = TurnPairs{16, sections->Turns()};
@@ -1029,13 +1042,30 @@ void Liverpool::SectionFrame() {
     if (s.tests.size() > 1) NextTest(now);
     s.on_frames += s.on; // the one that just ended
     const u32 arm = s.in_turns ? s.turns.Begin(frames_decoded, now) : 0;
+#ifdef RYGT_SLOW_TURNS
+    SlowTurns::g_frame.store(frames_decoded, std::memory_order_relaxed);
+    SlowTurns::g_ticks.store(u64(SlowTurns::Asked() * TicksAUs()), std::memory_order_relaxed);
+    SlowTurns::g_stage.store(s.slow_turns ? arm : 0, std::memory_order_relaxed);
+#ifdef RYGT_REPLAY
+    if (s.slow_turns) { // (the replay has no log) by turn: what was added, how long its pictures took
+        static std::chrono::steady_clock::time_point began{};
+        static u64 before = 0;
+        if (frames_decoded % 16 == 3) began = now, before = SlowTurns::g_added[arm].load();
+        if (frames_decoded % 16 == 15) {
+            const double added = double(SlowTurns::g_added[arm].load() - before) / 12;
+            std::fprintf(stderr, "[slow] picture %llu, %s: %.3f a picture, pictures of %.2f ms\n", (unsigned long long)frames_decoded, SlowTurns::Names[arm], arm == SlowTurns::Card ? added : added / TicksAUs() / 1000,
+                         std::chrono::duration<double, std::milli>(now - began).count() / 12);
+        }
+    }
+#endif
+#endif
     const bool share = !s.share_turns || arm == 1;
     if (const bool plain = share && Vulkan::NativeRenderer::PlainDisplay(); plain != s.plain_display || share != s.share_now) {
         EndSection(SectionCut::Display);
         s.plain_display = plain, s.share_now = share, s.target_marks = ~0u, s.cb_extent = {}; // (its targets are looked at anew)
     }
     if (!s.windows.empty()) read_ahead_window = int(s.windows[arm]);
-    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns ? s.arms[arm] : s.arms[0];
+    const u32 together = !s.in_turns ? s.recorders : s.windows.empty() && !s.share_turns && !s.slow_turns ? s.arms[arm] : s.arms[0];
     if (s.on && together != s.together) EndSection(SectionCut::Turn);
     s.together = together;
     const bool on = together > 1;
@@ -1060,6 +1090,13 @@ void Liverpool::SectionFrame() {
         if (const auto arms = s.turns.Take(now, std::chrono::seconds{10})) {
             const auto pairs = s.pairs.Take();
             const auto& one = (*arms)[0];
+#ifdef RYGT_SLOW_TURNS
+            for (u32 i = 1; s.slow_turns && i < SlowTurns::Count; ++i) {
+                const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[i].exchange(0));
+                LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[i], i == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
+                            i == SlowTurns::Card ? "fills" : "ms");
+            }
+#endif
             for (u32 i = 1; i < s.Turns(); ++i) {
                 const auto& several = (*arms)[i];
                 LOG_WARNING(Render, "PERF-SGT-516 turns in 10 s: ms a frame (frames): {} {:.3f} ({}), {} {:.3f} ({}); "

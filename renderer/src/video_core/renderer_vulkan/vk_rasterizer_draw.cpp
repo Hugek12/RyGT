@@ -1,6 +1,7 @@
 // REFACTOR-SGT-308: Rasterizer's draws, dispatches, flushes and submission, moved from vk_rasterizer.cpp.
 #include "ryty_gpu/ryty_replay_record.h"
 #include "common/recorder_mutex.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_internal.h"
 
 namespace Vulkan {
@@ -155,6 +156,7 @@ bool Rasterizer::JoinNext(u32 index_offset) { // PERF-GT7-837
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, bool world_hud) {
     RENDERER_TRACE;
+    SLOW_TURN(Recorder); // DIAG-SGT-531
 #ifdef RYGT_REPLAY
     ReplayTest::Slow(ReplayTest::Stage::Recorder); // DIAG-SGT-522
 #ifndef RYGT_REPLAY_TRAIN
@@ -823,6 +825,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
 
 void Rasterizer::DispatchDirect() {
     RENDERER_TRACE;
+    SLOW_TURN(Recorder); // DIAG-SGT-531
     ++Common::GetWorkCounters().dispatches;
 #ifdef RYTY_GPU
     if (native) {
