@@ -423,6 +423,7 @@ RYGT_SWITCH_EXPORT const char* const RyGT_SwitchDescriptions[] = {
     "RYGTSW1|SHADGT_INDIRECT_AHEAD|flag|Native recorder & sync|on|0 = off|Selects indirect draws' pipelines ahead on the command thread too (PERF-GT7-031); 0 lets the recorder select them as before.",
     "RYGTSW1|SHADGT_LOOKUP_SPIN|flag|Native recorder & sync|on|0 = off|The pipeline cache's lookup lock spins about 20 us before it sleeps, on the command thread and on threads that prepare draws (PERF-SGT-030); 0 sleeps at once as before.",
     "RYGTSW1|SHADGT_PICTURE_PREFETCH|flag|Native recorder & sync|on|0 = off|At a prepared draw's commit the recorder asks for the records of the pictures it samples ahead of checking them (PERF-GTS-381); 0 off.",
+    "RYGTSW1|SHADGT_PICTURE_SET_EXTENDED|flag|Native recorder & sync|on|0 = off|Records PictureSets even when a T# lookup range extends past its image, invalidating strictly on any image registry change; 0 off.",
     "RYGTSW1|SHADGT_RECORDER_LOCK|flag|Native recorder & sync|on|0 = off|The recorder takes the native renderer's lock without a locked instruction; other threads pay for it (PERF-GT7-722).",
     "RYGTSW1|SHADGT_RETURN_JOBS|flag|Native recorder & sync|on|0 = off|Finished draw jobs are freed by the command thread, not by the recorder (PERF-GT7-722).",
     "RYGTSW1|SHADGT_LAYER_LOOK|flag|Native recorder & sync|on|0 = off|A layered texture's mark for changed memory is read before it is taken (PERF-GT7-722).",
