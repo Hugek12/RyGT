@@ -339,6 +339,9 @@ void DataBase::Open() {
                 if (Shader::RelaxedFloat()) {
                     parts += ", relaxed float";
                 }
+                if (Vulkan::NoVertexInputReads()) { // FIX-SGT-552
+                    parts += ", raw inputs interpolated";
+                }
                 if (Shader::JoinedPixelMath()) { // PERF-SGT-548
                     parts += ", joined pixel math";
                 }
