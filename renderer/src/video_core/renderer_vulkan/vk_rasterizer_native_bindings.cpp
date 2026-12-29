@@ -1424,7 +1424,7 @@ void NativeRenderer::BindTextures(const Shader::Info& stage, const AmdGpu::Regs&
         };
         // FEAT-SGT-087: a record hears of changes over the picture's own memory only, so what was
         // looked up for it must lie within (and the picture be indexed whole).
-        // (SHADGT_PICTURE_SET_EXTENDED=0: off): a T# whose lookup range extends past
+        // PERF-SGT-559 (SHADGT_PICTURE_SET_EXTENDED=0: off): a T# whose lookup range extends past
         // its picture (or exceeds MaxIndexedSize) can still be recorded in a PictureSet, marked
         // strict_gen so any registry generation change invalidates the set immediately.
         static constinit Common::ReadOnce<bool> extended_sets_once;
@@ -3231,7 +3231,7 @@ u64 NativeRenderer::SamplerState() const {
 
 bool NativeRenderer::PicturesHold(PictureSet& set) {
     if (set.unmap_generation != unmap_generation.load(std::memory_order_acquire)) return false;
-    if (set.strict_gen) return registry->Generation() == set.generation;
+    if (set.strict_gen) return registry->Generation() == set.generation; // PERF-SGT-559
     const u64 now = registry->NotedGeneration();
     if (now == set.generation) return true;
     Native::MemoCount(Native::MemoSetAsked, set.entries);
