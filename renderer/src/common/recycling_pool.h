@@ -23,7 +23,7 @@ namespace Common {
 /// largest class use the heap directly.
 class RecyclingPool {
 public:
-    static constexpr std::array<size_t, 6> ClassSizes{64, 128, 256, 512, 1024, 2048};
+    static constexpr std::array<size_t, 8> ClassSizes{64, 128, 256, 512, 1024, 2048, 4096, 8192};
     static constexpr size_t MaxKept = 4096; // per class
 
     static void* Allocate(size_t size) {

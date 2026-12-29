@@ -18,7 +18,7 @@
 namespace AmdGpu::SlowTurns {
 
 enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "nothing asked for ahead"};
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -34,7 +34,7 @@ inline u32 Asked() {
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
 /// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 535, 550 and 551. Numbers that were
 /// never compared: 9: a pass is long from 16 draws, not 32 (24 the last time, not 48); 10: 128 jobs ahead outside of long passes, not 256;
-/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553. Several, "8,9,11": each in its turn.
+/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554. Several, "8,9,11": each in its turn.
 struct Chosen {
     std::array<u32, 7> of{};
     u32 count = 0;
@@ -91,6 +91,10 @@ inline bool TakeCard() noexcept {
 
 } // namespace AmdGpu::SlowTurns
 #define SLOW_TURN(...) ::AmdGpu::SlowTurns::Take(::AmdGpu::SlowTurns::__VA_ARGS__)
+#define SLOW_TURN_AND(...) && (__VA_ARGS__)
+#define SLOW_TURN_OR(...) || (__VA_ARGS__)
 #else
 #define SLOW_TURN(...) ((void)0)
+#define SLOW_TURN_AND(...)
+#define SLOW_TURN_OR(...)
 #endif

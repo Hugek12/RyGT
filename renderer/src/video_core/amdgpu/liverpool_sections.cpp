@@ -33,6 +33,7 @@
 #include "common/logging/log.h"
 #include "common/native_thread_priority.h"
 #include "common/perf_monitor.h"
+#include "common/prefetch.h"
 #include "common/recorder_mutex.h"
 #include "common/recorders_switch.h"
 #include "common/sampling_profiler.h"
@@ -196,6 +197,7 @@ struct Liverpool::Sections {
     u32 lead{512};
     u32 lead_alone{}; ///< of one recorder, in its turns
     KeepClose keep;
+    std::vector<u32> next_delta; ///< PERF-SGT-554: the next draw's
     FrameTurns turns{2, 16};
     TurnPairs pairs{16};
 #ifdef _WIN32
@@ -400,7 +402,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         return JobsWithinReach();
     });
     SectionDraw job;
-    job.delta = delta_recycler.Take();
+    job.delta = s.next_delta.capacity() != 0 ? std::move(s.next_delta) : delta_recycler.Take();
     job.delta.clear();
     job.sequence = read_ahead_states ? read_ahead_states->NextDrawSequence() : 0;
     if (plan_mode != 0) { // before the marks are taken, and before the main recorder's come in
@@ -469,6 +471,10 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
         PushOrdinary(std::move(job));
     }
     TakeBackDraws(4);
+    // PERF-SGT-554: the next draw's registers go where a recorder has just read, or read a long time ago: asked for a draw ahead.
+    if (s.next_delta = delta_recycler.Take(); s.next_delta.capacity() != 0 SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::NextBefore))) {
+        for (size_t at = 0; at < 320; at += 64) Common::FetchWrite(reinterpret_cast<const char*>(s.next_delta.data()) + at);
+    }
     if (read_ahead_states) OfferDrawState(sequence, pipeline != nullptr);
     ReportDrawPipe();
 }
@@ -598,6 +604,7 @@ void Liverpool::TakeBackDraws(u32 most) {
         auto* const chunk = slot.taken_chunks < slot.section.Chunks() ? slot.section.IfThrough(slot.taken_chunks) : nullptr;
         if (!chunk) return;
         for (; most != 0 && slot.taken_jobs < chunk->count; --most) GiveBack(chunk->jobs[slot.taken_jobs++]);
+        for (u32 i = slot.taken_jobs; i < std::min(slot.taken_jobs + 4, chunk->count); ++i) Common::FetchWrite(chunk->jobs[i].selected.get()); // the next time's
         if (slot.taken_jobs == chunk->count) {
             ++slot.taken_chunks;
             slot.taken_jobs = 0;
