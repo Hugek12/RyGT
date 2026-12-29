@@ -1222,6 +1222,7 @@ Rasterizer::SeenTable& Rasterizer::MadeSeenTable() {
         // Lives as long as the rasterizer (the process): it holds pipeline keepalives, which the
         // pipeline cache's own teardown never waits for.
         seen_table = new SeenTable{};
+        selected_recycler.Own(); // PERF-SGT-555: the command thread
         if (std::getenv("SHADGT_SEEN_AB")) {
             // FEAT-SGT-083: seen-select stays on
             seen_table->phase_on =

@@ -2444,6 +2444,8 @@ void Liverpool::Process(std::stop_token stoken) {
     Common::GuestClock::MarkGpuCommandThread(); // FIX-044
     Common::SamplingProfiler::RegisterCurrentThread("GpuCommandProcessor"); // DIAG-048
     gpu_id = std::this_thread::get_id();
+    Common::RecyclingPool::KeepOwn(); // PERF-SGT-555
+    delta_recycler.Own();
 #ifdef __linux__
     gpu_tid = gettid();
 #endif
