@@ -637,6 +637,23 @@ namespace RyGT
                 Check(!File.Exists(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")) ||
                       !File.ReadAllText(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")).Contains("readbacks_mode"), "GT Sport's config untouched by GT7");
                 Check(form.Text == GameInfo.GT7.WindowTitle, "GT7's window title");
+                // FEAT-GT7-1283: the sliders are saved, and told to the running game.
+                Func<LoaderForm, Dictionary<string, System.Windows.Forms.Panel>> formPages = f =>
+                    (Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm).GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
+                var tone = (System.Windows.Forms.CheckBox)formPages(form)["Graphics"].Controls.Find("SHADGT_VR_COLOR", true).Single();
+                var warmth = (Slider)formPages(form)["Graphics"].Controls.Find("SHADGT_VR_COLOR_TEMPERATURE", true).Single();
+                Check(!tone.Checked && !warmth.Enabled && warmth.Value == 0, "VR color: off at first");
+                tone.Checked = true;
+                warmth.Value = 25;
+                string told = Path.Combine(gt7, "user", "vr-color.txt");
+                Check(warmth.Enabled && File.ReadAllText(told) == "1 100 100 1.00 100 25 0 end", "VR color: the running game is told");
+                Check(File.ReadAllText(GameInfo.GT7.IniPath(gt7)).Contains("env=1|SHADGT_VR_COLOR_TEMPERATURE=25"), "VR color: saved");
+                // PerformClick does nothing in a window that is not shown.
+                typeof(System.Windows.Forms.Control).GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(formPages(form)["Graphics"].Controls.Find("VrColorDefault", true).Single(), new object[] { EventArgs.Empty });
+                Check(File.ReadAllText(GameInfo.GT7.IniPath(gt7)).Contains("env=1|SHADGT_VR_COLOR_TEMPERATURE=0"), "VR color: back to the default");
+                tone.Checked = false;
+                Check(File.ReadAllText(told).StartsWith("0 "), "VR color: off again");
             }
         }
 
@@ -1809,6 +1826,15 @@ namespace RyGT
             }
             VrDetail.Write(env, VrDetail.Fill, "0");
             Check(env.Count == 5 && env[4].Value == "0" && VrDetail.ReadFill(env) == "0", "VR made-up pictures: off again, in its place");
+            // FEAT-GT7-1283
+            var tones = new List<EnvVar>();
+            Check(VrColor.Line(tones) == "0 100 100 1.00 100 0 0 end", "VR color: off, and nothing changed, without the variables");
+            VrDetail.Write(tones, VrColor.On, "1");
+            VrDetail.Write(tones, "SHADGT_VR_COLOR_GAMMA", VrColor.Settings[2].Text(115));
+            VrDetail.Write(tones, "SHADGT_VR_COLOR_TEMPERATURE", VrColor.Settings[4].Text(-30));
+            VrDetail.Write(tones, "SHADGT_VR_COLOR_BRIGHTNESS", "900");
+            Check(VrColor.Line(tones) == "1 150 100 1.15 100 -30 0 end", "VR color: what the running game is told");
+            Check(VrColor.Settings[4].Format(20) == "+20" && VrColor.Settings[4].Format(-20) == "-20" && VrColor.Settings[4].Format(0) == "0", "VR color: signs");
             // FEAT-GT7-1191
             var shown = new List<EnvVar>();
             Check(VrDetail.ReadMonitor(shown), "VR monitor picture: on without the variable");

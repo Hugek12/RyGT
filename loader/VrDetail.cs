@@ -153,6 +153,62 @@ namespace RyGT
         }
     }
 
+    /// FEAT-GT7-1283: the headset's color correction. GT7's variables for the start of the game, and user\vr-color.txt, which the
+    /// running game reads (ryty_gpu/ryty_vr_color.h).
+    static class VrColor
+    {
+        public const string On = "SHADGT_VR_COLOR";
+
+        public class Setting
+        {
+            public string Name, Label;
+            public int Least, Most, Standard, Step; // in the slider's steps; Scale of them are 1 in the variable
+            public double Scale = 1;
+            public Func<int, string> Format;
+            public string Text(int value) { return (value / Scale).ToString(Scale == 1 ? "0" : "0.00", CultureInfo.InvariantCulture); }
+            public int Read(IEnumerable<EnvVar> env)
+            {
+                double value = VrDetail.Read(env, Name, Standard / Scale) * Scale;
+                return double.IsNaN(value) ? Standard : (int)Math.Round(Math.Max(Least, Math.Min(Most, value)));
+            }
+        }
+
+        static string Signed(int value) { return value > 0 ? "+" + value : value.ToString(CultureInfo.InvariantCulture); }
+
+        /// In the file's order.
+        public static readonly Setting[] Settings =
+        {
+            new Setting { Name = "SHADGT_VR_COLOR_BRIGHTNESS", Label = "Brightness", Least = 50, Most = 150, Standard = 100, Step = 5, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_CONTRAST", Label = "Contrast", Least = 50, Most = 150, Standard = 100, Step = 5, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_GAMMA", Label = "Gamma", Least = 50, Most = 200, Standard = 100, Step = 5, Scale = 100, Format = v => (v / 100.0).ToString("0.00", CultureInfo.InvariantCulture) },
+            new Setting { Name = "SHADGT_VR_COLOR_SATURATION", Label = "Saturation", Least = 0, Most = 200, Standard = 100, Step = 10, Format = v => v + "%" },
+            new Setting { Name = "SHADGT_VR_COLOR_TEMPERATURE", Label = "Temperature", Least = -100, Most = 100, Standard = 0, Step = 10, Format = Signed },
+            new Setting { Name = "SHADGT_VR_COLOR_TINT", Label = "Tint", Least = -100, Most = 100, Standard = 0, Step = 10, Format = Signed },
+        };
+
+        public static bool IsOn(IEnumerable<EnvVar> env) { return VrDetail.Read(env, On, 0) == 1; }
+
+        /// The line the running game reads.
+        public static string Line(IEnumerable<EnvVar> env)
+        {
+            string line = IsOn(env) ? "1" : "0";
+            foreach (Setting one in Settings) line += " " + one.Text(one.Read(env));
+            return line + " end";
+        }
+
+        /// Tells a running game. Without one it does no harm: a game that starts takes the variables.
+        public static void Tell(string root, IEnumerable<EnvVar> env)
+        {
+            try
+            {
+                string folder = Path.Combine(root, "user");
+                if (Directory.Exists(folder)) File.WriteAllText(Path.Combine(folder, "vr-color.txt"), Line(env));
+            }
+            catch (IOException) { } // the settings are saved all the same
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     partial class LoaderForm
     {
         void BuildVrDetail(TableLayoutPanel graphicsPage)
@@ -187,7 +243,7 @@ namespace RyGT
             vr.Controls.Add(Hint("Makes a difference on tracks that GT7 simplifies for the headset, such as Spa, Goodwood, Kyoto, Le Mans and Mount Panorama. " +
                                  "It acts on cars there too. Used in the headset only."));
 
-            var foveated = new ToggleRow { Text = "Foveated rendering", AccessibleName = "Foveated rendering in VR" };
+            var foveated = new ToggleRow { Text = "Foveated rendering", NoLine = true, AccessibleName = "Foveated rendering in VR" };
             vr.Controls.Add(foveated);
             vr.Controls.Add(Hint("The part you look at is drawn sharp, the rest coarser. Without eye tracking the sharp part stays in the middle. " +
                                  "Off: everything is drawn at the outer resolution below. Takes effect when the game starts."));
@@ -213,6 +269,22 @@ namespace RyGT
                                  "A larger eye movement leaves less sharp picture around quick glances. " +
                                  "Takes effect when the game starts."));
 
+            var color = new ToggleRow { Name = VrColor.On, Text = "Color correction", NoLine = true, AccessibleName = "Color correction in VR" };
+            vr.Controls.Add(color);
+            var colors = new Slider[VrColor.Settings.Length];
+            for (int i = 0; i < colors.Length; ++i)
+            {
+                var one = VrColor.Settings[i];
+                colors[i] = new Slider { Name = one.Name, Minimum = one.Least, Maximum = one.Most, SmallChange = 1, LargeChange = one.Step, Size = new Size(310, 28),
+                                         AccessibleName = one.Label + " in VR", Format = one.Format };
+                vr.Controls.Add(new SettingRow(one.Label, colors[i]));
+            }
+            var colorStandard = new Button { Name = "VrColorDefault", Text = "Default", Size = new Size(74, 26), Margin = new Padding(0, 1, 0, 1), AccessibleName = "Color correction: default" };
+            vr.Controls.Add(new SettingRow("All six back to the default", colorStandard));
+            vr.Controls.Add(Hint("Changes the race and the menus in the headset, not the picture on the monitor. Higher gamma lifts the dark parts. " +
+                                 "Temperature goes from cool to warm, tint from green to magenta. " +
+                                 "The switch takes effect when the game starts; if it was on then, the sliders also work while you play."));
+
             bool reading = false;
             var values = new List<double>();
             var fillValues = new List<string>();
@@ -223,6 +295,13 @@ namespace RyGT
                 {
                     var env = SettingsOf(GameKind.GT7).Env;
                     monitor.Checked = VrDetail.ReadMonitor(env);
+                    color.Checked = VrColor.IsOn(env);
+                    for (int i = 0; i < colors.Length; ++i)
+                    {
+                        colors[i].Value = VrColor.Settings[i].Read(env);
+                        colors[i].Enabled = color.Checked;
+                    }
+                    colorStandard.Enabled = color.Checked;
                     api.SelectedIndex = VrDetail.ReadDirect3D(env) ? 1 : 0;
                     string filled = VrDetail.ReadFill(env);
                     fillValues.Clear();
@@ -287,6 +366,20 @@ namespace RyGT
             read();
             graphicsPage.VisibleChanged += delegate { if (graphicsPage.Visible) read(); }; // the Advanced page may have changed them
             cars.ValueChanged += delegate { write(VrDetail.Cars, VrDetail.Text(cars.Value / 10.0)); };
+            Action<Action<List<EnvVar>>> writeColor = delegate (Action<List<EnvVar>> change)
+            {
+                if (reading) return;
+                writeFocus(change);
+                VrColor.Tell(state.RootOf(GameKind.GT7), SettingsOf(GameKind.GT7).Env);
+            };
+            color.CheckedChanged += delegate { writeColor(env => VrDetail.Write(env, VrColor.On, color.Checked ? "1" : "0")); };
+            for (int i = 0; i < colors.Length; ++i)
+            {
+                var slider = colors[i];
+                var one = VrColor.Settings[i];
+                slider.ValueChanged += delegate { writeColor(env => VrDetail.Write(env, one.Name, one.Text(slider.Value))); };
+            }
+            colorStandard.Click += delegate { writeColor(env => { foreach (var one in VrColor.Settings) VrDetail.Write(env, one.Name, one.Text(one.Standard)); }); };
             monitor.CheckedChanged += delegate { write(VrDetail.Monitor, monitor.Checked ? "1" : "0"); };
             api.SelectedIndexChanged += delegate { if (api.SelectedIndex >= 0) write(VrDetail.Direct3D, api.SelectedIndex == 1 ? "1" : "0"); };
             fill.SelectedIndexChanged += delegate { if (fill.SelectedIndex >= 0) write(VrDetail.Fill, fillValues[fill.SelectedIndex]); };

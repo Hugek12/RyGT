@@ -1731,6 +1731,11 @@ Displays that are turned outwards are drawn as if they were not, with wider view
 Test another headset with the stand-in: `FAKEHMD_SIZE`, `FAKEHMD_FOV`, `FAKEHMD_CANT`, `FAKEHMD_TWO`.
 `SHADGT_VR_FOCUS_OUTLINE=1` (FEAT-GT7-1233, a switch there too) draws a green line around the sharp view: `vr_focus.comp`, a specialization constant, so it costs nothing while it is off. The view fades out over the 12 % next to the line, it is fully sharp only further in.
 
+FEAT-GT7-1283 (`SHADGT_VR_COLOR=1`, off by default): color correction in the headset, six sliders in the same section of the launcher. `vr_color.glsl` runs at the end
+of the eyes' post pass (`vr_aa.comp`, `vr_focus.comp`) and in the menus' panel; made-up pictures are made from corrected ones, and what lies under the display's panels, which comes from the game's own picture, is corrected in `vr_fill_keep.comp`. The monitor keeps the game's colors. It works on
+the picture's encoded values: gains (brightness, temperature, tint), contrast around 0.5, saturation, gamma. While the game runs the launcher writes each change to
+`user/vr-color.txt`, which the game looks at five times a second. Asked for at the start only, because the post pass and its images are chosen then.
+
 ## Made-up pictures between two real ones (PERF-GT7-1170, `SHADGT_VR_FILL=2`, letter `G`, 26 December)
 
 Method 1 (930) guesses ahead from the last picture. Often the next one is finished by then and only waits for its refresh. Method 2 then makes the step between from both;

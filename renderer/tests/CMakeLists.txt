@@ -654,6 +654,12 @@ target_include_directories(shadgt_gt7_race_clock_test PRIVATE ${CMAKE_SOURCE_DIR
 target_compile_features(shadgt_gt7_race_clock_test PRIVATE cxx_std_23)
 target_link_libraries(shadgt_gt7_race_clock_test PRIVATE GTest::gtest_main)
 gtest_discover_tests(shadgt_gt7_race_clock_test)
+
+add_executable(shadgt_vr_color_test test_vr_color.cpp)
+target_include_directories(shadgt_vr_color_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_vr_color_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_vr_color_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_vr_color_test)
 # PERF-SGT-501: GT7 hears of a frame's end before the card is done with it.
 add_executable(shadgt_gt7_late_frames_test test_gt7_late_frames.cpp)
 target_include_directories(shadgt_gt7_late_frames_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)

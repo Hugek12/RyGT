@@ -10,6 +10,8 @@ release here and `Version.cs` disagree.
 ## Unreleased
 
 * FEAT-GT7-1284: "Foveated rendering" is a switch in GT7's VR headset section (`SHADGT_VR_FOCUS`); it was on the Advanced page only.
+* FEAT-GT7-1283: GT7's VR headset section has color correction: brightness, contrast, gamma, saturation, temperature and tint (`SHADGT_VR_COLOR`).
+  The sliders also work while the game runs.
 * FEAT-GT7-1233: GT7's VR headset section can show the focus area's outline (`SHADGT_VR_FOCUS_OUTLINE`).
 * FEAT-GT7-1222: GT7's Graphics page: "Hidden objects", a switch for what wet roads mirror.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
