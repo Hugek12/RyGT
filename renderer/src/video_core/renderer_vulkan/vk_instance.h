@@ -933,6 +933,9 @@ inline u32 TessAttrPad() {
 /// barriers and never did, so those stay in use (cache_storage.cpp).
 bool LdsBarriersInStoreVersion();
 
+/// FIX-SGT-554: AMD-307's vertex order check is on.
+bool VertexOrderCheckInStoreVersion();
+
 /// FIX-SGT-145: hand-made pixel shader interpolation (AMD-315) is on by default for Radeon RX 7000
 /// and RX 9000 cards too (RyGT #108: flat, single-colour triangles on GT Sport's grass, asphalt and
 /// hills on an RX 7800 XT, gone with SHADGT_MANUAL_INTERP on). Their translations get a store of

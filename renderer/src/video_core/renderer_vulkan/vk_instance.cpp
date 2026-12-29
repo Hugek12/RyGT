@@ -68,6 +68,12 @@ bool LdsBarriersInStoreVersion() {
     return g_lds_barriers_in_store_version;
 }
 
+static bool g_vertex_order_check{}; // FIX-SGT-554
+
+bool VertexOrderCheckInStoreVersion() {
+    return g_vertex_order_check;
+}
+
 namespace {
 
 std::vector<vk::PhysicalDevice> EnumeratePhysicalDevices(vk::UniqueInstance& instance) {
@@ -828,6 +834,7 @@ bool Instance::CreateDevice() {
         vertex_order_check =
             amd_shader_explicit_vertex_parameter &&
             (order_env ? order_env[0] == '1' : IsAmdLegacyShaderCompiler() && !IsAmdRx90());
+        g_vertex_order_check = vertex_order_check;
         LOG_INFO(Render_Vulkan, "AMD-307: barycentrics from {}, vertex order check {}",
                  amd_shader_explicit_vertex_parameter ? "VK_AMD_shader_explicit_vertex_parameter"
                  : fragment_shader_barycentric        ? "VK_KHR_fragment_shader_barycentric"
