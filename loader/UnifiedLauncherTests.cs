@@ -1505,7 +1505,17 @@ namespace RyGT
             File.WriteAllLines(Wheel.SettingsPath(folder, GameInfo.GT7), File.ReadAllLines(Wheel.SettingsPath(folder, GameInfo.GT7)).Where(l => !l.StartsWith("FfbVibration")).ToArray());
             Check(new Wheel(folder, GameInfo.GT7).Vibration == 200, "A file from before the setting: a MOZA gets its vibration");
             Check(new Wheel(folder, GameInfo.GT7).Present == Wheel.PresentMoza, "The MOZA setting is saved");
-            Check(Wheel.PresentNamesFor(false).Length == Wheel.PresentMoza && Wheel.PresentNamesFor(true).Length == Wheel.PresentIds.Length, "MOZA is offered only where the game has it");
+            Check(Wheel.PresentNamesFor(true, false).Length == Wheel.PresentMoza && Wheel.PresentNamesFor(true, true).Length == Wheel.PresentIds.Length, "MOZA is offered only where the game has it");
+            // FEAT-RT-187
+            Check(Wheel.PresentNamesFor(false, false).Length == 3 && Wheel.PresentNames.Length == Wheel.PresentIds.Length, "GT Sport keeps its three models");
+            Check(Wheel.PresentIds[Wheel.PresentGtDdPro] == "0eb7:0e07" && Wheel.PresentIds[Wheel.PresentCslElite] == "0eb7:0e04" && Wheel.PresentIds[Wheel.PresentMoza] == "346e:0004", "Each model has its own ID");
+            gt7.Choose("36e6:4010");
+            gt7.Present = Wheel.PresentGtDdPro;
+            gt7.Vibration = Wheel.VibrationForModel(gt7.Present);
+            gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Present == Wheel.PresentGtDdPro && new Wheel(folder, GameInfo.GT7).Vibration == 20, "The GT DD Pro is saved, with its vibration");
+            Check(Wheel.VibrationForModel(0) == 0 && Wheel.VibrationForModel(Wheel.PresentCslElite) == 0 && Wheel.VibrationForModel(Wheel.PresentMoza) == 200, "The other models' vibration");
+            Check(Wheel.VibrationMaximum(Wheel.PresentGtDdPro) == 100 && Wheel.VibrationMaximum(Wheel.PresentMoza) == 400, "Above 100% is for a MOZA only");
             Check(!Gt7Update173.Installed(folder), "A folder without a set up GT7 is not 1.73");
             gt7.Choose("046d:c24f");
             Check(gt7.Present == 1 && gt7.Vibration == 0, "From a MOZA to a Logitech: its own profile, no vibration stream");

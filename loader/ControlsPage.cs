@@ -1918,9 +1918,9 @@ namespace RyGT
                 to.Controls.Add(new SettingRow("Smoothing", WheelSlider(0, 100, 1, "%", () => wheel.Smoothing, v => wheel.Smoothing = v)));
                 to.Controls.Add(Note("Joins the steps in the game's force. Higher is smoother but a little later: 50% adds about a hundredth of a second."));
                 // FEAT-RT-177: the MOZA bridge's vibration stream gain; 200% is the tuned default.
-                vibration = WheelSlider(0, 400, 1, "%", () => wheel.Vibration, v => wheel.Vibration = v);
+                vibration = WheelSlider(0, Wheel.VibrationMaximum(wheel.Present), 1, "%", () => wheel.Vibration, v => wheel.Vibration = v);
                 to.Controls.Add(new SettingRow("Vibration", vibration));
-                to.Controls.Add(Note("MOZA with GT7 1.73: strength of the game's vibration stream. 0 turns it off. Set for you when you pick your wheel: 200% for a MOZA, 0% for any other."));
+                to.Controls.Add(Note("The game's own vibration: the road, the kerbs, the grass. The game sends it with \"Game sees\" on a Fanatec GT DD Pro or a MOZA (GT7 1.73) only. 0 turns it off. Moving it counts at once, also in a race. Set for you with the wheel: 200% for a MOZA, 20% for a GT DD Pro, 0% for any other."));
                 // FEAT-GT7-1102: worked out from the car's motion (ryty_wheel_feel.h)
                 to.Controls.Add(new SettingRow("Grip feel", WheelSlider(0, 100, 5, "%", () => wheel.Feel, v => wheel.Feel = v)));
                 to.Controls.Add(Note("Lets you feel the limit coming. Rear about to slide: the wheel pulls into the slide. Front out of grip: it goes light. 0% is the game's force alone. Smoothing and Grip feel need \"Game sees\" on a Fanatec wheel; the force sliders then also work during a race."));
@@ -1935,10 +1935,15 @@ namespace RyGT
             present = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 150, DropDownWidth = 260 };
             bool moza = wheel.MozaOffered;
             if (!moza && wheel.Present == Wheel.PresentMoza) { wheel.Present = 0; Try(() => wheel.Save()); } // from 1.73 back to 1.71: no wheel at all otherwise
-            present.Items.AddRange(Wheel.PresentNamesFor(moza));
+            present.Items.AddRange(Wheel.PresentNamesFor(game.TitleId == GameInfo.GT7.TitleId, moza));
             present.SelectedIndex = Math.Max(0, Math.Min(present.Items.Count - 1, wheel.Present));
             presentNote = Note("");
-            present.SelectedIndexChanged += delegate { if (wheel.Present == present.SelectedIndex) return; wheel.Present = present.SelectedIndex; SaveWheel(); };
+            present.SelectedIndexChanged += delegate { if (wheel.Present == present.SelectedIndex) return;
+                wheel.Present = present.SelectedIndex;
+                wheel.Vibration = Wheel.VibrationForModel(wheel.Present);
+                ShowVibration();
+                SaveWheel();
+            };
             to.Controls.Add(new SettingRow("Game sees", present));
             to.Controls.Add(presentNote);
             if (wheel.PadIsWheel) // a test switch that takes the game's forces away: only shown to turn it off
@@ -1952,6 +1957,15 @@ namespace RyGT
         Slider vibration; // GT7 only
         Label presentNote;
 
+        /// FEAT-RT-187: the slider's end depends on the model.
+        void ShowVibration()
+        {
+            if (vibration == null) return;
+            int strength = wheel.Vibration; // a lower end moves the slider, and that sets the wheel's
+            vibration.Maximum = Wheel.VibrationMaximum(wheel.Present);
+            vibration.Value = strength;
+        }
+
         /// The model follows the picked wheel; the note says what the chosen one means.
         void ShowPresent()
         {
@@ -1960,6 +1974,8 @@ namespace RyGT
                 (wheel.Present == 0 ? " The game gives a Fanatec base its finest force, so every make without a profile of its own gets this one."
                                     : " The game uses its own " + (wheel.Present == 1 ? "Logitech" : "Thrustmaster") + " force feedback and button layout.");
             if (wheel.Present == 2) note += " " + Wheel.T300ModeHint;
+            if (wheel.Present == Wheel.PresentGtDdPro) note = "The same fine force as a Fanatec direct drive base, with the game's own vibration on top (the Vibration slider) and the button page of a GT DD Pro. It works with any wheel that has force feedback. Changes count at the next game start.";
+            if (wheel.Present == Wheel.PresentCslElite) note = "The same force as a Fanatec direct drive base, with the button page of a CSL Elite. Changes count at the next game start.";
             if (wheel.Present == Wheel.PresentMoza) note = "The game drives your wheel as a MOZA base. It works with any wheel that has force feedback. Changes count at the next game start.";
             if (presentNote.Text != note) presentNote.Text = note;
         }
@@ -2023,7 +2039,7 @@ namespace RyGT
                 if (picker.Ids[picker.Box.SelectedIndex].Length == 0) return; // "Pick your ..." is no device
                 StopListening();
                 wheel.Choose(role, picker.Ids[picker.Box.SelectedIndex]);
-                if (vibration != null) vibration.Value = wheel.Vibration;
+                ShowVibration();
                 SaveWheel();
                 Fill();
             };

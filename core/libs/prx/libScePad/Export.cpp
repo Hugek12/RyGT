@@ -9,6 +9,7 @@
 
 #include "SceTypes.hpp"
 #include "prx//libc/include/General.hpp"
+#include "prx/libScePad/include/FanatecVibration.hpp"
 #include "prx/libScePad/include/Pad.hpp"
 #include "prx/libScePad/include/PadState.hpp"
 #include "prx/libScePad/include/WheelInput.hpp"
@@ -17,6 +18,7 @@ namespace {
 
 constexpr int PAD_ERROR_DEVICE_NO_HANDLE = static_cast<int>(0x80920008);
 constexpr int PAD_ERROR_ALREADY_OPENED = static_cast<int>(0x80920004);
+constexpr int PAD_ERROR_BUSY = static_cast<int>(0x80920105); // GT7's Fanatec SDK tries the same report again
 
 constexpr int USER_ID_FIRST = 0x10000000; // libSceUserService's player 1
 
@@ -421,6 +423,13 @@ int APS5_VABI scePadOutputReport(std::uint64_t a, std::uint64_t b, std::uint64_t
   if (g_wheelOpened && c > 0x10000 && d >= 2 && d <= 64 && Pad::Readable(reinterpret_cast<const void*>(c), d))
    Pad::WheelReport(reinterpret_cast<const std::uint8_t*>(c), static_cast<std::size_t>(d));
   return PAD_OK;
+ }
+
+ if (static_cast<int>(a) == PAD_WHEEL_HANDLE && b == 0x34 && Pad::Wheel().TakesVibration() && c > 0x10000 && d >= FanatecVibration::Length && d <= 64 &&
+  Pad::Readable(reinterpret_cast<const void*>(c), d) && FanatecVibration::Is(reinterpret_cast<const std::uint8_t*>(c), static_cast<std::size_t>(d))) {
+  // FEAT-RT-187: the game's Fanatec thread alone sends these; it waits and tries again.
+  static FanatecVibrationPace pace;
+  if (!pace.Turn(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count())) return PAD_ERROR_BUSY;
  }
 
  const bool forwarded = static_cast<int>(a) == PAD_WHEEL_HANDLE && (b == 0x30 || b == 0x34) && c > 0x10000 && d >= 2 && d <= 64 &&

@@ -19,6 +19,8 @@ release here and `Version.cs` disagree.
   the new button "Check game files" compares samples from every file in a few seconds, or on request all of them (SHA-256).
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
+* FEAT-RT-187: "Game sees" has two more Fanatec models for GT7: the GT DD Pro, with the game's own vibration on top of the force, and
+  the CSL Elite. Each has its own name and button page in the game. Picking one sets the Vibration slider (20% for a GT DD Pro); moving the slider now counts while the game runs.
 * FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
   the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
   keeps it. About > Developer mode turns it off again.

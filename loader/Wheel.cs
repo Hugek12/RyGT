@@ -49,11 +49,18 @@ namespace RyGT
 
         // FEAT-RT-031: the models the game can be told it has (wheel settings "Present"); the game
         // uses that model's own force feedback driver and button layout.
-        public static readonly string[] PresentNames = { "Fanatec direct drive", "Logitech G29", "Thrustmaster T300RS (experimental)", "MOZA (experimental)" };
-        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d", "346e:0004" };
+        public static readonly string[] PresentNames = { "Fanatec direct drive", "Logitech G29", "Thrustmaster T300RS (experimental)",
+                                                         "Fanatec GT DD Pro (vibration)", "Fanatec CSL Elite", "MOZA (experimental)" };
+        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d", "0eb7:0e07", "0eb7:0e04", "346e:0004" };
         // FEAT-RT-177: only GT7 1.73 has it, so it is offered there alone.
-        internal const int PresentMoza = 3;
-        internal static string[] PresentNamesFor(bool moza) { return moza ? PresentNames : PresentNames.Take(PresentMoza).ToArray(); }
+        internal const int PresentGtDdPro = 3, PresentCslElite = 4, PresentMoza = 5;
+        /// FEAT-RT-187: GT Sport is offered the first three, GT7 also the Fanatec models it has a name and a button page of its own for.
+        internal static string[] PresentNamesFor(bool gt7, bool moza) { return PresentNames.Take(moza ? PresentNames.Length : gt7 ? PresentMoza : PresentGtDdPro).ToArray(); }
+        /// The strength of the game's vibration that suits a model: the game sends it to a MOZA and a GT DD Pro only. A GT DD Pro gets it
+        /// about ten times as strong from the game (measured: up to full force).
+        internal static int VibrationForModel(int present) { return present == PresentMoza ? 200 : present == PresentGtDdPro ? 20 : 0; }
+        /// Above 100% a GT DD Pro's vibration is far too much; a MOZA's begins much weaker.
+        internal static int VibrationMaximum(int present) { return present == PresentMoza ? 400 : 100; }
         internal const string T300ModeHint = "For the T300RS profile, keep the physical wheel in PS3/PC mode.";
 
         // FEAT-RT-176: the model that suits the picked wheel. A Logitech and a T300RS are what they are, so the game's buttons
@@ -840,7 +847,7 @@ namespace RyGT
                 if (index >= 0) Present = index;
             }
             // A file from before this setting.
-            if (!settings.ContainsKey("ffbvibration")) Vibration = Present == PresentMoza ? 200 : VibrationFor(Choice);
+            if (!settings.ContainsKey("ffbvibration")) Vibration = Math.Max(VibrationForModel(Present), VibrationFor(Choice));
         }
 
         Dictionary<string, string> ReadWheelSettings()

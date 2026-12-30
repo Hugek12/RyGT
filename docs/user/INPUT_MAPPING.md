@@ -123,13 +123,13 @@ Optional, beside the game executable, with `Key = Value` lines:
 | `PedalMax` | 65535 | Pedal value reported at full press. |
 | `PedalDeadzone` | 2 | Percent of pedal travel ignored at the released end (0-20), so a noisy pedal rests at 0. |
 | `AngleUnit` | `deg` | Unit of the reported steering angle (`deg` or `rad`). |
-| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec direct-drive base, `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
+| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec direct-drive base, `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite; GT7 1.73 only: `346e:0004` a MOZA. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
 | `Capability` | 0 | Steering-wheel capability bits reported to the game. |
 | `FfbGain` | 100 | Force feedback strength in percent (0-200). |
 | `FfbInvert` | 0 | 1 reverses the direction of constant forces. |
 | `FfbDamping` | 10 | Damping against the wheel's speed, in percent (0-100), added to the constant force; raise it if the wheel oscillates on straights or when parked. With the smooth force (a Fanatec wheel, and MOZA), FfbGain above 100 does not raise it. |
 | `FfbDetail` | 0 | Extra force for quick changes such as kerbs and bumps, in percent (0-200); the steady force is unchanged. |
-| `FfbVibration` | 200 | GT7 1.73 with MOZA (the launcher sets 200 when you pick a MOZA and 0 for any other wheel): strength of the game's vibration stream (engine and road rumble), in percent (0-400); 200 is gain 2, 0 turns it off. |
+| `FfbVibration` | 200 | GT7 with a GT DD Pro or (1.73) a MOZA in `Present`: strength of the game's vibration (road, kerbs, grass), in percent (0-400; the launcher's slider ends at 100 for a GT DD Pro); 200 is gain 2, 0 turns it off. The launcher sets 200 for a MOZA, 20 for a GT DD Pro (the game sends it about ten times as strong) and 0 for any other. |
 | `FfbRestart` | 0 | 1 starts the constant force again 20 times a second, for wheels that stop an endless force by themselves. |
 | `FfbSmoothing` | 50 | GT7 only: joins the steps in the game's force, in percent (0-100). 50 runs to each new force over one step of the game, about a hundredth of a second; 0 plays the forces as they come. |
 | `FfbFeel` | 0 | GT7 only, with a Fanatec wheel in `Present`: lets the end of the grip be felt, in percent (0-100). When the rear begins to slide the wheel pulls into the slide, when the front runs out of grip it goes light. 0 is the game's force alone. |
