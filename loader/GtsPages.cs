@@ -740,7 +740,7 @@ namespace RyGT
             Action read = delegate // FEAT-GT7-1311: the third is one of the saved variables, which the Advanced page may have changed
             {
                 reading = true;
-                try { renderer.SelectedIndex = !ReadSetting("GPU", "native_renderer", true) ? 0 : RendererThreads.Chosen(SettingsOf(GameKind.GTSport).Env) == true ? 2 : 1; }
+                try { renderer.SelectedIndex = !ReadSetting("GPU", "native_renderer", true) ? 0 : RendererThreads.Chosen(SettingsOf(GameKind.GTSport).Env) ? 2 : 1; }
                 finally { reading = false; }
             };
             read();
@@ -756,8 +756,7 @@ namespace RyGT
                     bool several = renderer.SelectedIndex == 2;
                     if (several || s.Env.Any(e => e.Name == RendererThreads.Name))
                     {
-                        if (several) VrDetail.Write(s.Env, RendererThreads.Name, RendererThreads.Several);
-                        else s.Env.RemoveAll(e => e.Name == RendererThreads.Name);
+                        RendererThreads.Write(s.Env, several);
                         s.Save();
                     }
                     refreshSceneChoice();
