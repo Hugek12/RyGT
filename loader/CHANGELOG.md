@@ -25,6 +25,7 @@ release here and `Version.cs` disagree.
 * FEAT-GT7-1222: GT7's Graphics page: "Hidden objects", a switch for what wet roads mirror.
 * FEAT-GT7-917: GT7 US 1.73 can show menus in Thai. Choose Thai on the Display page and run Set up once.
   GT7 also accepts Thai letters in local player names up to 16 UTF-8 bytes.
+* FEAT-GT7-1291: "Hide driver" and "Hide steering wheel" are switches on GT7's Graphics page (`SHADGT_GT7_HIDE_DRIVER`, `SHADGT_GT7_HIDE_WHEEL`), on the monitor and in VR, both off by default.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
 * FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
   when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals

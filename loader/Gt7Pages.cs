@@ -23,6 +23,43 @@ namespace RyGT
         /// GT7's Display, Graphics, Controls, Online and Account pages, as ryGT7's launcher had them (the
         /// Game, Shaders, About and Advanced pages are both games'; RyGTLoader.cs). Returns what to run
         /// after Rowify (the Graphics rows it replaced are shown or hidden again).
+        /// FEAT-GT7-1291: 1 leaves the player's own driver or steering wheel out (FEAT-GT7-1290, GT7 1.73), with a headset and without one.
+        internal const string HideDriver = "SHADGT_GT7_HIDE_DRIVER", HideWheel = "SHADGT_GT7_HIDE_WHEEL";
+
+        void BuildCockpit(TableLayoutPanel graphicsPage)
+        {
+            var cockpit = Section(graphicsPage, "Cockpit");
+            var driver = new ToggleRow { Name = HideDriver, Text = "Hide driver", NoLine = true, AccessibleName = "Hide driver" };
+            cockpit.Controls.Add(driver);
+            var wheel = new ToggleRow { Name = HideWheel, Text = "Hide steering wheel", NoLine = true, AccessibleName = "Hide steering wheel" };
+            cockpit.Controls.Add(wheel);
+            cockpit.Controls.Add(Hint("Leaves out the driver's body and hands, or the steering wheel, in your own car, on the monitor and in VR. The other cars keep theirs. Also gone when you see your car from outside. Needs GT7 1.73. Takes effect when the game starts."));
+            bool reading = false;
+            Action read = delegate
+            {
+                reading = true;
+                try
+                {
+                    var env = SettingsOf(GameKind.GT7).Env;
+                    driver.Checked = VrDetail.Read(env, HideDriver, 0) == 1;
+                    wheel.Checked = VrDetail.Read(env, HideWheel, 0) == 1;
+                }
+                finally { reading = false; }
+            };
+            Action<string, bool> write = delegate (string name, bool on)
+            {
+                if (reading) return;
+                var s = SettingsOf(GameKind.GT7);
+                VrDetail.Write(s.Env, name, on ? 1 : 0);
+                try { s.Save(); }
+                catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
+            };
+            read();
+            graphicsPage.VisibleChanged += delegate { if (graphicsPage.Visible) read(); }; // the Advanced page may have changed them
+            driver.CheckedChanged += delegate { write(HideDriver, driver.Checked); };
+            wheel.CheckedChanged += delegate { write(HideWheel, wheel.Checked); };
+        }
+
         Action BuildGt7Pages(TableLayoutPanel graphicsPage, TableLayoutPanel pro, TableLayoutPanel upscaling, TableLayoutPanel frameGen)
         {
             // ---- Graphics
@@ -419,6 +456,7 @@ namespace RyGT
             fpsNote.Visible = RaceFrameRates[fpsLock.SelectedIndex] > 60;
             // Texture sharpness, shadows, reflections and spectators: the Picture card both games share.
             AddPictureSettings(graphicsPage, GameKind.GT7);
+            BuildCockpit(graphicsPage); // FEAT-GT7-1291
             // Shader cache size (GPU.driver_cache_gb, GPU.driver_cache_unlimited; the game gets it as
             // RYGT_DRIVER_CACHE_MAX_MB): the renderer's saved GPU shader cache, like NVIDIA's own
             // setting. 0 turns it off; a bigger cache keeps more cars and tracks compiled, and is saved
