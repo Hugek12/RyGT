@@ -1425,9 +1425,13 @@ bool Instance::CreateDevice() {
     // the command thread submits for both.
     // PERF-GT7-329: both are used by default where they were tried: GT7 on a monitor, bindless, NVIDIA (1.71 and 1.73).
     // PERF-SGT-566: and on Intel Arc, tried on an RTX 4070 taken for an A750: on a wet Tsukuba a frame took 9 ms, not 15.
+    // PERF-SGT-571: and on AMD, tried on a Radeon 610M on Windows: over an hour of GT7 without a lost card.
     g_compute_queues_by_default = VideoCore::CurrentTitleDefaults().compute_queues && Common::BindlessOn() &&
                                   (driver_id == vk::DriverId::eNvidiaProprietary ||
-                                   driver_id == vk::DriverId::eIntelProprietaryWindows) &&
+                                   driver_id == vk::DriverId::eIntelProprietaryWindows ||
+                                   driver_id == vk::DriverId::eAmdProprietary ||
+                                   driver_id == vk::DriverId::eAmdOpenSource ||
+                                   driver_id == vk::DriverId::eMesaRadv) &&
                                   beside != ~0u;
     const char lanes = AsyncCompute::Asked();
     second = SecondQueueMode() != 0 && lanes != '4';
