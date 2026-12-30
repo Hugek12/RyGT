@@ -169,7 +169,7 @@ struct Profile {
     /// FIX-SGT-552: no reads of one vertex's inputs (NVIDIA before Turing): SnapWholeInputsPass.
     bool snap_whole_inputs{};
     bool needs_lds_barriers{};
-    /// FIX-188: #65's Intel Arc translation (memory-only compute barriers, 64-bit shared memory
+    /// FIX-188: #65's Intel Arc translation (32-wide compute, 64-bit shared memory
     /// as two 32-bit halves); other GPUs keep the translation they had before it.
     bool intel_arc_workarounds{};
     bool needs_buffer_offsets{};

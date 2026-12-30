@@ -868,6 +868,29 @@ private:
         u64 color_frame = ~u64{0};
         u64 depth_fill = 0; ///< the write clock of the last fill of the game's depth they have followed
     } smooth_mirror;
+    /// FIX-SGT-562: colours with the depth's samples, on graphics cards that cannot mix them.
+    struct RaisedPictures {
+        struct Set {
+            std::array<vk::Format, 8> formats{}; ///< eUndefined: the game's own picture is drawn into
+            u32 width = 0, height = 0, samples = 0;
+            std::array<std::unique_ptr<Native::Rhi::Image>, 8> images{};
+            std::array<vk::UniqueImageView, 8> views{};
+        };
+        struct Seed {
+            vk::Format format;
+            vk::SampleCountFlagBits samples;
+            vk::UniquePipeline pipeline; ///< copies the game's picture into every sample
+        };
+        std::vector<Set> sets; ///< kept: a pass names its set by number
+        vk::UniqueDescriptorSetLayout set_layout;
+        vk::UniquePipelineLayout layout;
+        std::vector<Seed> seeds;
+    } raised_pictures;
+    static constexpr u16 RaisedFlag = 0x100; ///< in RenderState::smooth, beside the samples
+    vk::Pipeline RaisedSeed(vk::Format format, vk::SampleCountFlagBits samples);
+    u16 RaisedSetFor(const std::array<vk::Format, 8>& formats, u32 width, u32 height, u32 samples);
+    u16 PrepareRaised(Targets& targets, const GraphicsPipeline& pipeline);
+    void AttachRaised(const RenderState& state, std::span<vk::RenderingAttachmentInfo> colors) noexcept;
     bool MakeSmoothMirror(u32 samples);
     void SeedSmoothMirror(vk::ImageView game);
     /// After a draw of the game's that made a level of the mirror: made anew, softer.
