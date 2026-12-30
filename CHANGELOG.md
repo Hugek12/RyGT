@@ -5,6 +5,7 @@ log and the existing documentation.
 
 ## Unreleased
 
+* FIX-SGT-573: AMD cards get their work in smaller batches: 64 commands at most instead of 512. A player whose AMD card kept crashing reports no more crashes with it. It may cost some speed, which has not been measured. `SHADGT_BATCH_COMMANDS=512` brings back what was before.
 * PERF-SGT-571: GT7 on AMD cards uses the card's compute queues beside its graphics queue, as on NVIDIA and Intel Arc (with bindless). A Radeon 610M ran GT7 with them for over an hour without losing the card. `SHADGT_ASYNC_COMPUTE=0` and `SHADGT_VR_PARTICLE_QUEUE=0` bring back what was before.
 * PERF-SGT-566: GT7 on Intel Arc uses the card's compute queues beside its graphics queue, as on NVIDIA. On an RTX 4070 taken for an Arc A750, a frame on a wet Tsukuba took 9 ms instead of 15, and far fewer frames came late. The game's draws are recorded into a list of their own there now, which one of the queues needs. `SHADGT_ASYNC_COMPUTE=0`, `SHADGT_VR_PARTICLE_QUEUE=0` and `SHADGT_INTEL_MAIN_LIST=1` bring back what was before.
 * FIX-GT7-1284: GT7 in a headset: races are no longer black on a Radeon RX 7900 XTX, as reported there: pipelines ask for block rates (`VK_KHR_fragment_shading_rate`) only when `SHADGT_VR_RATES` uses them, which it does not by default. The driver builds the pipelines of the headset once more for it.
