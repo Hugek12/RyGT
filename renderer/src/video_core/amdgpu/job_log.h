@@ -13,14 +13,13 @@
 #include <intrin.h>
 
 #include "common/types.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native.h"
 
 namespace AmdGpu::JobLog {
 
 struct Row {
     u64 pushed, begin, end;
-    u64 what; ///< a compute job's program; a chunk's draws; a draw: the stage of slow_turns.h it was recorded in
+    u64 what; ///< a compute job's program; a chunk's draws
     u32 frame;
     s16 queue; ///< a chunk: that stage
     char kind; ///< c compute, d draw, s shared pass, l label, o other, # chunk
@@ -49,13 +48,6 @@ inline void Pushed(u32 lane, u64 number) noexcept {
     row.pushed = __rdtsc(), row.lane = u8(lane);
     g_log->jobs[lane][number % Rows] = row;
 }
-inline u32 Stage() noexcept {
-#ifdef RYGT_SLOW_TURNS
-    return SlowTurns::g_stage.load(std::memory_order_relaxed);
-#else
-    return 0;
-#endif
-}
 inline u64 Now() noexcept {
     return g_log ? __rdtsc() : 0;
 }
@@ -63,12 +55,11 @@ inline void Ran(u32 lane, u64 number, u64 begin) noexcept {
     if (!g_log) return;
     Row& row = g_log->jobs[lane][number % Rows];
     row.begin = begin, row.end = __rdtsc();
-    if (row.kind == 'd') row.what = Stage();
 }
 inline void Chunk(u32 who, u32 draws, u64 begin) noexcept {
     if (!g_log || !g_on.load(std::memory_order_relaxed)) return;
     if (const u32 at = g_log->used.fetch_add(1, std::memory_order_relaxed); at < Rows) {
-        g_log->chunks[at] = {.pushed = 0, .begin = begin, .end = __rdtsc(), .what = draws, .frame = g_next.frame, .queue = s16(Stage()), .kind = '#', .lane = u8(who)};
+        g_log->chunks[at] = {.pushed = 0, .begin = begin, .end = __rdtsc(), .what = draws, .frame = g_next.frame, .kind = '#', .lane = u8(who)};
     }
 }
 /// The command thread, at a new picture.

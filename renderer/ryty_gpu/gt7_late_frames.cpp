@@ -26,7 +26,6 @@
 #include "ryty_gpu/ryty_replay_record.h"
 #include "ryty_gpu/ryty_vr.h"
 #include "ryty_gpu/ryty_vr_places.h"
-#include "video_core/amdgpu/picture_clock.h"
 
 namespace Vulkan::Gt7LateFrames {
 namespace {
@@ -256,7 +255,6 @@ u64 PS4_SYSV_ABI TakeHook(u8* queue, void* out) {
     const bool race = Gt7RaceRate::Refreshes() > 60 && RytyVr::SceneRuns();
     const bool ahead = Wanted() == Mode::Turns ? g_turns.Next(race) : race;
     g.ahead.store(ahead, std::memory_order_relaxed);
-    PICTURE_CLOCK(Submitted(ahead));
     std::scoped_lock lock{g.mutex};
     g.book.Submits(ahead);
     return result;
@@ -268,14 +266,12 @@ u64 PS4_SYSV_ABI BuildHook(void* loop, void* entry) {
         if (!g.book.BuilderMayGoOn()) {
             const auto from = Clock::now();
             g.cv.wait_for(lock, std::chrono::seconds(kLongestWait + 1), [] { return g.book.BuilderMayGoOn(); });
-            PICTURE_CLOCK(RenderWaited(Clock::now() - from));
             if (Wanted() == Mode::Turns) {
                 g_turns.builder_waits.fetch_add(
                     static_cast<u64>(std::chrono::nanoseconds(Clock::now() - from).count()), std::memory_order_relaxed);
             }
         }
     }
-    if (g.ahead.load(std::memory_order_relaxed)) SLOW_TURN(GameBuild); // (behind the wait: the build itself begins later)
     return g.build(loop, entry);
 }
 
@@ -396,9 +392,7 @@ bool TakeEarlyEnd() {
         return RytyVr::TakeEarlyFrameEnd();
     }
     std::scoped_lock lock{g.mutex};
-    const bool early = g.book.TakeEarly();
-    if (early) PICTURE_CLOCK(Decoded());
-    return early;
+    return g.book.TakeEarly();
 }
 
 void EndRecorded(Rasterizer& rasterizer) {
@@ -427,7 +421,6 @@ void EndOnGpu() {
         std::scoped_lock lock{g.mutex};
         g.book.CardDone();
     }
-    PICTURE_CLOCK(CardDone());
     g.cv.notify_all();
 }
 

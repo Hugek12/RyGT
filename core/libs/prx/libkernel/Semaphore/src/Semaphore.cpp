@@ -24,9 +24,6 @@ bool WakesAll() {
   const char* env = std::getenv("RYGT_SEMA_WAKE_ALL");
   return env != nullptr && env[0] == '1';
  }();
-#ifdef RYGT_RUNTIME_TURNS
- if (TimedWait::TestTurn(23)) return true;
-#endif
  return all;
 }
 

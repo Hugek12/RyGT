@@ -546,13 +546,6 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
             } else {
                 kind = size <= small_bytes ? BufferArea::Small : BufferArea::Sized;
                 if (kind == BufferArea::Small && GpuWroteLately(frame, base, size)) {
-#ifdef RYGT_SLOW_TURNS
-                    if (AmdGpu::SlowTurns::LookupsAsBefore()) {
-                        kind = BufferArea::NoKind;
-                        areas.Count(Native::MemoAreaOldWrote);
-                        return false;
-                    }
-#endif
                     kind = BufferArea::Sized; // PERF-SGT-580: not copied, so bound as a larger one (644 a picture went the full way)
                 }
             }

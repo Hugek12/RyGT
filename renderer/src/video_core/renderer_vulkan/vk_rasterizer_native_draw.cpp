@@ -7665,7 +7665,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
     // FEAT-SGT-095: whether the next draw can repeat this one: nothing of the above but the ordinary was
     // done for it, and it went on in, or began, a pass whose writes are noted.
-    if (Native::RepeatDrawsOn() SLOW_TURN_AND(!AmdGpu::SlowTurns::DrawsAsBefore())) {
+    if (Native::RepeatDrawsOn()) {
         const auto* const versions = r.liverpool->DrawRegVersions();
         const auto* const last_fs = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         const u64 last_hash = last_fs ? last_fs->pgm_hash : 0;

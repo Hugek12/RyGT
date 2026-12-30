@@ -54,8 +54,6 @@
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
-#include "video_core/amdgpu/picture_clock.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_rewind.h"
 #include "video_core/amdgpu/pm4_type0.h"
@@ -666,9 +664,9 @@ void Liverpool::ChooseCullLane() {
         const char* lane = std::getenv("SHADGT_VR_FAST_LANE");
         return env && env[0] == '1' && !(lane && lane[0] == '0');
     }();
-    if (!(asked SLOW_TURN_OR(SlowTurns::Is(SlowTurns::CullAhead) || fast_cull != 0)) || curr_qid <= 0 || curr_qid >= 32) return;
+    if (!asked || curr_qid <= 0 || curr_qid >= 32) return;
     const bool wanted = u32(curr_qid) == Vulkan::AsyncCompute::cull_queue.load(std::memory_order_relaxed) && !early_fences_mode &&
-                        !draw_pipe->HasStage() && Vulkan::RytyVr::SceneRuns() && Vulkan::RytyVr::Ab::Side('f') SLOW_TURN_AND(asked || SlowTurns::Is(SlowTurns::CullAhead));
+                        !draw_pipe->HasStage() && Vulkan::RytyVr::SceneRuns() && Vulkan::RytyVr::Ab::Side('f');
     if (wanted && fast_cull != u32(curr_qid)) {
         fast_after = std::max(fast_after, draw_pipe->PushedJobs()); // not before what this queue left in the other lane
         fast_cull = curr_qid;
@@ -680,7 +678,7 @@ void Liverpool::ChooseCullLane() {
 // PERF-SGT-516: what stands behind an open section ends it. One call for one: Record and SyncRecorder are small enough
 // to be inlined into the packets' functions, and must stay so.
 void Liverpool::PushBehind(Common::UniqueFunction<void>&& work) {
-    CutSection(__builtin_return_address(0));
+    CutSection();
     draw_pipe->Push(std::move(work));
 }
 void Liverpool::PushCommand(Common::UniqueFunction<void>&& work) {
@@ -699,7 +697,6 @@ void Liverpool::Record(Common::UniqueFunction<void>&& work, const char* reason) 
     if (draw_pipe) {
         DrawPipe::SetPushTag(reason ? reason : "record"); // DIAG-069
         if (InFastLane()) {
-            UrgentJob(); // (PERF-SGT-516)
             draw_pipe->PushFast(std::move(work), fast_after);
             return;
         }
@@ -1198,14 +1195,12 @@ void Liverpool::InitLead() {
 }
 
 /// How long after a new pipeline each command buffer is read ahead on a monitor, ms (command thread only).
-/// SHADGT_READ_AHEAD_TURNS compares several in turns.
 int read_ahead_window = 5000;
-bool read_ahead_in_turns = false;
 /// PERF-GT7-912: in GT7's races on a monitor, too, only the miss itself starts a reading. New pipelines come all the time
 /// there, so nearly every command buffer was read twice: 1.1 ms a picture of the command thread, and with two recorders
 /// 0.40 +- 0.03 ms of the picture (Sugo, rain, 10 cars, in turns of 16 pictures).
 static void ReadAheadFrame() {
-    if (read_ahead_in_turns || Common::VrAsked()) return;
+    if (Common::VrAsked()) return;
     read_ahead_window = Vulkan::RytyVr::SceneRuns() ? 0 : 5000; // (without a headset: a race of GT7)
 }
 
@@ -2523,12 +2518,6 @@ void Liverpool::Process(std::stop_token stoken) {
 
             auto& queue = mapped_queues[curr_qid];
 
-#ifdef RYGT_SLOW_TURNS
-            if (SlowTurns::Is(SlowTurns::NextBefore)) { // DIAG-SGT-531: a lock for each, as it was
-                std::scoped_lock lock{queue.m_access};
-                if (queue.submits.empty()) continue;
-            }
-#endif
             if (!queue.decoding) { // PERF-SGT-554: only this thread takes them out
                 if (queue.queued.load(std::memory_order_acquire) == 0) continue;
                 std::scoped_lock lock{queue.m_access};
@@ -3006,7 +2995,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         });
         if (yield_packets && ++gfx_packets_since_yield >= yield_packets) {
             gfx_packets_since_yield = 0;
-            if (ComputeQueued() SLOW_TURN_OR(SlowTurns::Is(SlowTurns::NextBefore))) YIELD_GFX();
+            if (ComputeQueued()) YIELD_GFX();
         }
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -3143,7 +3132,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             case PM4ItOpcode::ClearState: {
                 regs.SetDefaults();
-                LIST_COUNT(Wrote(0, Regs::NumRegs)); // DIAG-SGT-522
                 regs_dirty.MarkAll();
                 pipeline_regs_written = true;
                 seen_regs.written = true; // FEAT-SGT-080
@@ -4333,13 +4321,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 lookahead_outer.push_back(lookahead_dcb);
                 const auto outer_ib = CurrentDecodeIb(); // DIAG-063
                 SetCurrentDecodeIb(indirect_buffer->Address<const u32>(), indirect_buffer->ib_size);
-                [[maybe_unused]] const u32 outer_list = [&]() -> u32 { // DIAG-SGT-522
-#if defined(RYGT_REPLAY) && !defined(RYGT_REPLAY_TRAIN)
-                    return ListCount::Begin(indirect_buffer->ib_size);
-#else
-                    return 0;
-#endif
-                }();
                 auto task = ProcessGraphics(
                     {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
                 // PERF-GTS-383 (SHADGT_DIRECT_NESTED_RESUME=1): GT Sport calls each command
@@ -4365,7 +4346,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     mapped_queues[GfxQueueId].nest.pop_back();
                 }
                 SetCurrentDecodeIb(outer_ib.first, outer_ib.second);
-                LIST_COUNT(End(outer_list));
                 // FIX-054: a finished coroutine's frame stays allocated until destroyed. GT Sport
                 // calls thousands of indirect buffers a second, and their 3 KB frames filled the
                 // heap (over 20 GB in a race, then "out of memory").
@@ -4711,7 +4691,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
     if (OnlyRain(acb)) {
         asc_lanes[(vqid + 1) & 63] = Vulkan::AsyncCompute::RainLane;
     }
-    if constexpr (!is_indirect) PICTURE_CLOCK(TakesUp(vqid + 1));
 
     struct IndirectPatch {
         const PM4Header* header;
@@ -5224,8 +5203,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const u64 release_number = ++releases;
             RYVR_TIME('k', release_number);
             RYVR_TIME('l', u64(vqid + 1) << 48 | release.Address<VAddr>());
-#elif defined(RYGT_SLOW_TURNS)
-            u64 release_number = 0;
 #else
             constexpr u64 release_number = 0;
 #endif
@@ -5249,9 +5226,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             } else if (release.Address<VAddr>() == asc_last_labels[(vqid + 1) & 63]) {
                 lane_now = 0;
             }
-#ifdef RYGT_SLOW_TURNS
-            release_number = PictureClock::NewAnswer(vqid + 1, u32(lane_now) | (draw_pipe && InFastLane() ? 256u : 0u));
-#endif
             // PERF-031: signaled in order behind the recorded work.
             RecordLabelWrite(
                 release.data_sel != DataSelect::GdsMemStore ? release.Address<VAddr>() : 0,
@@ -5259,7 +5233,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 of_this_queue([this, release, pipe_id, release_number] {
                     const auto* release_mem = &release;
                     RYVR_TIME('j', release_number);
-                    PICTURE_CLOCK(AnswerRecorded(release_number));
                     const bool deferred =
                         rasterizer && release.data_sel != DataSelect::GdsMemStore &&
                         rasterizer->DeferFenceSignal(
@@ -5291,7 +5264,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                                 if (num_bytes != 0) {
                                     WriteDeferredFence(release.Address<void*>(), &value, num_bytes);
                                 }
-                                PICTURE_CLOCK(AnswerTold(release_number));
                                 if (release.int_sel != InterruptSelect::None) {
                                     Platform::IrqC::Instance()->Signal(
                                         static_cast<Platform::InterruptId>(pipe_id));
@@ -5303,7 +5275,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                     if (deferred) {
                         return;
                     }
-                    PICTURE_CLOCK(AnswerTold(release_number));
                     if (rasterizer) {
                         rasterizer->OnFence(Vulkan::Rasterizer::DrainSource::AscReleaseMem);
                     }
@@ -5749,7 +5720,6 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
 
     const auto vqid = gnm_vqid - 1;
     NoteAscEpoch(); // PERF-095
-    PICTURE_CLOCK(Rung(gnm_vqid));
     const auto& task = ProcessCompute(acb, vqid);
     {
         std::scoped_lock lock{queue.m_access};

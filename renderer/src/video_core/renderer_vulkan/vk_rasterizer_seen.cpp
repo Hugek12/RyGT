@@ -29,7 +29,6 @@
 #include "common/lean_switch.h"
 #include "video_core/amdgpu/draw_identity.h"
 #include "video_core/amdgpu/read_ahead_states.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/state_blocks.h"
 #include "video_core/renderer_vulkan/seen_plan.h"
 #include "video_core/renderer_vulkan/stage_contents.h"
@@ -1259,11 +1258,7 @@ bool Rasterizer::SeesIndirect() {
         const char* const v = std::getenv("SHADGT_SEEN_INDIRECT");
         return !(v && v[0] == '0') && SeenPlanMode() != 0 && SeenPlanMode() != 2; // (2: a state has two numbers)
     }();
-#ifdef RYGT_SLOW_TURNS
-    return on && !AmdGpu::SlowTurns::SmallAsBefore(); // DIAG-SGT-531
-#else
     return on;
-#endif
 }
 
 u32 Rasterizer::SeenPlanParts() {
@@ -1343,11 +1338,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     const bool ask_ahead = next_once([] {
         const char* const v = std::getenv("SHADGT_SEEN_NEXT");
         return !(v && v[0] == '0');
-    })
-#ifdef RYGT_SLOW_TURNS
-        && !AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::NextBefore) // DIAG-SGT-531
-#endif
-        ;
+    });
     if (ask_ahead) t.AskFor(regs);
     // An untagged draw (from a call site without an identity stub) gets a stand-in tag: the last
     // tagged draw's tag and how many draws came after it. Stable while the game's draw order is;
@@ -1435,17 +1426,9 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     const u64 state = !indirect ? state_by(lean_blocks) : Mix(state_by(lean_blocks), u64{indirect->vertex_sgpr_offset} << 32 | indirect->instance_sgpr_offset | 1ull << 63);
     const u64 unmaps_before = g_guest_unmaps.load(std::memory_order_seq_cst); // PERF-SGT-534 (before the epoch: see `record`)
     const u64 epoch = pipeline_cache.SelectionEpoch() << 32 ^
-#ifdef RYGT_SLOW_TURNS
-                      (AmdGpu::SlowTurns::SeenAsBefore() ? unmaps_before : g_code_unmaps.load(std::memory_order_seq_cst));
-#else
                       g_code_unmaps.load(std::memory_order_seq_cst);
-#endif
     // PERF-SGT-533: by its registers as well (state_weight 1), and without a branch: with one this function would lose its speed profile.
-#ifdef RYGT_SLOW_TURNS
-    const u64 weight = AmdGpu::SlowTurns::SeenAsBefore() ? 0 : t.state_weight; // DIAG-SGT-531
-#else
     const u64 weight = t.state_weight;
-#endif
     const u32 b = u32(((tag + state * weight) * 0x9E3779B97F4A7C15ull) >> 51) & (SeenBuckets - 1);
     auto& bucket = t.buckets[b];
     auto& states = both_states && lean_blocks ? bucket.block_state : bucket.state;
@@ -1573,11 +1556,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         }
     }
     SeenRecord* elsewhere = nullptr;
-    if (plan_way == SeenWays && lean_tables && second_look && !both_states
-#ifdef RYGT_SLOW_TURNS
-        && !AmdGpu::SlowTurns::SmallAsBefore() // DIAG-SGT-531
-#endif
-    ) {
+    if (plan_way == SeenWays && lean_tables && second_look && !both_states) {
         const SeenContent& content = by_content_of(state);
         for (u32 w = 0; w < SeenWays; ++w) {
             if (content.state[w] != state || content.record[w] == 0) continue;

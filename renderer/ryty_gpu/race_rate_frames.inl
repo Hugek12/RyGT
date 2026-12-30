@@ -200,9 +200,7 @@ Clock::time_point Refresh(Clock::time_point due) {
         g_renderer_ready = false;
         lock.unlock();
         // PERF-SGT-501: not too close behind the last one, or two pictures travel as a pair (GT7).
-        PICTURE_CLOCK(Tell());
         if (const auto even = Vulkan::Gt7LateFrames::EvenRefresh(due); even > due) {
-            PICTURE_CLOCK(Add(::AmdGpu::PictureClock::Held, even - due));
             if (const auto now = Clock::now(); now < even) {
                 Common::AccurateSleep(even - now, nullptr, false);
             }
@@ -238,8 +236,6 @@ float BeginUpdate() {
     if (rate == NormalRate) {
         return 0;
     }
-    PICTURE_CLOCK(UpdateBegins());
-    SLOW_TURN(GameUpdate);
     g_length = g_pace.Update();
     return Gt7RaceRate::StepsATick(g_length);
 }
@@ -294,7 +290,6 @@ u64 PS4_SYSV_ABI WaitHook(s32 refreshes, u64 since) {
     const auto refresh = g_refresh.load(std::memory_order_acquire);
     const auto begun = std::max(refresh, done);
     if (!own) {
-        PICTURE_CLOCK(UpdateDone(done <= refresh));
 #ifdef RYGT_REPLAY
         if (const double fixed = Vulkan::ReplayRecord::PictureTime(); fixed != 0) { // DIAG-SGT-522: however long it takes to record it
             g_pace.Picture(fixed, 0.001, true);
@@ -326,7 +321,6 @@ void PS4_SYSV_ABI PutHook(u8* mailbox, u8** packet) {
 
 // The render thread. It alone sets the effects' times.
 bool PS4_SYSV_ABI TakeHook(u8* mailbox, u8** packet) {
-    PICTURE_CLOCK(RenderAsks());
     {
         // Unless a picture waits for it, the refresh for the next one can come, and it begins once all of the
         // picture's updates are done. The game's own wait for a packet follows: that one also ends with the game.
@@ -345,8 +339,6 @@ bool PS4_SYSV_ABI TakeHook(u8* mailbox, u8** packet) {
         g_picture_ready = false;
     }
     g_update_turn.notify_one();
-    PICTURE_CLOCK(RenderTakes(OwnRate()));
-    if (OwnRate()) SLOW_TURN(GameRender);
     const auto share = g_pictures.Picture(Read<u64>(*packet + g_frames.packet_number),
                                           static_cast<u64>(std::max(Read<s32>(*packet + g_frames.packet_divisor), 0)));
     if (!share) {

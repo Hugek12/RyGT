@@ -676,16 +676,6 @@ private:
     std::vector<ImageEntry*>& QueueToTake() noexcept;
     std::vector<ImageEntry*> uploaded_behind; ///< upload_mutex: due again once the writes are filed (UploadBehindAgain)
     void NoteBehind(ImageEntry& entry, bool behind);
-    /// DIAG-SGT-518 (SHADGT_TINY_LIGHTS_LOG=1): what the driver's two 4x4 light textures are filled with, as memory holds it and
-    /// as the card copies it.
-    void LogTinyLight(Rhi::CommandList& list, const ImageEntry& entry, const Rhi::Buffer* bytes, u64 offset, u8 kind, bool zero);
-    struct TinyLight {
-        std::unique_ptr<Rhi::Buffer> copy;
-        VAddr address = 0;
-        u64 frame = 0;
-        u32 number = 0;
-    };
-    std::vector<TinyLight> tiny_lights;
     /// FIX-SGT-140: uploads left out when device memory ran out, due again from the next frame
     /// on (upload_mutex, like pending_uploads).
     std::vector<ImageEntry*> retry_uploads;
@@ -979,7 +969,7 @@ inline bool RepeatDrawsOn() {
     READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
-        return v && *v ? v[0] >= '1' && v[0] <= '3' : Common::RecordersAsked() > 1;
+        return v && *v ? v[0] >= '1' && v[0] <= '3' : Common::RecordersAsked() > 1 && !Common::recorders_refused.load();
     });
     return on;
 }
@@ -988,7 +978,7 @@ inline bool RepeatDrawsOfAnyState() {
     READ_ONCE(bool, on_once);
     return on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
-        return v && *v ? v[0] == '2' || v[0] == '3' : Common::RecordersAsked() > 1;
+        return v && *v ? v[0] == '2' || v[0] == '3' : Common::RecordersAsked() > 1 && !Common::recorders_refused.load();
     });
 }
 /// PERF-SGT-583 (SHADGT_REPEAT_DRAWS=3): outside of shared passes too, where the pass has a depth picture.

@@ -69,7 +69,6 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/amdgpu/cb_db_extent.h"
-#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/frame_turns.h"
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/regs_color.h"

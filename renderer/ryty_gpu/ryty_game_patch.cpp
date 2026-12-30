@@ -16,7 +16,6 @@
 #include "common/scope_exit.h"
 #include "ryty_gpu/gt7_car_sign.h"
 #include "video_core/amdgpu/draw_identity.h" // FEAT-SGT-079 (free80)
-#include "video_core/amdgpu/picture_clock.h" // DIAG-SGT-531
 #include "video_core/renderer_vulkan/smooth_mirror.h" // FEAT-SGT-511
 #include "ryty_gpu/draw_identity_stub.h"     // FEAT-SGT-079 (free80)
 #include <cstdio>
@@ -11887,7 +11886,6 @@ void RytyApplyGamePatches() {
     InstallGt7ShapePump(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));  // PERF-GT7-260
     Gt7RaceRateHooks::Install(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // FEAT-GT7-317
     Vulkan::Gt7LateFrames::Install(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // PERF-SGT-501, after it
-    Vulkan::Gt7ExposureLog::Install(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // DIAG-SGT-521
     InstallGtsRaceStartSignal(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // GAME-006
     GtsRaceRateHooks::Install(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // FEAT-GTS-536
     InstallGt7CpuOcclusion(reinterpret_cast<u8*>(GetModuleHandleA(nullptr))); // GAME-003

@@ -56,9 +56,6 @@ bool NativeRenderer::MirrorKind(char kind) {
 }
 
 std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::VertexRange(VAddr base, u64 size, bool& listed) {
-#ifdef RYGT_SLOW_TURNS
-    if (AmdGpu::SlowTurns::LookupsAsBefore()) return std::nullopt;
-#endif
     const auto quick = QuickRange(base, size, listed);
     if (quick && Native::VertexRecordsChecked()) [[unlikely]] {
         const Bound bound = Ctx().last_bound;
