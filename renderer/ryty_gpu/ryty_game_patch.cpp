@@ -9068,6 +9068,39 @@ void InstallGt7NoSpectators(u8* base) {
     std::fprintf(stderr, "[patch] GT7 no spectators: unsupported executable, not applied\n");
 }
 
+// FIX-GT7-373: a design made from a car's factory livery becomes the player's own offline too. A new design starts as a
+// copy of the one on the car, its author with it: for a factory livery "official, not editable". GT7 then puts the player
+// in as the author (eboot 1.73 0x3981280 for cars, 0x3989390 for helmets and suits), with "editable, not official"; but it
+// takes the player's online ID for that and leaves everything as it is when there is none. Offline there never is one, so
+// the design stayed official: always named "Original Livery", a new copy at each save, and paint, decals and race options
+// deleting each other (RyGT #255, #347, #508). It no longer leaves: the ID stays empty, as in the designs that did work
+// offline, and the game fills in the local player when it saves.
+// SHADGT_GT7_OWN_DESIGNS=0: as before.
+void InstallGt7OwnDesigns(u8* base) {
+    if (!Common::IsGt7()) return;
+    if (const char* env = std::getenv("SHADGT_GT7_OWN_DESIGNS"); env && env[0] == '0') {
+        return;
+    }
+    // cmp qword ptr [rbp-0x40], 0 (the ID's length); je past the change. The same bytes in both versions.
+    const std::vector<u8> original{0x48, 0x83, 0x7d, 0xc0, 0x00, 0x0f, 0x84, 0x5c, 0x01, 0x00, 0x00};
+    const std::vector<u8> stay{0x48, 0x83, 0x7d, 0xc0, 0x00, 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00}; // je -> nop
+    struct Version {
+        u32 car, driver;
+    };
+    for (const Version& at : {Version{0x37ee621, 0x37f66ee} /* 1.71 */, Version{0x3981301, 0x39893ce} /* 1.73 */}) {
+        const auto holds = [&](u32 rva) {
+            return ReadableRange(base + rva, original.size()) &&
+                   std::memcmp(base + rva, original.data(), original.size()) == 0;
+        };
+        if (holds(at.car) && holds(at.driver)) {
+            Apply(base, Patch{at.car, original, stay, "FIX-GT7-373 a car's design is the player's own"});
+            Apply(base, Patch{at.driver, original, stay, "FIX-GT7-373 a helmet's or suit's design is the player's own"});
+            return;
+        }
+    }
+    std::fprintf(stderr, "[patch] FIX-GT7-373 own designs: unsupported executable, not applied\n");
+}
+
 // FEAT-GT7-349: GT7's units of measurement, chosen by the player. The game keeps seven numbers (speed,
 // power, torque, fuel use, temperature, size, weight) that every page and the HUD ask for the value and its
 // label. Only the game's language sets them (eboot 1.71 0x33ab400, 1.73 0x34d0490), at the end of the
@@ -11801,6 +11834,7 @@ void RytyApplyGamePatches() {
     InstallDebugSettingsTab(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
     InstallGt7SkipIntro(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
     InstallGt7NoSpectators(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
+    InstallGt7OwnDesigns(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
     InstallGt7Units(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
     InstallExperimentalSceneViewport(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
     InstallMenuSnapshotSessionGuard(reinterpret_cast<u8*>(GetModuleHandleA(nullptr)));
