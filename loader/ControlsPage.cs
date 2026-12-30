@@ -262,6 +262,16 @@ namespace RyGT
         protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); int h = IndexAt(e.X); if (h != hover) { hover = h; Invalidate(); } }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = -1; Invalidate(); }
         protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) SelectedIndex = IndexAt(e.X); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override bool IsInputKey(Keys key) { return key == Keys.Left || key == Keys.Right || base.IsInputKey(key); }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode != Keys.Left && e.KeyCode != Keys.Right) return;
+            SelectedIndex = Math.Max(0, Math.Min(items.Length - 1, selected + (e.KeyCode == Keys.Left ? -1 : 1)));
+            e.Handled = true;
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -271,7 +281,7 @@ namespace RyGT
             var r = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
             Dark.FillRounded(g, Color.FromArgb(14, 15, 19), r, r.Height / 2);
             using (var path = Dark.RoundedRect(r, r.Height / 2))
-            using (var pen = new Pen(Dark.Border))
+            using (var pen = new Pen(Focused ? Dark.Accent : Dark.Border))
                 g.DrawPath(pen, path);
             var pill = new RectangleF(4 + at * Slot, 4, Slot, Height - 8);
             Dark.FillRounded(g, Color.White, pill, pill.Height / 2);
