@@ -1951,7 +1951,7 @@ private:
     /// be recorded in full and compared.
     enum class Repeat : u8 { No, Done, Check, CheckOther };
     Repeat RepeatDraw(const AmdGpu::Regs& regs, const GraphicsPipeline& pipeline,
-                      const std::shared_ptr<const void>& owner, bool is_indexed, u32 index_offset);
+                      const std::shared_ptr<const void>& owner, bool is_indexed, u32 index_offset, const IndirectDraw* indirect);
     /// The same later in the draw: `targets` are still the noted ones and nothing was written.
     bool PassStillKept(const Targets& targets);
     /// PERF-GT7-1160: whether the draw can go on in the eyes' open pass, though its own would be another one. A PassFold::Fit.
@@ -2114,8 +2114,8 @@ private:
     void NoVertexRecord(); ///< of the draw being recorded: a buffer of it is always read in place, at a new address each picture
     bool AreasAllowed(u32 parts) const; ///< nothing is on that only the full binds report on or know
     /// PERF-SGT-580: where a draw reads vertices or indices from, by the area they lie in (none: ask GuestBuffer). `listed` is set
-    /// if they lie in memory that is always read in place.
-    std::optional<std::pair<vk::Buffer, u64>> QuickRange(VAddr base, u64 size, bool& listed);
+    /// if they lie in memory that is always read in place. Without `mirrors`: an indirect draw's arguments, never read from a mirror.
+    std::optional<std::pair<vk::Buffer, u64>> QuickRange(VAddr base, u64 size, bool& listed, bool mirrors = true);
     std::optional<std::pair<vk::Buffer, u64>> VertexRange(VAddr base, u64 size, bool& listed); ///< the same, compared with SHADGT_VERTEX_RECORDS=c
     struct BufferPlan;
     struct BufferArea;

@@ -20,6 +20,7 @@
 #include "ryty_gpu/gt7_pause_backdrop.h"
 #include "ryty_gpu/ryty_vr_focus.h"
 #include "common/buffer_parts.h"
+#include "video_core/renderer_vulkan/card_writes.h"
 #include "video_core/renderer_vulkan/corner_in_place.h"
 #include "video_core/renderer_vulkan/vk_bindless_heap.h"
 
@@ -261,7 +262,7 @@ static bool SameSamples(const GraphicsPipeline& a, const GraphicsPipeline& b) {
 NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
                                                   const GraphicsPipeline& pipeline,
                                                   const std::shared_ptr<const void>& owner,
-                                                  bool is_indexed, u32 index_offset) {
+                                                  bool is_indexed, u32 index_offset, const IndirectDraw* indirect) {
     RecordContext& ctx = Ctx();
     const RecordContext::LastDraw& last = ctx.last_draw;
     Stream& s = ctx.stream;
@@ -303,6 +304,12 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     static thread_local u32 checks = 0;
     if (CheckThis(checks)) return same ? Repeat::Check : Repeat::CheckOther;
 
+    std::optional<IndirectBuffers> arguments; // PERF-SGT-581: looked up before the draw's other buffers, as in RecordDraw
+    if (indirect) {
+        arguments = ResolveIndirect(*indirect, is_indexed);
+        if (!arguments) return no(Native::MemoRepeatGaveUp);
+        CardWrites::NoteDraw(frame, pipeline.GetStage(Shader::SwStage::Vertex).pgm_hash, indirect->address, r.scheduler.CurrentTick()); // DIAG-GT7-458
+    }
     if (!same) pipeline.NoteEyeWords();
     DrawBindings& b = NextBindings();
     StartBindings(pipeline, regs, b, true);
@@ -337,7 +344,7 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
             if (!ResolveIndices(regs, is_indexed, index_offset, false, indices)) {
                 return no(Native::MemoRepeatGaveUp);
             }
-            CheckVertexReach(pipeline, regs, is_indexed, index_offset);
+            if (!indirect) CheckVertexReach(pipeline, regs, is_indexed, index_offset);
             MakeVertexRecord(pipeline, indices);
         }
     }
@@ -403,7 +410,9 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     if (!b.failed) { // (no tables: as RecordDraw)
         const CmdBuf cmdbuf{s.cmd};
         const OcclusionScope occlusion_scope{*this, regs};
-        if (is_indexed) {
+        if (indirect) {
+            RecordIndirect(*indirect, *arguments, is_indexed);
+        } else if (is_indexed) {
             cmdbuf.drawIndexed(regs.num_indices, instances, 0, s32(vertex_offset), instance_offset);
         } else {
             cmdbuf.draw(regs.num_indices, instances, vertex_offset, instance_offset);
@@ -424,6 +433,7 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     }
     CaptureNativeFsr(pipeline, targets, b);
     NATIVE_DIAGNOSTIC(++stats.draws);
+    if (indirect) ++stats.indirect_draws;
     ++s.commands;
     auto& now = ctx.last_draw;
     now.plain = true;

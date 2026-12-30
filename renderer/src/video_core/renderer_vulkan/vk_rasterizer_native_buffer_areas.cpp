@@ -376,7 +376,7 @@ bool NativeRenderer::AreasAllowed(u32 parts) const {
 // writes anew for each picture, at a new address) had each of its vertex buffers and its indices looked up in full, 4 % of all
 // draw time. The areas of the planned binds know where they lie: the region, the mirror, or the view of guest memory. A range
 // in a view is offered as a mirror once a picture, which the full look-up does; listed memory gets none and is read in place.
-std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::QuickRange(VAddr base, u64 size, bool& listed) {
+std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::QuickRange(VAddr base, u64 size, bool& listed, bool mirrors) {
     constexpr u32 Needed = Common::BufferViews | Common::BufferOwners;
     const u32 parts = Common::BufferParts();
     if (size == 0 || size >= LargeRead || (parts & Needed) != Needed || !AreasAllowed(parts)) return std::nullopt;
@@ -393,6 +393,7 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::QuickRange(VAddr base,
     Mirror* mirror = nullptr;
     switch (area->way) {
     case BufferArea::InMirror:
+        if (!mirrors) return std::nullopt;
         mirror = area->mirror;
         if (!mirror->dirty_pages.empty() || !MirrorOutsideCpuStacks(mirror->begin, mirror->end)) return std::nullopt;
         mirror->Ask(base, size); // PERF-GT7-880
@@ -406,7 +407,7 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::QuickRange(VAddr base,
     case BufferArea::InView:
         if (ListedInPlace(base, size)) {
             listed = true;
-        } else if (!areas.Offered(base, size, frame)) {
+        } else if (mirrors && !areas.Offered(base, size, frame)) {
             return std::nullopt;
         }
         c.last_bound = Bound::InPlace;
@@ -465,6 +466,9 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
         }
     }
 
+    // PERF-SGT-582: the stamps of this stage's areas, asked once (each is six counts of three threads) and again behind a full
+    // bind, which may move them. (0: not asked. Moved by another thread meanwhile: as if this draw had come a moment earlier.)
+    std::array<u64, 2> stamps{};
     for (u32 i = 0; i < plan.count; ++i) {
         const u32 how = plan.parts[i].how;
         PlannedBuffer out;
@@ -560,7 +564,8 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
                 areas.Count(Native::MemoAreaOldPart);
                 return false;
             }
-            stamp = AreaStamp(open);
+            stamp = stamps[open];
+            if (stamp == 0) stamps[open] = stamp = AreaStamp(open);
             u16& index = areas.index[BufferAreas::Place(kind, base)];
             BufferArea* area = &areas.areas[index];
             if (!area->Holds(kind, base, size, stamp)) {
@@ -691,6 +696,7 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
             const size_t places = b.buffer_places.size(), infos = b.buffers.size();
             const VAddr records_before = b.diag_records;
             BindBuffers(stage, regs, false, binding, b, i, i + 1);
+            stamps = {};
             const bool learn = !answered && kind >= BufferArea::OpenView && kind != BufferArea::NoKind;
             if (!answered && !learn) continue;
             const u32 offset = at < b.push.buf_offsets.size() ? b.push.buf_offsets[at] : 0u;

@@ -3136,9 +3136,12 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
 #endif
     // FEAT-SGT-095: a draw that changes neither state nor pipeline does only what is its own.
     bool check_repeat = false, repeat_other_state = false;
-    if (after_plain && !indirect && !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag) {
-        const Repeat repeat = RepeatDraw(regs, *pipeline, pipeline_owner, is_indexed, index_offset);
-        if (repeat == Repeat::Done) return;
+    if (after_plain && (!indirect || Native::RepeatDrawsOfAnyState()) && !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag) {
+        const Repeat repeat = RepeatDraw(regs, *pipeline, pipeline_owner, is_indexed, index_offset, indirect);
+        if (repeat == Repeat::Done) {
+            indirect_skip.skipped = nullptr; // NAT-161: drawn
+            return;
+        }
         check_repeat = repeat != Repeat::No;
         repeat_other_state = repeat == Repeat::CheckOther;
     }
@@ -4176,7 +4179,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (vertex_record) FillVertexState(*vertex_record, vertex_index);
         vertex_record = nullptr;
     };
-    const bool recordable = !indirect && !quad_triangles && !pipeline->LdsEmulation() &&
+    // (PERF-SGT-581: an indirect draw's vertices and indices hang on the same registers; only its counts lie in the card's memory.)
+    const bool recordable = (!indirect || Native::RepeatDrawsOfAnyState()) && !quad_triangles && !pipeline->LdsEmulation() &&
                             !ParallelRecordingRequested();
     {
         PhaseClock clock{stats.phase_ns[5]};
@@ -7678,7 +7682,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         }();
         const bool plain =
             versions && versions->Known() && s.list && s.rendering && s.kept_pass.registers != 0 &&
-            s.kept_pass.pass == s.pass_serial && s.kept_pass.list == s.serial && !clears && !indirect &&
+            s.kept_pass.pass == s.pass_serial && s.kept_pass.list == s.serial && !clears && (!indirect || Native::RepeatDrawsOfAnyState()) &&
             !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag && !retained_draw &&
             !hud_black_state && !hud_white_state && !hud_batched && !hud_layer && !raw_scene_state &&
             !kept_result_state && !jitter_shift && feedback.empty() && !depth_snapshot &&
@@ -7825,7 +7829,9 @@ std::optional<NativeRenderer::IndirectBuffers> NativeRenderer::ResolveIndirect(
     }
     // The arguments where the GPU has them: in their region when shaders wrote them (NAT-114;
     // GT7's come from compute shader 850c97f9), else guest memory read in place.
-    const auto args = GuestBuffer(indirect.address, size, false);
+    bool listed = false;
+    auto args = QuickRange(indirect.address, size, listed, false); // PERF-SGT-581
+    if (!args) args = GuestBuffer(indirect.address, size, false);
     if (!args || args->second % 4 != 0) {
         static const bool logged = [&] {
             LOG_WARNING(Render_Vulkan,
