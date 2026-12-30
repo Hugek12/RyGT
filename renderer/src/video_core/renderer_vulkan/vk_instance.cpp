@@ -1424,8 +1424,11 @@ bool Instance::CreateDevice() {
     // Of that family one queue for the lanes (PERF-GT7-318, 321) and one for PERF-SGT-496. Where it has only one they share it:
     // the command thread submits for both.
     // PERF-GT7-329: both are used by default where they were tried: GT7 on a monitor, bindless, NVIDIA (1.71 and 1.73).
+    // PERF-SGT-566: and on Intel Arc, tried on an RTX 4070 taken for an A750: on a wet Tsukuba a frame took 9 ms, not 15.
     g_compute_queues_by_default = VideoCore::CurrentTitleDefaults().compute_queues && Common::BindlessOn() &&
-                                  driver_id == vk::DriverId::eNvidiaProprietary && beside != ~0u;
+                                  (driver_id == vk::DriverId::eNvidiaProprietary ||
+                                   driver_id == vk::DriverId::eIntelProprietaryWindows) &&
+                                  beside != ~0u;
     const char lanes = AsyncCompute::Asked();
     second = SecondQueueMode() != 0 && lanes != '4';
     if (lanes == '4') {
@@ -2029,7 +2032,10 @@ void Instance::CollectDeviceParameters() {
         const auto part = [](std::string_view name) {
             return GetSimulatedGpu() != SimulatedGpu::Arc || Simulates(name);
         };
-        intel_parts = {.list = part("intel-list"),
+        // PERF-SGT-566: off by default: a compute queue of its own (SHADGT_ASYNC_COMPUTE) needs
+        // separate lists.
+        const char* const main_list = std::getenv("SHADGT_INTEL_MAIN_LIST");
+        intel_parts = {.list = main_list && main_list[0] == '1' && part("intel-list"),
                        .session = part("intel-session"),
                        .sync = part("intel-sync"),
                        .cached = part("intel-cached"),
