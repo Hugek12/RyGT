@@ -1736,6 +1736,7 @@ namespace RyGT
                     // FEAT-GTS-254: the Advanced page's switches and other variables last, so they win.
                     TrophyStore.ApplyEnvironment(root, start);
                     var customEnv = new Settings(GameInfo.GT7.IniPath(root)).Env;
+                    StartWithThreads(start, root, customEnv); // FEAT-GT7-1311
                     ConfigureDisplayLaunch(start, root, GameInfo.GT7, customEnv);
                     // FEAT-GT7-917: record a conflicting Advanced setting without logging personal data.
                     if (language == Gt7Thai.Language)
