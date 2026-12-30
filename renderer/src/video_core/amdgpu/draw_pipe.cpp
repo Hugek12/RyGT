@@ -527,11 +527,11 @@ void DrawPipe::Drain() {
 #endif
     const u64 target = pushed;
     const u64 fast_target = fast_pushed;
-    const u64 wait_from = __rdtsc();
+    const u64 wait_from = Common::WaitClock();
     done_cv.wait(lk, [this, target, fast_target] {
         return finished >= target && fast_finished >= fast_target && !recorder_callback_running;
     });
-    Common::thread_waits.decoder_drain.fetch_add(__rdtsc() - wait_from, std::memory_order_relaxed);
+    Common::AddWait(Common::thread_waits.decoder_drain, Common::WaitClock() - wait_from);
     exclusive = true;
 #ifndef NDEBUG
     stats.drain_wait_us += MicrosecondsSince(start);
@@ -870,7 +870,7 @@ void DrawPipe::Run(std::stop_token stop) {
                 return env && *env ? std::strtoull(env, nullptr, 10) : u64{100};
             }();
             [[maybe_unused]] const bool ran_dry = queue.empty();
-            const u64 dry_from = __rdtsc();
+            const u64 dry_from = Common::WaitClock();
             if (ran_dry) RYVR_TIME('q', finished_jobs.load(std::memory_order_relaxed));
             if (queue.empty() && spin_us != 0 && !stop.stop_requested()) {
                 lk.unlock();
@@ -904,7 +904,7 @@ void DrawPipe::Run(std::stop_token stop) {
                 }
 #endif
             }
-            Common::thread_waits.recorder_dry.fetch_add(__rdtsc() - dry_from, std::memory_order_relaxed);
+            Common::AddWait(Common::thread_waits.recorder_dry, Common::WaitClock() - dry_from);
             if (queue.empty()) {
                 if ((!urgent.empty() || !fast.empty()) && !stop.stop_requested()) {
                     continue; // urgent or fast work only

@@ -817,28 +817,27 @@ void Liverpool::RunSection(SectionSlot& slot) { // the main recorder: one job of
     if (shared) {
         native.JoinSection();
         if (s.log) Add(mine.open_ticks, __rdtsc() - before_open);
-        const auto ticks_of = [](std::chrono::steady_clock::duration time) {
-            return u64(std::chrono::duration<double, std::micro>(time).count() * TicksAUs());
-        };
         u32 draws = 0;
         auto since = std::chrono::steady_clock::now();
         u32 looks = 0;
+        u64 look_from = Common::WaitClock();
         // The command thread may be waiting for something only this thread does: then the section ends here.
         const auto stop = [&] {
             if ((++looks & 63) != 0) return false;
             return draw_pipe->HasUrgent() || std::chrono::steady_clock::now() - since > std::chrono::microseconds{200};
         };
         while (auto* const chunk = section.TakeOrCut(stop)) {
-            if (looks != 0) Common::thread_waits.recorder_chunk.fetch_add(ticks_of(std::chrono::steady_clock::now() - since), std::memory_order_relaxed);
+            Common::AddWait(Common::thread_waits.recorder_chunk, (Common::WaitClock() - look_from) * u64(looks != 0));
             draws += chunk->count;
             RecordSectionChunk(slot, chunk, *recorder, *rasterizer, 0);
             since = std::chrono::steady_clock::now();
+            look_from = Common::WaitClock();
             looks = 0;
         }
         const u64 from = s.log ? __rdtsc() : 0;
         const u32 chunks = section.WaitRecorded();
         if (s.log) Add(mine.wait_ticks, __rdtsc() - from);
-        if (s.log) Common::thread_waits.recorder_ends.fetch_add(__rdtsc() - from, std::memory_order_relaxed);
+        if (s.log) Common::AddWait(Common::thread_waits.recorder_ends, __rdtsc() - from);
         u32 all = 0;
         for (u32 i = 0; i < chunks; ++i) all += section.DrawsOf(i);
         const u64 before_close = s.log ? __rdtsc() : 0;
@@ -1063,7 +1062,9 @@ void Liverpool::SectionFrame() {
 #ifdef _WIN32
             for (u32 i = 0; s.log && i < s.arms.size(); ++i) {
                 LOG_WARNING(Render, "PERF-SGT-516, processor time, ms a frame, {}: {}", s.ArmName(i), s.loads.Tell(i, TicksAUs() * 1000));
-                LOG_WARNING(Render, "PERF-SGT-516, waiting, ms a frame, {}: {}", s.ArmName(i), s.loads.TellWaits(i, TicksAUs() * 1000));
+                if constexpr (Common::CountsWaits) {
+                    LOG_WARNING(Render, "PERF-SGT-516, waiting, ms a frame, {}: {}", s.ArmName(i), s.loads.TellWaits(i, TicksAUs() * 1000));
+                }
             }
 #ifndef RYGT_REPLAY // (it counts a flight as a whole)
             if (s.log) s.loads.Begin();

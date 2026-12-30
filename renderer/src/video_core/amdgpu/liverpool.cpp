@@ -39,6 +39,7 @@
 #include "common/perf_monitor.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
+#include "common/thread_waits.h"
 #include "common/native_thread_priority.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -2524,7 +2525,7 @@ void Liverpool::Process(std::stop_token stoken) {
                 queue.decoding = queue.submits.front();
             }
             const Task::Handle task = queue.decoding;
-            const u64 resumed = __rdtsc();
+            const u64 resumed = Common::WaitClock();
             if (queue.nest.empty()) {
                 task.resume();
             } else {
@@ -2545,7 +2546,7 @@ void Liverpool::Process(std::stop_token stoken) {
                 }
             }
 
-            NoteLook(__rdtsc() - resumed);
+            if constexpr (Common::CountsWaits) NoteLook(Common::WaitClock() - resumed);
 
             if (task.done()) {
                 EndSectionOfSubmit(); // PERF-SGT-516

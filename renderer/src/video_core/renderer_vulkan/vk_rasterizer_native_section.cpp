@@ -298,13 +298,13 @@ bool NativeRenderer::OpenSection(const SectionReplay& replay) {
         for (u32 number = 0;; ++number) {
             CommandRing* ring = nullptr;
             u64 from = 0, to = 0;
-            const u64 since = __rdtsc();
+            const u64 since = Common::WaitClock();
             const bool more = replay.wait_chunk(replay.section, number, ring, from, to);
-            ticks += __rdtsc() - since;
+            ticks += Common::WaitClock() - since;
             if (!more) break;
             scheduler.ReplayFrom(*ring, from, to);
         }
-        Common::thread_waits.commands_chunk.fetch_add(ticks, std::memory_order_relaxed);
+        Common::AddWait(Common::thread_waits.commands_chunk, ticks);
         replay.replayed(replay.section); // not looked at again here
     });
     ++sections_opened;
