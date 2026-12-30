@@ -194,7 +194,7 @@ void NativeRenderer::DrawBindings::Clear() {
     buffer_places.clear();
     image_places.clear();
     push = {};
-    sampled.clear();
+    sampled.clear(), quiet = 0;
     stored.clear();
     image_entries.clear(); // FIX-GT7-080
     gpu_writes.clear();

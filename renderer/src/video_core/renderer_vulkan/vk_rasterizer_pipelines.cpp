@@ -70,7 +70,8 @@ void Rasterizer::CountSharedLookups() {
 
 const GraphicsPipeline* Rasterizer::AcquireGraphicsPipeline(const DrawIndirectParams& params,
                                                             bool selected_allowed,
-                                                            std::shared_ptr<const void>* owner) {
+                                                            std::shared_ptr<const void>* owner,
+                                                            const std::shared_ptr<const void>** lent) {
     Native::OrderedTiming::Scope ordered_timing{Native::OrderedTiming::PipelineLookup}; // DIAG-SGT-023
     if (owner) owner->reset();
     Rec().pixel_run = 0; // FEAT-SGT-094
@@ -164,7 +165,11 @@ const GraphicsPipeline* Rasterizer::AcquireGraphicsPipeline(const DrawIndirectPa
             const bool verify = verify_once([&] { return !Common::LeanRun(); });
             // PERF-063: not for captured work; the game may have rewritten the memory.
             if (!verify || read_capture || ++select_verify_count % 64 != 0) {
-                if (owner) *owner = selected_owner;
+                if (lent) {
+                    *lent = &selected_owner; // (its count is written by every recorder and the command thread)
+                } else if (owner) {
+                    *owner = selected_owner;
+                }
                 return pipeline;
             }
 #ifndef NDEBUG

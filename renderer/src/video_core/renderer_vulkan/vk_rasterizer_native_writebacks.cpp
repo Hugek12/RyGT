@@ -913,7 +913,7 @@ void NativeRenderer::FlushWritebacks() {
 }
 
 void NativeRenderer::PrepareImages(std::span<const Native::ImageEntry* const> sampled,
-                                   std::span<const Native::ImageEntry* const> stored) {
+                                   std::span<const Native::ImageEntry* const> stored, size_t quiet) {
     Native::OrderedTiming::Scope ordered_timing{Native::OrderedTiming::PrepareImages}; // DIAG-SGT-023
     AmdGpu::RecorderParts::Scope part{AmdGpu::RecorderParts::Part::Uploads}; // DIAG-GT7-005
     Native::SlowCallTrace<6> trace{t_timed, "prepare-images",
@@ -927,7 +927,7 @@ void NativeRenderer::PrepareImages(std::span<const Native::ImageEntry* const> sa
     const auto stale = [&](const Native::ImageEntry* entry) {
         return entry && entry->from_cpu && registry->UploadDue(*entry);
     };
-    const bool uploads = std::ranges::any_of(sampled, stale) ||
+    const bool uploads = std::ranges::any_of(sampled.subspan(quiet), stale) ||
                          std::ranges::any_of(stored, stale) || registry->HasPendingUploads();
     if (!init && !uploads) {
         return;

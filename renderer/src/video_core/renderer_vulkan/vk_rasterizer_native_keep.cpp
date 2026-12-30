@@ -139,6 +139,7 @@ bool NativeRenderer::KeepPixel(const GraphicsPipeline& pipeline, const AmdGpu::R
     b.images.resize(px.images);
     b.image_places.resize(px.images);
     b.sampled.resize(px.sampled);
+    b.quiet = px.sampled;
     b.stored.clear();
     b.image_entries.clear();
     b.gpu_writes.clear();
@@ -361,7 +362,7 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
         }
     }
     // The targets' writes are noted already (PassStillKept, in this pass); of the reads, the others'.
-    for (const auto* entry : others) s.read.Add(entry, s.hud);
+    NotePicturesRead(s, others);
     Native::MemoCount(Native::MemoNoteKept);
     if (GpuSegment* seg = GpuSeg()) {
         ++seg->draws;

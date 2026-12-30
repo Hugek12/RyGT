@@ -472,6 +472,7 @@ private:
         u32 clean_sets = 0;
         Shader::PushData push{};
         std::vector<const Native::ImageEntry*> sampled;
+        size_t quiet = 0; ///< PERF-SGT-578: so many of them, the first ones, were found with nothing pending as they were bound
         std::vector<const Native::ImageEntry*> stored;
         /// FIX-GT7-080: a compute stage's picture for each image descriptor, in the stage's order
         /// (null, or past the end, when bound empty).
@@ -835,7 +836,12 @@ private:
         u32 chunk = 0;                                  ///< being recorded
         u32 last = ~0u - 1;                             ///< the one before
         std::unique_lock<std::mutex> hold;
+        std::array<u64, 4> target_bits{}; ///< PERF-SGT-578: of the pass's targets, as ImageUses::maybe
         bool inside = false; ///< the renderer's functions run as they are
+        bool MayBeTarget(const Native::ImageEntry* entry) const noexcept {
+            const u32 bit = ImageUses<0>::BitOf(entry);
+            return entry && (target_bits[bit >> 6] >> (bit & 63) & 1) != 0;
+        }
         bool reads_over = false; ///< the look-up being made met a region it reaches out of
         bool alone = false;  ///< the chunks before are recorded, the lock is held to the draw's end
         std::vector<std::pair<VAddr, u64>> mirror_wishes, end_wishes, region_wishes;
@@ -861,8 +867,20 @@ private:
     [[gnu::noinline]] Stream& BeginAside();
     [[gnu::noinline]] void DrawRefreshAfterSide(Region& region, VAddr address, u64 size);
     [[gnu::noinline]] void NoteMirrorUse(Mirror& mirror) noexcept;
+    /// `quiet`: so many of `sampled`, the first ones, need not be asked whether they are to be uploaded.
     [[gnu::noinline]] void DrawPrepareImages(std::span<const Native::ImageEntry* const> sampled = {},
-                                             std::span<const Native::ImageEntry* const> stored = {});
+                                             std::span<const Native::ImageEntry* const> stored = {}, size_t quiet = 0);
+    /// PERF-SGT-578: the pictures a draw read, for the question whether a pass's target was read since the last barrier. In a shared
+    /// pass all draws have the same targets and the list lives as long as the chunk: only those that may be one are kept.
+    void NotePicturesRead(Stream& s, const auto& entries) {
+        if (Ctx().section && !section_part.inside && !s.hud) {
+            for (const auto* const entry : entries) {
+                if (section_part.MayBeTarget(entry)) [[unlikely]] s.read.Add(entry, false);
+            }
+            return;
+        }
+        for (const auto* const entry : entries) s.read.Add(entry, s.hud);
+    }
     [[gnu::noinline]] void DrawRefreshSources(Native::ImageEntry& texture);
     [[gnu::noinline]] bool DrawTwinDue(Native::ImageEntry& entry);
     [[gnu::noinline]] std::optional<std::pair<vk::Buffer, u64>> DrawGather(VAddr address, u64 size);
@@ -1130,7 +1148,7 @@ private:
     void PassBarrier(std::source_location where = std::source_location::current());
     // PERF-109, PERF-SGT-467
     void PrepareImages(std::span<const Native::ImageEntry* const> sampled = {},
-                       std::span<const Native::ImageEntry* const> stored = {});
+                       std::span<const Native::ImageEntry* const> stored = {}, size_t quiet = 0);
     const Native::ImageEntry* CropDisplay(const Native::ImageEntry& entry, vk::Extent2D visible);
     void CopyDisplayCrop(const Native::ImageEntry& source, Native::ImageEntry& crop,
                          vk::Extent2D visible);

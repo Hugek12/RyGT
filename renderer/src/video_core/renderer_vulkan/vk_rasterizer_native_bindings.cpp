@@ -3403,6 +3403,7 @@ bool NativeRenderer::UsePictureSet(PictureSet& set, const PictureSets& sets, con
     // The pictures are marked used at the record's first use in a frame (the bind that made it, or was
     // compared with it, marked them itself).
     const bool first = set.frame != u32(frame);
+    bool all_quiet = true; // PERF-SGT-578
     const auto bring = [&](Native::ImageEntry& entry, bool mark) {
         if (mark) {
             entry.last_use.store(frame, std::memory_order_relaxed);
@@ -3411,6 +3412,7 @@ bool NativeRenderer::UsePictureSet(PictureSet& set, const PictureSets& sets, con
             }
         }
         if (QuietPicture(entry)) [[likely]] return true;
+        all_quiet = false;
         SettlePicture(entry);
         Native::MemoCount(Native::MemoSetSettled);
         // That may have made or dropped pictures: the rest of the record is asked again.
@@ -3447,6 +3449,7 @@ bool NativeRenderer::UsePictureSet(PictureSet& set, const PictureSets& sets, con
         places[i] = {handles[i], (place + i) | u32(BindlessHeap::Sampler) << 24};
     }
     table.insert(table.end(), set.Slots(), set.Slots() + set.Count());
+    const bool goes_on = all_quiet && b.quiet == b.sampled.size();
     u32 done = 0;
     for (const PictureMove& move : moves) {
         b.images[first_image + move.at].imageView = vk::ImageView{Handle<VkImageView_T>(move.view)};
@@ -3458,6 +3461,7 @@ bool NativeRenderer::UsePictureSet(PictureSet& set, const PictureSets& sets, con
         done = before;
     }
     b.sampled.insert(b.sampled.end(), entries + done, entries + set.entries);
+    if (goes_on) b.quiet = b.sampled.size();
     NotePictureSetUse(set);
     return true;
 }

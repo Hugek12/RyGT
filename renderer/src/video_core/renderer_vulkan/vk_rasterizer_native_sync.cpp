@@ -1978,9 +1978,7 @@ void NativeRenderer::NoteWrites(const Targets* targets, const DrawBindings& b, b
         const char* env = std::getenv("SHADGT_NATIVE_WRITEBACK_CPU");
         return !(env && env[0] == '0');
     });
-    for (const auto* entry : b.sampled) {
-        s.read.Add(entry, s.hud); // NAT-140
-    }
+    NotePicturesRead(s, b.sampled); // NAT-140
     if (targets && WritesAlreadyNoted(*targets)) { // FEAT-SGT-089
         Native::MemoCount(Native::MemoNoteKept);
         if (Native::g_setup_verify.load(std::memory_order_relaxed)) {

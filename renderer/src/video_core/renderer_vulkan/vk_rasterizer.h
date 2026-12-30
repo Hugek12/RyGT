@@ -812,7 +812,9 @@ private:
     /// recorder sees, else looked up here. With PERF-047 the draw's infos are the copies.
     const GraphicsPipeline* AcquireGraphicsPipeline(const DrawIndirectParams& params,
                                                     bool selected_allowed,
-                                                    std::shared_ptr<const void>* owner = nullptr);
+                                                    std::shared_ptr<const void>* owner = nullptr,
+                                                    const std::shared_ptr<const void>** lent = nullptr);
+    // PERF-SGT-578: `lent`: the selection's own owner instead of a copy in `owner`, for as long as the selection is there (the draw).
     /// FIX-198: as AcquireGraphicsPipeline selecting here, but a pipeline (and its shaders)
     /// still building is waited for instead of the draw being skipped.
     /// FIX-GT7-109: with a deadline, null when the draw's shaders or pipeline weren't ready by

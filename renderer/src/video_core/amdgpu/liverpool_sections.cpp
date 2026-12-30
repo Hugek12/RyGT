@@ -762,7 +762,7 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
 template <typename Run>
 static void ForEachDraw(DrawnSection::Chunk& chunk, Run&& run) {
     using Selected = Vulkan::Rasterizer::SelectedPipeline;
-    const bool all = FetchesAll() SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::DrawsBefore));
+    const bool all = FetchesAll();
     const u64 lines = chunk.count != 0 && chunk.jobs[0].selected && chunk.jobs[0].selected->pipeline ? LinesOfAPipeline(*chunk.jobs[0].selected->pipeline) : 0;
     const auto ask = [](const void* at, size_t bytes) {
         const auto from = reinterpret_cast<uintptr_t>(at);

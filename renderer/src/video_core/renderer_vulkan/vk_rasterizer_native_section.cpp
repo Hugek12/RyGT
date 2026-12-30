@@ -397,6 +397,7 @@ void NativeRenderer::BeginChunk(u32 number) {
     };
     for (const auto* color : part.book->stream->kept_pass.colors) drawn(color);
     drawn(part.book->stream->kept_pass.depth);
+    part.target_bits = s.written.maybe; // PERF-SGT-578
     s.commands = 0; // at most a chunk's draws: ChunkFlushCheck has nothing to say
     s.full_barrier_mark = ~u64{0};
     part.chunk = number;
@@ -710,10 +711,10 @@ void NativeRenderer::SplicePrologue(Stream& s) noexcept {
 }
 
 void NativeRenderer::DrawPrepareImages(std::span<const Native::ImageEntry* const> sampled,
-                                       std::span<const Native::ImageEntry* const> stored) {
+                                       std::span<const Native::ImageEntry* const> stored, size_t quiet) {
     if (Ctx().section && !section_part.inside) [[unlikely]] {
         const auto stale = [&](const Native::ImageEntry* entry) { return entry && entry->from_cpu && registry->UploadDue(*entry); };
-        if (!device->PendingImageInit() && !std::ranges::any_of(sampled, stale) && !std::ranges::any_of(stored, stale) &&
+        if (!device->PendingImageInit() && !std::ranges::any_of(sampled.subspan(quiet), stale) && !std::ranges::any_of(stored, stale) &&
             !registry->HasPendingUploads()) {
             return;
         }
@@ -735,7 +736,7 @@ void NativeRenderer::DrawPrepareImages(std::span<const Native::ImageEntry* const
         c.inits_aside = Native::ImageRegistry::only_bound = false;
         return;
     }
-    PrepareImages(sampled, stored);
+    PrepareImages(sampled, stored, quiet);
 }
 
 void NativeRenderer::DrawRefreshSources(Native::ImageEntry& texture) {

@@ -1794,7 +1794,7 @@ bool NativeRenderer::RepeatTables(std::span<const Shader::Info* const> stages, c
         }
         b.images.clear();
         b.image_places.clear();
-        b.sampled.clear();
+        b.sampled.clear(), b.quiet = 0;
         b.stored.clear();
         b.image_entries.clear();
         b.cube_parts.clear();
@@ -2108,7 +2108,7 @@ bool NativeRenderer::RepeatDraw(bool is_indexed, u32 index_offset, const Indirec
         }
         if (good) {
             NoteSkippedReads(b, stages[u32(Shader::SwStage::Fragment)]);
-            for (const auto* const entry : b.sampled) s.read.Add(entry, s.hud);
+            NotePicturesRead(s, b.sampled);
         }
     } else if (good) {
         if (!bindless) b.images.assign(before.images.begin(), before.images.end());
@@ -2754,7 +2754,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // OPT-012: when the command thread didn't select (it saw the prepared draw), the job
     // thread's selection is installed and trusted.
     bool trusted = false;
-    std::shared_ptr<const void> pipeline_owner;
+    std::shared_ptr<const void> own_owner;
+    const std::shared_ptr<const void>* lent_owner = nullptr; // PERF-SGT-578
     // NAT-161: as the old path's DrawIndirect: the vertex shader reads the base vertex and
     // first instance the CP would write into its user data SGPRs from the BaseVertex and
     // BaseInstance built-ins, i.e. from the draw's arguments.
@@ -2775,12 +2776,12 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (prepared && !quad_list && r.Rec().selected_pipeline == nullptr && prepared->pipeline &&
             PipelineOwnerMatches(prepared->pipeline, prepared->pipeline_keepalive)) {
             if (const GraphicsPipeline* installed = InstallPrepared(*prepared)) {
-                pipeline_owner = prepared->pipeline_keepalive;
+                own_owner = prepared->pipeline_keepalive;
                 trusted = true;
                 return installed;
             }
         }
-        return r.AcquireGraphicsPipeline(params, !indirect && !quad_list, &pipeline_owner);
+        return r.AcquireGraphicsPipeline(params, !indirect && !quad_list, &own_owner, &lent_owner);
     }();
 #ifndef NDEBUG // PERF-SGT-025: a lock and a key search per draw in Pro mode, for log lines
     NoteSampleLocations(regs); // DIAG-GTS-507
@@ -2808,7 +2809,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         pipeline = r.AcquireGraphicsPipelineWaiting(
             params,
             harmful_wait ? std::chrono::steady_clock::time_point::max() : OneOffDeadline(),
-            &pipeline_owner); // FIX-GT7-109, FIX-GT7-121
+            &own_owner); // FIX-GT7-109, FIX-GT7-121
         one_off_wait_ns_frame += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now() - wait_start)
                                          .count()); // FIX-GT7-102
@@ -2855,7 +2856,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // otherwise, as for any draw in a race. Left to the selection only, some of GT7's one-off
         // pictures were never looked up again and stayed missing for the whole race (their skips
         // kept growing with the compile queue empty).
-        pipeline = r.AcquireGraphicsPipeline(params, false, &pipeline_owner);
+        pipeline = r.AcquireGraphicsPipeline(params, false, &own_owner);
         if (pipeline) {
             WatchOneOffs(regs, false);
         } else {
@@ -3030,7 +3031,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                     g_game_in_play.load(std::memory_order_relaxed)
                         ? OneOffDeadline()
                         : std::chrono::steady_clock::time_point::max(),
-                    &pipeline_owner);
+                    &own_owner);
                 static std::atomic<u32> fresh_logged{};
                 if (const u32 n = fresh_logged++; n < 64 || n % 500 == 0) {
                     if (pipeline) {
@@ -3057,6 +3058,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             return;
         }
     }
+    const std::shared_ptr<const void>& pipeline_owner = lent_owner ? *lent_owner : own_owner;
     ASSERT_MSG(PipelineOwnerMatches(pipeline, pipeline_owner), "Graphics pipeline owner mismatch");
 #ifndef NDEBUG
     r.pipeline_cache.TraceRecorderSelected(*pipeline, DrawIndirectParams{
@@ -4272,9 +4274,9 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     {
         PhaseClock clock{stats.phase_ns[6]};
         // (FEAT-SGT-094: a kept stage's pictures are quiet.)
-        DrawPrepareImages(std::span<const Native::ImageEntry* const>{b.sampled}.subspan(
-                          b.pixel.kept ? b.pixel.sampled : 0),
-                      b.stored); // PERF-SGT-467
+        const size_t kept = b.pixel.kept ? b.pixel.sampled : 0;
+        DrawPrepareImages(std::span<const Native::ImageEntry* const>{b.sampled}.subspan(kept), b.stored, // PERF-SGT-467
+                          std::max(b.quiet, kept) - kept);                                               // PERF-SGT-578
     }
     if (g_gt7_title_frame != frame && Gt7WideMenusNow() && targets.colors[0] &&
         IsDisplayAddress(targets.colors[0]->info.guest_address)) { // FEAT-GT7-204 (F04): the title's logo
@@ -4898,6 +4900,13 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
             return uses.Contains(targets.depth, s.hud);
         };
+        // PERF-SGT-578: NotePicturesRead keeps the pass's targets only. (One that is none of them, which no draw of a shared pass has, counts as read.)
+        const auto targets_read = [&] {
+            if (targets_in(s.read)) return true;
+            if (!Ctx().section || section_part.inside || s.hud) return false;
+            const auto other = [&](const Native::ImageEntry* entry) { return entry && !section_part.MayBeTarget(entry); };
+            return std::ranges::any_of(targets.colors, other) || other(targets.depth);
+        };
         // NAT-161: an indirect draw reads its arguments (and count) at the draw-indirect stage.
         // Buffers written since the last global barrier (by the dispatch that wrote them) get
         // one now, whose second scope (all commands, all memory reads) takes in indirect command
@@ -4910,7 +4919,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             g_barrier_draw_vs = vs_stage ? vs_stage->pgm_hash : 0;
             g_barrier_draw_rule = NeedsBarrierFor(b)                    ? 1
                                   : reads_arguments                     ? 2
-                                  : (pass_change && targets_in(s.read)) ? 3
+                                  : (pass_change && targets_read()) ? 3
                                                                         : 0;
         }
 #endif
@@ -4929,7 +4938,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                  depth_feedback.read_only || depth_snapshot || covered || targets.level || FindParallelRuntime(this);
             // (What it draws into was read since the last barrier: never so in a pass that is open. If it is, the barrier below.)
             fold = !s.rendering                                                   ? PassFold::Fit::NoPass
-                   : reads_written || reads_arguments || targets_in(s.read)       ? PassFold::Fit::Reads
+                   : reads_written || reads_arguments || targets_read()           ? PassFold::Fit::Reads
                    : special                                                      ? PassFold::Fit::Special
                                                                                   : PassFold::Fit(FoldOf(targets, *pipeline, b));
 #ifdef RYGT_VR_DEV
@@ -4949,7 +4958,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             if (pass_change || reads_written || reads_arguments) {
                 GlobalBarrier();
             }
-        } else if (reads_written || reads_arguments || (pass_change && targets_in(s.read))) {
+        } else if (reads_written || reads_arguments || (pass_change && targets_read())) {
             GlobalBarrier();
         } else if (pass_change && targets_in(s.attach_dirty)) {
             PassBarrier();
@@ -7651,7 +7660,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
     // FEAT-SGT-095: whether the next draw can repeat this one: nothing of the above but the ordinary was
     // done for it, and it went on in, or began, a pass whose writes are noted.
-    if (Native::RepeatDrawsOn()) {
+    if (Native::RepeatDrawsOn() SLOW_TURN_AND(!AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::DrawsBefore))) {
         const auto* const versions = r.liverpool->DrawRegVersions();
         const auto* const last_fs = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         const u64 last_hash = last_fs ? last_fs->pgm_hash : 0;
