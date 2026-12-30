@@ -979,7 +979,7 @@ inline bool RepeatDrawsOn() {
     READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
-        return v && *v ? v[0] == '1' || v[0] == '2' : Common::RecordersAsked() > 1;
+        return v && *v ? v[0] >= '1' && v[0] <= '3' : Common::RecordersAsked() > 1;
     });
     return on;
 }
@@ -988,7 +988,15 @@ inline bool RepeatDrawsOfAnyState() {
     READ_ONCE(bool, on_once);
     return on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
-        return v && *v ? v[0] == '2' : Common::RecordersAsked() > 1;
+        return v && *v ? v[0] == '2' || v[0] == '3' : Common::RecordersAsked() > 1;
+    });
+}
+/// PERF-SGT-583 (SHADGT_REPEAT_DRAWS=3): outside of shared passes too, where the pass has a depth picture.
+inline bool RepeatDrawsEverywhere() {
+    READ_ONCE(bool, on_once);
+    return on_once([] {
+        const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
+        return v && v[0] == '3';
     });
 }
 /// SHADGT_KEEP_CHECK=<n>: every n-th of either is done in full instead and compared (0: none).

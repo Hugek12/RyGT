@@ -276,9 +276,8 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     const auto* const versions = r.liverpool->DrawRegVersions();
     using Versions = AmdGpu::RegVersions;
     const bool same = last.pipeline == &pipeline && last.is_indexed == is_indexed && versions && last.registers == versions->at;
-    if (!same && !(ctx.section && !section_part.inside && Native::RepeatDrawsOfAnyState() && last.any_state && versions && // PERF-SGT-579
-                   last.registers[Versions::Targets] == versions->at[Versions::Targets] && Ordinary(pipeline) &&
-                   (last.pipeline == &pipeline || SameSamples(*last.pipeline, pipeline)))) {
+    if (!same && !((ctx.section ? !section_part.inside : Native::RepeatDrawsEverywhere()) && Native::RepeatDrawsOfAnyState() && last.any_state && versions && // PERF-SGT-579
+                   last.registers[Versions::Targets] == versions->at[Versions::Targets] && Ordinary(pipeline))) {
         return no(Native::MemoRepeatState);
     }
     const auto in_pass = [&] {
@@ -288,6 +287,8 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     if (!in_pass() || s.fb_held || !s.lds_readers.empty() || s.buffers_written || writebacks_due) {
         return no(Native::MemoRepeatPass);
     }
+    // (Behind the look at the pass: the list it is in holds the last draw's pipeline.)
+    if (last.pipeline != &pipeline && !SameSamples(*last.pipeline, pipeline)) return no(Native::MemoRepeatState);
     const auto& made = s.dynamic.made_from;
     if ((same && (made.viewports != versions->at[Versions::Viewport] ||
                   made.depth_stencil != versions->at[Versions::DepthStencil] ||
@@ -301,6 +302,9 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     ctx.pass_kept = PassIsKept(regs, pipeline);
     const Targets& targets = ctx.targets_memo.targets;
     if (!ctx.pass_kept || !PassStillKept(targets)) return no(Native::MemoRepeatPass);
+    // PERF-SGT-583: RecordDraw looks at each draw's own state for a target to be drawn in place of (DrawLevelInPlace, DrawCornerInPlace),
+    // never in a shared pass and never with a depth picture.
+    if (!same && !ctx.section && !targets.depth) return no(Native::MemoRepeatState);
     static thread_local u32 checks = 0;
     if (CheckThis(checks)) return same ? Repeat::Check : Repeat::CheckOther;
 
