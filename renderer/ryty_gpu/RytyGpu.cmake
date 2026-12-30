@@ -277,8 +277,12 @@ target_compile_definitions(ryty_gpu PRIVATE RYTY_HAS_CPU_PATCHES=1
     $<${SHADGT_DIAGNOSTICS_ON}:RYTY_DIAG=1>)
 
 # FEAT-GT7-300: VR needs Khronos's OpenXR SDK (its static loader); without it the switch does nothing.
-set(RYGT_OPENXR_SDK "" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset")
+# FIX-GT7-1300: the submodule by default, so every build has VR; -DRYGT_OPENXR_SDK= builds without.
+set(RYGT_OPENXR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/externals/openxr-sdk" CACHE PATH "The OpenXR-SDK source folder, for GT7 in a headset (empty: no VR)")
 if (RYGT_OPENXR_SDK)
+    if (NOT EXISTS "${RYGT_OPENXR_SDK}/CMakeLists.txt")
+        message(FATAL_ERROR "No OpenXR SDK in ${RYGT_OPENXR_SDK}: run git submodule update --init --recursive, or build without VR (-DRYGT_OPENXR_SDK=)")
+    endif()
     set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
     set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
     set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
