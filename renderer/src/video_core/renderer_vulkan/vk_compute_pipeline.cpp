@@ -36,7 +36,7 @@ u32 RequiredSubgroup(const Instance& instance) {
 bool UseSubgroupControl(const Instance& instance) {
     // FIX-188: Intel Arc (#65) runs compute in 32-wide subgroups when it can't do 64.
     return instance.IsSubgroupSize64Supported() ||
-           (instance.IsIntel() && instance.IsSubgroupSizeControlSupported() &&
+           (instance.Intel().shaders && instance.IsSubgroupSizeControlSupported() &&
             instance.SubgroupSize() == 32u);
 }
 } // namespace
@@ -200,6 +200,8 @@ u64 RecipeSignature(const Instance& instance, const Shader::Profile& p) {
     add(TranslationAbiVersion);
     if (!p.support_float16)
         add(552); // FIX-SGT-552: no recipe with 16-bit floats from before
+    if (p.intel_arc_workarounds)
+        add(558); // FIX-SGT-558: no recipe whose barriers don't wait
     add(Shader::LaneReadUnbranchEnabled());
     add(props.vendorID);
     for (const auto v : {u64(p.direct_buffers),u64(p.max_viewport_width),u64(p.max_viewport_height),
@@ -314,7 +316,7 @@ bool ComputePipeline::WarmFromWords(const Instance& instance, const Shader::Prof
     BindlessHeap* const heap = BindlessHeap::Get(instance.GetDevice());
     if (!ValidateComputeWarmRecipe(words, RecipeSignature(instance, profile),
         instance.MaxPushDescriptors(), profile.supported_spirv,
-        instance.IsIntel() && instance.IsSubgroupSizeControlSupported() && instance.SubgroupSize() == 32,
+        instance.Intel().shaders && instance.IsSubgroupSizeControlSupported() && instance.SubgroupSize() == 32,
         instance.IsSubgroupSize64Supported())) return false;
     const bool push = words[4] != 0;
     const bool subgroup_control = words[5] != 0;

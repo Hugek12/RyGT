@@ -575,6 +575,35 @@ public:
         return properties.vendorID;
     }
 
+    /// NVIDIA's driver needs clip distances emulated. FEAT-SGT-563: asked of the real card, also
+    /// while it is taken for another one.
+    bool NeedsClipDistanceEmulation() const {
+        return IsNvidiaDriver();
+    }
+
+    /// FEAT-SGT-563: whether the real card runs on NVIDIA's driver, whatever it is taken for: for
+    /// that driver's own faults.
+    bool IsNvidiaDriver() const {
+        return nvidia_driver;
+    }
+
+    /// FIX-188: what the renderer does on Intel alone, by part. FEAT-SGT-563: with
+    /// SHADGT_SIMULATE_GPU=arc a part is left out by naming it in SHADGT_SIMULATE_SKIP ("intel-list").
+    struct IntelParts {
+        bool list{};    ///< native work goes into the scheduler's own command buffer
+        bool session{}; ///< the session ends before the submit callback
+        bool sync{};    ///< the command thread is waited for before sparse binds
+        bool cached{};  ///< guest memory is imported as cached host memory
+        bool stream{};  ///< twice the stream rings
+        bool rebind{};  ///< a dispatch binds its pipeline every time
+        bool float64{}; ///< no 64-bit floats in the renderer's own dispatches
+        bool shaders{}; ///< translations for Arc, 32-wide compute
+        bool tiles{};   ///< tiling buffers are clamped
+        bool staging{}; ///< device-local staging as on integrated cards
+    };
+    const IntelParts& Intel() const {
+        return intel_parts;
+    }
     /// Returns true if the GPU vendor is Intel (FIX-188: #65's Intel Arc changes apply)
     bool IsIntel() const {
         return properties.vendorID == 0x8086;
@@ -908,6 +937,8 @@ private:
     bool note_fault_draws{}; ///< DIAG-243: SHADGT_DEVICE_FAULT=1
     bool quad_control{};       ///< AMD-306
     bool vertex_order_check{}; ///< AMD-307
+    bool nvidia_driver{}; ///< FEAT-SGT-563
+    IntelParts intel_parts{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};
@@ -917,6 +948,9 @@ private:
 /// AMD-312: which shader store version the selected GPU uses (see cache_storage.cpp).
 enum class StoreGpuFamily { Other, AmdRdna3, AmdRdna4, AmdLegacy };
 StoreGpuFamily GetStoreGpuFamily();
+
+/// FIX-SGT-558: Intel's stores made before had shared memory barriers that didn't wait.
+bool IntelShadersInStoreVersion();
 
 /// FIX-SGT-143 (RyGT #86): extra per-vertex attributes hull and domain shaders declare between
 /// them. On AMD's driver a hull shader with 16 attributes per control point (GT7's lamp lenses)
