@@ -1112,6 +1112,7 @@ namespace RyGT
             var layout = new GameLayout(baseDir, updateDir, root);
             settings.Save();
             Log("Gran Turismo 7 (" + layout.Edition + "), update " + (layout.Update ?? "unknown") + " (APP_VER " + layout.Version + ")");
+            LogMissingArchives(GameKind.GT7, layout.Get); // FEAT-RT-185
             // FEAT-GT7-275, FIX-GT7-276: select the eboot profile by update. Online play is a launch setting.
             bool update173 = Gt7Update173.Candidate(layout.Update);
             if (!update173) SaveImport173.Guard(root, false);
@@ -1591,6 +1592,7 @@ namespace RyGT
                                 "Check that the game and update folders in the settings still exist, then press Set up again.");
                 return;
             }
+            if (!ConfirmArchives()) return; // FEAT-RT-185
             if (!ConfirmPageFile()) return; // FEAT-RT-080
             // The one-time steps below can take minutes (copying shaders, preparing them), so they run
             // beside the window, which keeps showing their progress.

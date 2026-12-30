@@ -9,6 +9,10 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-RT-185: the launcher names GT7 and GT Sport files (`gt*.vol`) that are missing or empty: on the
+  Game page, in Set up's log, and with a question at Play. Without some of them GT7 starts, but races stay on the
+  loading screen forever (#218, #455). For GT7 US 1.73 and GT Sport 1.69 files with the wrong size are named too, and
+  the new button "Check game files" compares samples from every file in a few seconds, or on request all of them (SHA-256).
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
 * FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
