@@ -152,6 +152,8 @@ RYGT_SWITCH_EXPORT const char* const RyGT_SwitchDescriptions[] = {
     "RYGTSW1|SHADGT_VR_FOCUS|flag|VR|off|1 = on|Draws the part you look at a second time, at the headset's own sharpness (follows the eyes if the headset tracks them). Eyes get SHADGT_VR_EYE_PIXELS, or 2048.",
     "RYGTSW1|SHADGT_VR_RATE|int|VR|90|61-120 Hz; 60 or less = the normal 60 Hz|How often a second a race moves on in a headset. Set it to the headset's refresh rate.",
     "RYGTSW1|SHADGT_VR_RACE_PHYSICS|choice|VR|0|0 = off; 1 = pedals, damage, slipstream, referee and other step counters; 2 = also driveline and contacts|GT7 in the headset: at 90 steps a second the parts of a race that count its steps, or only suit 60, go as they do on a monitor. The cars drive a little differently (FIX-GT7-895).",
+    "RYGTSW1|SHADGT_VR_HIDE_DRIVER|flag|VR|off|1 = on|GT7 in the headset: your own car's driver is not drawn, the other cars keep theirs (FEAT-GT7-1290).",
+    "RYGTSW1|SHADGT_VR_HIDE_WHEEL|flag|VR|off|1 = on|GT7 in the headset: your own car's steering wheel is not drawn (FEAT-GT7-1290).",
     "RYGTSW1|SHADGT_VR_REPLAY_60|flag|VR|on|0 = off|GT7 in the headset: replays and ghosts of its races are recorded with the 60 frames a second the game plays them with. Recordings from before stay wrong (FIX-GT7-906).",
     "RYGTSW1|SHADGT_VR_CENTRE_ON_WEAR|flag|VR|on|0 = off|GT7 in the headset: once the headset is put on and the head is still, where it is becomes the middle of the view, as with Home; the menus were black or beside you until then (FIX-GT7-896).",
     "RYGTSW1|SHADGT_VR_HUD_STEADY|flag|VR|on|0 = off|GT7 1.73 in the headset: the display in the car (tyres, fuel, map) no longer jumps forward for a picture now and then (FIX-GT7-874).",

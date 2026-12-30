@@ -1483,3 +1483,12 @@ Also found:
   0 of some 1,500 states and 3,800 passes a picture differed at rainy Spa and SUGO. DIAG-GT7-910: `copied late` in the `[early]` lines, 0 there.
 - FIX-GT7-911, after a review for players without a headset: `SHADGT_VR_EXACT_USES` (854) holds in the headset only, as planned buffers are bound without a note on a monitor; a pipeline whose refused file
   was taken away (863) stays out of the precompile's record, so the next start writes it; 863 looks at NVIDIA's files only; 865 only where pipelines are kept as files.
+
+## Hiding the driver and the steering wheel (FEAT-GT7-1290)
+
+`SHADGT_VR_HIDE_DRIVER=1` and `SHADGT_VR_HIDE_WHEEL=1`, both off by default, GT7 1.73 only; the code and what the game does are in
+`ryty_vr_cockpit.h`. Only the player's car: the game's objects tell its number. Without either switch nothing in the game is changed.
+The driver is hidden in every view of that car, not only from the seat.
+
+Seen in one race (Suzuka, 12 cars, one car): both gone in both eyes, the others keep theirs. Frame rate at the 90 limit with and without.
+Not tested: other cars, mirrors, shadows, replays, online.
