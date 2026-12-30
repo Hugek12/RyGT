@@ -578,6 +578,11 @@ bool NativeRenderer::ApplyRewrite(Native::ImageEntry& entry, bool copied_next) {
             const bool d16 = format == vk::Format::eD16Unorm || format == vk::Format::eD16UnormS8Uint;
             if (!d16 && lo == hi) {
                 depth_value = std::bit_cast<float>(lo);
+                // FIX-SGT-567: memory the game now uses for something else is no depth: any number.
+                // A device without VK_EXT_depth_range_unrestricted (Arc A series) takes 0 to 1 only.
+                if (!r.instance.IsDepthRangeUnrestrictedSupported()) {
+                    depth_value = *depth_value > 0.0f ? std::min(*depth_value, 1.0f) : 0.0f;
+                }
             } else if (d16 && lo == hi && (lo >> 16) == (lo & 0xffffu)) {
                 depth_value = float(lo & 0xffffu) / 65535.0f;
             }
