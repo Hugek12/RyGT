@@ -10,7 +10,7 @@ using System.Xml;
 
 namespace RyGT
 {
-    // FEAT-GT7-915: experimental Thai menu for US 1.73. Only edit the list of
+    // FEAT-GT7-917: experimental Thai menu for US 1.73. Only edit the list of
     // locales in the verified, staged conversion. The source dump stays intact.
     internal static class Gt7Thai
     {

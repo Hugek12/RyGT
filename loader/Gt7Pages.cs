@@ -630,8 +630,8 @@ namespace RyGT
             int stored;
             language.SelectedIndex = int.TryParse(ReadStringSetting("General", "system_language", "1"), out stored) &&
                                      stored >= 0 && stored < SystemLanguages.Length ? stored : 1;
-            // FEAT-GT7-915: tell players with an existing conversion when to run Set up.
-            var thaiHint = Hint("Thai test for GT7 US 1.73: run Set up once with Thai selected, then press Play. Requires Thai text in the game data.");
+            // FEAT-GT7-917: tell players with an existing conversion when to run Set up.
+            var thaiHint = Hint("Thai menus in GT7 US 1.73: run Set up once with Thai selected, then press Play. Requires Thai text in the game data.");
             thaiHint.Visible = language.SelectedIndex.ToString() == Gt7Thai.Language;
             language.SelectedIndexChanged += delegate
             {
@@ -643,6 +643,52 @@ namespace RyGT
             row.Controls.Add(language);
             panel.Controls.Add(row);
             panel.Controls.Add(thaiHint);
+        }
+
+        // FEAT-GT7-349: GT7's units of measurement, which the game only takes from its language. One setting,
+        // General.units ("speed:mph;power:kw"), with an entry for each unit chosen; the game gets it as it is in
+        // SHADGT_GT7_UNITS. Each row: its label, its name there, then the names and texts of its units.
+        internal static readonly string[][] UnitSettings =
+        {
+            new[] { "Speed and distance", "speed", "kmh", "km/h, km", "mph", "mph, miles" },
+            new[] { "Weight", "weight", "kg", "kg", "lbs", "lbs" },
+            new[] { "Power", "power", "ps", "PS (metric hp)", "hp", "HP (imperial)", "kw", "kW" },
+            new[] { "Torque", "torque", "kgfm", "kgfm", "nm", "Nm", "ftlb", "ft-lb" },
+            new[] { "Fuel economy", "fuel", "l100km", "L/100 km", "kml", "km/L", "mpg_us", "MPG (US)", "mpg_uk", "MPG (UK)" },
+            new[] { "Temperature", "temperature", "c", "\u00b0C", "f", "\u00b0F" },
+            new[] { "Car dimensions", "size", "mm", "mm", "in", "inches" },
+        };
+
+        void AddUnitSettings(TableLayoutPanel panel)
+        {
+            var lists = new List<DarkComboBox>();
+            string[] saved = ReadStringSetting("General", "units", "").Split(';');
+            foreach (string[] unit in UnitSettings)
+            {
+                var row = new FlowLayoutPanel { AutoSize = true, BackColor = Color.Transparent, Margin = new Padding(0, 4, 0, 2), WrapContents = false };
+                var list = new DarkComboBox { Name = "Unit_" + unit[1], DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, FlatStyle = FlatStyle.Flat };
+                list.Items.Add("Set by game language");
+                list.SelectedIndex = 0;
+                for (int i = 2; i < unit.Length; i += 2)
+                {
+                    list.Items.Add(unit[i + 1]);
+                    if (Array.IndexOf(saved, unit[1] + ":" + unit[i]) >= 0) list.SelectedIndex = i / 2;
+                }
+                row.Controls.Add(new Label { Text = unit[0], AutoSize = false, Width = 196, Height = 20, BackColor = Color.Transparent, Margin = new Padding(0, 6, 8, 0) });
+                row.Controls.Add(list);
+                panel.Controls.Add(row);
+                lists.Add(list);
+            }
+            foreach (DarkComboBox changed in lists)
+                changed.SelectedIndexChanged += delegate
+                {
+                    var chosen = new List<string>();
+                    for (int i = 0; i < lists.Count; ++i)
+                        if (lists[i].SelectedIndex > 0) chosen.Add(UnitSettings[i][1] + ":" + UnitSettings[i][2 * lists[i].SelectedIndex]);
+                    try { WriteSetting("General", "units", string.Join(";", chosen)); }
+                    catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
+                };
+            panel.Controls.Add(Hint("Takes effect the next time the game starts."));
         }
 
 
@@ -1173,7 +1219,7 @@ namespace RyGT
                 if (sourceHash != Gt7Update173.FileHash(layout.Get("eboot.bin")) ||
                     profile173.Identity() != OfflinePatch.Load173(Path.Combine(root, "patches")).Identity())
                     throw new InvalidDataException("GT7 1.73 input or profile changed during Set up. Try again.");
-                // FEAT-GT7-915: never edit the original dump or the installed executable in place.
+                // FEAT-GT7-917: never edit the original dump or the installed executable in place.
                 if (Gt7Thai.Requested(layout.Edition, update173, GameSetting(root, "General", "system_language") as string))
                     Gt7Thai.Prepare(convertedExe, line => Log(line));
                 stamp173 = Gt7Update173.State(sourceHash, profile173, convertedExe);
@@ -1680,6 +1726,9 @@ namespace RyGT
                     // chosen: nothing is set, so an RTY_SYSTEM_LANGUAGE set by hand still applies.
                     string language = GameSetting(root, "General", "system_language") as string;
                     if (!string.IsNullOrEmpty(language)) start.EnvironmentVariables["RYGT_SYSTEM_LANGUAGE"] = language;
+                    // FEAT-GT7-349: the units from the Display page.
+                    string units = GameSetting(root, "General", "units") as string;
+                    if (!string.IsNullOrEmpty(units)) start.EnvironmentVariables["SHADGT_GT7_UNITS"] = units;
                     // FEAT-GT7-181: DLSS texture detail from the Graphics page. Reduced: the bias without its -1;
                     // Off: no bias; Full sets nothing. A renderer without these switches ignores them.
                     string dlssBias, dlssExtra;
@@ -1690,7 +1739,7 @@ namespace RyGT
                     TrophyStore.ApplyEnvironment(root, start);
                     var customEnv = new Settings(GameInfo.GT7.IniPath(root)).Env;
                     ConfigureDisplayLaunch(start, root, GameInfo.GT7, customEnv);
-                    // FEAT-GT7-915: record a conflicting Advanced setting without logging personal data.
+                    // FEAT-GT7-917: record a conflicting Advanced setting without logging personal data.
                     if (language == Gt7Thai.Language)
                         AppendSetupLog(root, GameInfo.GT7.TitleId, start.EnvironmentVariables["RYGT_SYSTEM_LANGUAGE"] == language
                             ? "GT7 Thai: launch language 27 (Thai)."

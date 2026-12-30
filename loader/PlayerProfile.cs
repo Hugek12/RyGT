@@ -27,7 +27,7 @@ namespace RyGT
             return name != null && OnlineIdPattern.IsMatch(name);
         }
 
-        // FEAT-GT7-915: a local GT7 name can use Thai. The PS4 user name buffer
+        // FEAT-GT7-917: a local GT7 name can use Thai. The PS4 user name buffer
         // holds 16 UTF-8 bytes. Never relax the online ID or GT Sport rules.
         internal static bool ValidLocalName(string name, GameKind game)
         {

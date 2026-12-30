@@ -80,7 +80,7 @@ namespace RyGT
             Check(!OfflinePatch.Current171(Gt7Update173.Stamp, path), "A 1.73 stamp matched 1.71");
         }
 
-        // FEAT-GT7-915: synthetic locale fields at arbitrary alignment, without game files.
+        // FEAT-GT7-917: synthetic locale fields at arbitrary alignment, without game files.
         static void ThaiChecks()
         {
             Check(Gt7Thai.Requested("CUSA24769", true, "27"), "Thai selected");
