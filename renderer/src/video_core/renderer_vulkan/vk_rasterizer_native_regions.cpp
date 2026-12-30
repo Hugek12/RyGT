@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: NativeRenderer's regions, mirrors and region writebacks, moved from vk_rasterizer_native.cpp.
+#include "common/read_once.h"
 #include "ryty_gpu/ryty_replay_record.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 #include "ryty_gpu/ryty_vr.h"
@@ -1797,11 +1798,12 @@ void NativeRenderer::CompleteCpuWriteback(CpuWritebackBatch& batch) {
 // to be copied in again from guest memory, the same bytes, at the region's next use. Now the picture is only kept in
 // mind until that use (Region::held_downloads): it is copied again just into pages the CPU wrote as well.
 NativeRenderer::HeldMode NativeRenderer::HeldDownloads() {
-    static const HeldMode mode = [] {
+    READ_ONCE(HeldMode, mode_once);
+    const HeldMode mode = mode_once([] {
         const char* env = std::getenv("SHADGT_HELD_DOWNLOADS");
         if (!env || !*env) return HeldMode::On; // Kyoto Driving Park: 96 % of the copied pages, 0.4 ms of the card a picture; 1.8 million compared, none differ
         return env[0] == 'c' ? HeldMode::Compare : env[0] == '1' ? HeldMode::On : env[0] == 'n' ? HeldMode::Off : HeldMode::Count;
-    }();
+    });
     return mode;
 }
 

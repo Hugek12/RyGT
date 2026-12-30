@@ -133,10 +133,11 @@ void NativeRenderer::AcquireList(Stream& s) {
 }
 
 void NativeRenderer::BeginAhead() {
-    static const bool reuse = [] {
+    READ_ONCE(bool, reuse_once);
+    const bool reuse = reuse_once([] {
         const char* value = std::getenv("SHADGT_NATIVE_REUSE");
         return !(value && value[0] == '0');
-    }();
+    });
     const bool intel = r.instance.Intel().list, parallel = ParallelRecordingRequested();
     const bool worker = Scheduler::ThreadRing() != nullptr;
     if (!reuse || intel || parallel || worker) return;
@@ -448,7 +449,7 @@ std::optional<std::pair<vk::Buffer, u64>> NativeRenderer::GridScratch(const Shad
 }
 
 bool NativeRenderer::GpuTimeOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
 #if defined(RYGT_VR_DEV) || defined(RYGT_REPLAY)
         const char* env = std::getenv("SHADGT_DIAG_GPU_TIME"); // the VR test build too, and the replay
@@ -723,7 +724,7 @@ void NativeRenderer::GpuTimeCollect() {
 }
 
 bool NativeRenderer::LdsBatchOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] { const char* p = std::getenv("SHADGT_NATIVE_LDS_BATCH");
                                 return !(p && p[0] == '0'); });
     return on;
@@ -1234,7 +1235,7 @@ bool NativeRenderer::OcclusionPredicationOn() {
     // FIX-SGT-314: SHADGT_OCCLUSION_PREDICATION=0 draws every predicated draw, as before.
     // FIX-SGT-357: off by default on AMD GPUs, where it lost the GPU in GT7 races (RyGT #273,
     // RX 9060 XT); =1 turns it on there.
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_OCCLUSION_PREDICATION");
         if (env && *env) {
@@ -1673,10 +1674,11 @@ void NativeRenderer::GlobalBarrierWith(std::span<const vk::ImageMemoryBarrier2> 
 // recorded since the last full one: compute and copies wait for compute and copies. What was noted as written
 // stays noted, so the next draw asks for a full barrier, whose first scope takes in all of them.
 bool NativeRenderer::ComputeBarrier(Stream& s, bool recorded) {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_COMPUTE_BARRIERS");
         return env && env[0] == '1';
-    }();
+    });
     if (!on || recorded || s.commands == 0 || s.run_commands != s.commands ||
         s.run_serial != s.resource_recording_serial || s.rendering || s.fb_held || !writebacks.empty() ||
         !s.attach_dirty.entries.empty()) {

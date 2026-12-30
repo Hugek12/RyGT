@@ -1121,7 +1121,7 @@ static bool HybridFgHudSplitRequested() {
 
 bool NativeRenderer::HudSplitOn() {
     // FIX-SGT-472
-    static constinit Common::ReadOnce<bool> allowed_once;
+    READ_ONCE(bool, allowed_once);
     const bool allowed = allowed_once([] {
         const char* env = std::getenv("SHADGT_HUD_SPLIT");
         // FEAT-GT7-300: not in VR. Records of the interface into the HUD's pictures lost the GPU device
@@ -1129,7 +1129,7 @@ bool NativeRenderer::HudSplitOn() {
         // the headset shows the display itself, without those pictures.
         return Common::IsGt7() && !(env && env[0] == '0') && !RytyVr::Requested();
     });
-    static constinit Common::ReadOnce<bool> split_once;
+    READ_ONCE(bool, split_once);
     const bool split = split_once([&] { return allowed && (RytyDisplayAspect() > 0.0f || Gt7TemporalRequested()); });
     return split || (allowed && HybridFgHudSplitRequested());
 }

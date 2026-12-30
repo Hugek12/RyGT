@@ -353,7 +353,7 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
                                         Shader::Backend::Bindings& binding, DrawBindings& b) {
 #if defined(NDEBUG)
     // What only the full bind reports on or takes from its environment.
-    static constinit Common::ReadOnce<bool> allowed_once;
+    READ_ONCE(bool, allowed_once);
     const bool allowed = allowed_once([] {
         if (Common::DiagnosticsBuilt || BindSplitDiagOn() || GridVramMode() != 0) return false;
         // PERF-GT7-303: the plans read the game's per-frame memory where it lies, not the frame's copy; and in VR

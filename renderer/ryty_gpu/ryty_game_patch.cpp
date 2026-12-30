@@ -7901,7 +7901,7 @@ bool RytyTallScreen() {
 // WIDE-002/004: the game's 3D views widened to the screen's shape (their 16:9 constants patched).
 // GPU.wide_views=false or SHADGT_WIDE_VIEWS=0 leaves them at 16:9.
 bool RytyWideViews() {
-    static constinit Common::ReadOnce<bool> views_once;
+    READ_ONCE(bool, views_once);
     const bool views = views_once([] {
         if (!RytyWideScene()) return false;
         if (const char* env = std::getenv("SHADGT_WIDE_VIEWS")) return env[0] == '1';

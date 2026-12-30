@@ -65,7 +65,7 @@ static bool GtsCpuWritebackNow(const Native::ImageEntry* entry) {
 // at the frame's end, it landed in the freed block, over the heap's links, and the next allocation crashed
 // (Gran Turismo 7.exe+0x298d1a5, RyGT #489). SHADGT_GT7_CPU_WRITEBACK_NOW=0: as before.
 static bool Gt7CpuWritebackNow(const Native::ImageEntry* entry) {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_GT7_CPU_WRITEBACK_NOW");
         return Common::IsGt7() && !(env && env[0] == '0');
@@ -252,7 +252,7 @@ void NativeRenderer::WritebacksBefore(DrawBindings& b) {
 // them to PNG, so the saved thumbnail held what that memory held before: black. GT7 draws few such
 // pictures: ten in a session with one customization. SHADGT_NATIVE_WRITEBACK_CPU=0: as before.
 void NativeRenderer::WritebackForCpu(const Native::ImageEntry* entry) {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_WRITEBACK_CPU");
         return !(env && env[0] == '0');
@@ -1030,7 +1030,7 @@ void NativeRenderer::TrimIdleChunks() {
 // are never used again, 2 = upload chunks neither, 3 = chunks reused 16 GPU ticks later than
 // they could be. They pile up: to see whether reuse races the GPU. 0 or unset: off.
 static char NativeNoReuse() {
-    static constinit Common::ReadOnce<char> mode_once;
+    READ_ONCE(char, mode_once);
     const char mode = mode_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_NO_REUSE");
         return env && env[0] >= '1' && env[0] <= '3' ? env[0] : '0';

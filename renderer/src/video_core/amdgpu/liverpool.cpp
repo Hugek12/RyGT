@@ -205,7 +205,7 @@ template <typename Signal>
 // empty IB links. In the October 13 race A/B it halved the epochs (8 -> 4 per frame) without a
 // measurable gain (run-to-run noise ~10%), so it stays off.
 static bool LazyAscEpochEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_LAZY_ASC_EPOCH");
         return env != nullptr && env[0] == '1';
@@ -337,7 +337,7 @@ static std::vector<u8> FenceValueBytes(DataSelect data_sel, u32 low, u64 qword) 
 // PERF-014: whether a WAIT_REG_MEM on memory is satisfied by the value a fence the command
 // thread already processed will write once the GPU reaches it.
 static bool PendingFenceAnswers(Vulkan::Rasterizer* rasterizer, const PM4CmdWaitRegMem* wait_reg_mem) {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([&] { return Common::PerfFeatureEnabled(14); });
     // PERF-014b (id 1402, off by default): also wait while a deferred fence still brings GPU
     // data back to guest memory. In GT Sport one always does, so it never went early. The
@@ -447,7 +447,7 @@ static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
 std::array<u8, 48_KB> Liverpool::ConstantEngine::constants_heap;
 
 bool Liverpool::DirectNestedResume() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_DIRECT_NESTED_RESUME");
         if (env && *env) {
@@ -637,7 +637,7 @@ void Liverpool::StartDrawPipe() {
 
 bool Liverpool::WaitTurnsEnabled() {
     // PERF-048: -DisablePerf 60 drains at once as before.
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([&] { return Common::PerfFeatureEnabled(60); });
     return enabled;
 }
@@ -1239,7 +1239,7 @@ void Liverpool::LeadFrame() {
 // eye's had none. Which eye a draw is for is told by its matrices: they are those of the first pass, where the game names the
 // right eye's layer. SHADGT_VR_MIRROR_LAMPS=0: as before.
 bool Liverpool::RightEyesLamps() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_VR_MIRROR_LAMPS");
         return !(env && env[0] == '0');
@@ -1581,7 +1581,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
     // indirect, and the recorder selected each one itself under the lookup lock. Only the
     // pipeline: the draw's reads are neither hashed, captured nor staged ahead, as before.
     // SHADGT_INDIRECT_AHEAD=0: as before.
-    static constinit Common::ReadOnce<bool> indirect_ahead_once;
+    READ_ONCE(bool, indirect_ahead_once);
     const bool indirect_ahead = indirect_ahead_once([] {
         const char* env = std::getenv("SHADGT_INDIRECT_AHEAD");
         return !(env && env[0] == '0');
@@ -1917,7 +1917,7 @@ static std::chrono::milliseconds ReadAheadWindow() {
 }
 
 static bool ReadAheadSkipBuilt() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_READ_AHEAD_SKIP_BUILT");
         return !(env && env[0] == '0');
@@ -2001,7 +2001,7 @@ void Liverpool::PipeReadAhead() {
 // else decoded meanwhile. The queue now yields until the recorder has run dry, and only then asks
 // for it. SHADGT_NATIVE_WAIT_NO_DRAIN=0: the wait drains the recorder at once.
 bool Liverpool::WaitsYieldToRecorder() const {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_WAIT_NO_DRAIN");
         return !(env && env[0] == '0');
@@ -2998,7 +2998,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         ProcessCommands();
 
         // PERF-GT7-052: let compute submissions decode between graphics packets.
-        static constinit Common::ReadOnce<u32> yield_packets_once;
+        READ_ONCE(u32, yield_packets_once);
         const u32 yield_packets = yield_packets_once([] {
             const char* env = std::getenv("SHADGT_GFX_YIELD_PACKETS");
             return env && *env ? u32(std::strtoul(env, nullptr, 10)) : 32u;
@@ -5410,7 +5410,7 @@ u64 ibs_changed{};
 u64 ibs_unseen{};
 
 bool TessSubmitCheckEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_TESS_SUBMIT_CHECK");
         return env && *env && *env != '0';

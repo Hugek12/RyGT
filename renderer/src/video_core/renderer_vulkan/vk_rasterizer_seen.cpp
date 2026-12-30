@@ -1339,7 +1339,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         return full;
     }
     // PERF-SGT-553: SHADGT_SEEN_NEXT=0: nothing is asked for ahead.
-    static constinit Common::ReadOnce<bool> next_once;
+    READ_ONCE(bool, next_once);
     const bool ask_ahead = next_once([] {
         const char* const v = std::getenv("SHADGT_SEEN_NEXT");
         return !(v && v[0] == '0');
@@ -1353,7 +1353,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     // tagged draw's tag and how many draws came after it. Stable while the game's draw order is;
     // a wrong one only misses (the record still checks state, programs and inputs).
     // SHADGT_SEEN_STAND_IN=0: untagged draws take the full selection, as before.
-    static constinit Common::ReadOnce<bool> stand_in_once;
+    READ_ONCE(bool, stand_in_once);
     const bool stand_in = stand_in_once([] {
         const char* v = std::getenv("SHADGT_SEEN_STAND_IN");
         return !(v && v[0] == '0');
@@ -1361,7 +1361,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     // PERF-GTS-534: where the game has no markers at all (GT Sport; an update of GT7 whose draw calls are others), such a count
     // never comes back, and a draw is known by what it draws. SHADGT_SEEN_CONTENT=1: every draw without a marker,
     // 0: none.
-    static constinit Common::ReadOnce<bool> by_content_once;
+    READ_ONCE(bool, by_content_once);
     const bool by_content = by_content_once([] {
         const char* v = std::getenv("SHADGT_SEEN_CONTENT");
         return v && *v ? v[0] == '1' : !DrawIdentity::Installed();
@@ -1382,7 +1382,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
         if (stats_on) ++t.stats.stand_in;
     }
     // SHADGT_SEEN_HULL=0: tessellated draws take the full selection, as before.
-    static constinit Common::ReadOnce<bool> seen_hull_once;
+    READ_ONCE(bool, seen_hull_once);
     const bool seen_hull = seen_hull_once([] {
         const char* v = std::getenv("SHADGT_SEEN_HULL");
         return !(v && v[0] == '0');
@@ -1398,7 +1398,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     }
     // SHADGT_SEEN_REHASH=1: the registers are hashed at every draw (to time it, or to rule out a
     // register write that bypassed MarkRegs).
-    static constinit Common::ReadOnce<bool> always_rehash_once;
+    READ_ONCE(bool, always_rehash_once);
     const bool always_rehash = always_rehash_once([&] { return EnvOn("SHADGT_SEEN_REHASH"); });
     // PERF-SGT-485: by the blocks written, or all of them hashed: two numbers for the same registers.
     const std::span<const u32> all_regs{regs.reg_array.data(), regs.reg_array.size()};
@@ -1429,7 +1429,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     };
     const bool lean_blocks = (written.lean & AmdGpu::LeanBlocks) != 0;
     const bool lean_tables = (written.lean & AmdGpu::LeanTables) != 0 && !Native::KeepPixelOn();
-    static constinit Common::ReadOnce<bool> both_states_once;
+    READ_ONCE(bool, both_states_once);
     const bool both_states =
         both_states_once([] { return SeenPlanMode() == 2 && (SeenPlanParts() & AmdGpu::LeanBlocks) != 0; });
     const u64 state = !indirect ? state_by(lean_blocks) : Mix(state_by(lean_blocks), u64{indirect->vertex_sgpr_offset} << 32 | indirect->instance_sgpr_offset | 1ull << 63);
@@ -1543,7 +1543,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
     // PERF-SGT-550: 145 draws a GT7 race frame come with a tag never seen (what comes into view), most of them with programs, registers
     // and kinds of descriptors another draw has had. The tag only finds a record, the check decides: so a second look goes by the
     // registers alone (the programs' addresses are among them). SHADGT_SEEN_SECOND_LOOK=0: off.
-    static constinit Common::ReadOnce<bool> second_look_once;
+    READ_ONCE(bool, second_look_once);
     const bool second_look = second_look_once([] {
         const char* const v = std::getenv("SHADGT_SEEN_SECOND_LOOK");
         return !(v && v[0] == '0');
@@ -1594,7 +1594,7 @@ Rasterizer::SelectedPipelinePtr Rasterizer::SelectSeenAhead(u64 tag, AmdGpu::See
             break;
         }
     }
-    static constinit Common::ReadOnce<bool> check_all_once;
+    READ_ONCE(bool, check_all_once);
     const bool checked = (plan_way != SeenWays || elsewhere) &&
                          (check_all_once([] { return EnvOn("SHADGT_SEEN_PLAN_VERIFY"); }) ||
                           (g_check_lookups && (++t.plan_hits & 255) == 0));

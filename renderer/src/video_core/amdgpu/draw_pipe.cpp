@@ -957,7 +957,7 @@ void DrawPipe::Run(std::stop_token stop) {
             // pipeline with each stage's user data, about 1 KB. Asked for now, they arrive
             // while this job is recorded; their first reads were ~8% of the recorder's busy
             // time in a 20-car race (the job itself, InstallDrawStages and the selection's move).
-            static constinit Common::ReadOnce<bool> prefetch_next_once;
+            READ_ONCE(bool, prefetch_next_once);
             const bool prefetch_next = prefetch_next_once([] {
                 const char* env = std::getenv("SHADGT_JOB_PREFETCH");
                 return !(env && env[0] == '0');

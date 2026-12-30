@@ -899,7 +899,7 @@ inline std::atomic<bool> g_range_verify{false}; ///< SHADGT_RANGE_AB's fifth pha
 inline std::array<std::atomic<u64>, MemoCounters> g_memo_counts{};
 
 inline bool MemoCountsOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_MEMO_COUNTS");
         return (v && v[0] == '1') || std::getenv("SHADGT_SEEN_AB") != nullptr;
@@ -908,7 +908,7 @@ inline bool MemoCountsOn() {
 }
 
 inline bool RangeMemosOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_RANGE_MEMOS");
         return v && *v ? v[0] != '0' : !Common::VrAsked();
@@ -921,7 +921,7 @@ inline bool RangeMemosOn() {
 inline std::atomic<bool> g_direct_tables{true};
 inline std::atomic<bool> g_direct_tables_verify{false}; ///< the fifth phase: both ways, compared
 inline bool DirectTablesOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_DIRECT_TABLES");
         return !(v && v[0] == '0');
@@ -933,7 +933,7 @@ inline bool DirectTablesOn() {
 /// until any does (SHADGT_KEEP_SLOTS=0: as before; SHADGT_SLOTS_AB=1 with SHADGT_SEEN_AB: by phase).
 inline std::atomic<bool> g_keep_slots{true};
 inline bool KeepSlotsOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_KEEP_SLOTS");
         return !(v && v[0] == '0');
@@ -947,7 +947,7 @@ inline bool KeepSlotsOn() {
 inline std::atomic<bool> g_picture_sets{true};
 inline std::atomic<bool> g_picture_sets_verify{false}; ///< the fifth phase: both ways, compared
 inline bool PictureSetsOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_PICTURE_SETS");
         return !(v && v[0] == '0');
@@ -967,7 +967,7 @@ inline std::atomic<bool> g_setup_verify{[] {
 /// does only what is its own. Off by default: measured in GT7 on 2026-12-22 the two saved 0.46 ms of a
 /// 19.7 ms frame (paused), about 1% in the heavy parts of a moving replay.
 inline bool KeepPixelOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_KEEP_PIXEL");
         return v && v[0] == '1';
@@ -975,7 +975,7 @@ inline bool KeepPixelOn() {
     return on;
 }
 inline bool RepeatDrawsOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
         return v && v[0] == '1';
@@ -993,7 +993,7 @@ inline u32 KeepCheckEvery() {
 /// SHADGT_KEEP_AB=1: both off and on in turns of 16 frames, compared (NativeRenderer::BufferAreasFrame);
 /// not with SHADGT_SEEN_AB, whose phases compare other things.
 inline bool KeepTurnsOn() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_KEEP_AB");
         return v && v[0] == '1' && !std::getenv("SHADGT_SEEN_AB");
@@ -1006,7 +1006,7 @@ inline std::atomic<bool> g_keep_draws{true};
 /// SHADGT_SETUP_AB: by phase).
 inline std::atomic<bool> g_vertex_records{true};
 inline bool VertexRecordsOn() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     const bool env = env_once([] {
         const char* v = std::getenv("SHADGT_VERTEX_RECORDS");
         return !(v && v[0] == '0'); // PERF-GT7-907: with a headset too
@@ -1015,7 +1015,7 @@ inline bool VertexRecordsOn() {
 }
 /// PERF-GT7-907: SHADGT_VERTEX_RECORDS=c compares each record with the lookup, and counts.
 inline bool VertexRecordsChecked() {
-    static constinit Common::ReadOnce<bool> env_once;
+    READ_ONCE(bool, env_once);
     return env_once([] {
         const char* v = std::getenv("SHADGT_VERTEX_RECORDS");
         return v && v[0] == 'c';

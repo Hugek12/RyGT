@@ -1998,7 +1998,7 @@ bool ImageRegistry::MemoryUnchanged(const ImageEntry& entry) {
 }
 
 static bool LayerSamplesEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_SAMPLES");
         return !(env && env[0] == '0');
@@ -2007,7 +2007,7 @@ static bool LayerSamplesEnabled() {
 }
 
 static bool LayerWholeHashEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_HASH");
         return !(env && env[0] == '0');
@@ -2055,7 +2055,7 @@ private:
 };
 
 bool LayerHashAsyncEnabled() {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_LAYER_HASH_ASYNC");
         return !(env && env[0] == '0');
@@ -2075,10 +2075,11 @@ bool ImageRegistry::LayersRewritten(ImageEntry& entry, u64 frame) {
         !memory_clamp) return false;
     // PERF-GTS-452: a change the background check found since the last look.
     // PERF-GT7-722 (SHADGT_LAYER_LOOK=0: off): it is almost never set, and this runs for every such texture bound.
-    static const bool look_first = [] {
+    READ_ONCE(bool, look_first_once);
+    const bool look_first = look_first_once([] {
         const char* const env = std::getenv("SHADGT_LAYER_LOOK");
         return !(env && env[0] == '0');
-    }();
+    });
     if ((!look_first || shared.changed.load(std::memory_order_acquire)) &&
         shared.changed.exchange(false, std::memory_order_acq_rel)) {
         MarkStale(entry, Stale::CpuWrite);
@@ -2515,7 +2516,7 @@ Rhi::Buffer* ImageRegistry::AcquireUploadGatherScratch(Rhi::CommandList& list, u
 // textures upload as zeros. SHADGT_NATIVE_SANITIZE_TINY=0: as memory holds them.
 // FIX-GT7-338: nor does light have negative values. Leftovers with none from 2048 up lit the driver yellow, with blue below 0.
 static bool ImplausibleTinyFloatTexture(const ImageEntry& entry) {
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SANITIZE_TINY");
         return !(env && env[0] == '0');
@@ -2640,10 +2641,11 @@ void ImageRegistry::UploadBehindAgain() {
 
 [[gnu::noinline]] void ImageRegistry::LogTinyLight(Rhi::CommandList& list, const ImageEntry& entry, const Rhi::Buffer* bytes,
                                                    u64 offset, u8 kind, bool zero) {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* env = std::getenv("SHADGT_TINY_LIGHTS_LOG");
         return env && env[0] == '1';
-    }();
+    });
     if (!on) return;
     const u64 frame = upload_frame_now.load(std::memory_order_relaxed);
     const auto half = [](u16 h) {

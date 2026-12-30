@@ -1,5 +1,6 @@
 #include "video_core/renderer_vulkan/hidden_draws.h"
 #include "video_core/renderer_vulkan/per_frame_shadow.h"
+#include "common/plain_list.h"
 #include "common/read_once.h"
 #include "shader_recompiler/gt7_map.h"
 #include "video_core/renderer_vulkan/page_coverage.h"
@@ -442,21 +443,16 @@ private:
     using PixelStamps = std::array<u64, 8>;
     /// The bindings of one draw or dispatch.
     struct DrawBindings {
+        // PERF-SGT-577: what is emptied for each draw first, the lists behind it, each with its count in front (they
+        // lay between the lists: 36 cache lines for Clear alone). What bindless draws leave empty comes last.
         Pipeline::DescriptorWrites writes;
         Pipeline::WriteSets write_sets; ///< SHD-002: the set of each write
-        std::array<std::vector<vk::WriteDescriptorSet>, Shader::Backend::MaxDescriptorSets> grouped_storage;
         std::array<std::span<const vk::WriteDescriptorSet>, Shader::Backend::MaxDescriptorSets> grouped_writes{};
         bool groups_ready = false;
         void AppendStorageWrite(u32 slot, bool in_place);
         void PrepareWriteGroups();
-        std::array<PreparedDescriptorKey, Shader::Backend::MaxDescriptorSets> descriptor_keys;
         vk::PipelineLayout key_layout{};
         void PrepareDescriptorKeys(const Pipeline& pipeline);
-        boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffers;
-        boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> images;
-        /// FEAT-SGT-082 (bindless): each buffer's table row source, by buffers index: {base lo,
-        /// base hi, size, 1} read in place through the page table, or {adjust, 0, 0, 2} bound.
-        boost::container::static_vector<std::array<u32, 4>, Shader::NUM_BUFFERS> bindless_rows;
         /// FEAT-SGT-085 (bindless): the stage tables, their words written by the bind itself
         /// (writes, write_sets and bindless_rows then stay empty, but in the verify phase). Which
         /// way is chosen once, as the bind begins.
@@ -468,15 +464,6 @@ private:
         u32 table_sets = 0;                                             ///< the sets with a table
         std::array<u32, Shader::Backend::MaxDescriptorSets> table_next{}; ///< the next buffer row
         std::array<std::vector<u32>, Shader::Backend::MaxDescriptorSets> tables;
-        /// Where a heap slot was written: word | set << 16 | kind << 24. By `buffers` index (0: the
-        /// row has none) and by `images` index, there with the handle the slot is of: a picture
-        /// swapped after the bind gets its own slot at the push.
-        struct ImagePlace {
-            u64 handle; ///< (no value of their own: UsePictureSet makes room for a set's and then fills it)
-            u32 place;
-        };
-        boost::container::static_vector<u32, Shader::NUM_BUFFERS> buffer_places;
-        boost::container::static_vector<ImagePlace, Shader::NUM_IMAGES> image_places;
         BindlessHeap* heap = nullptr;
         u64 slot_sequence = 0; ///< the heap's drop sequence before the first look-up
         /// PERF-GT7-992: how often this was emptied for new work, and the sets whose tables are word for word what the draw
@@ -489,8 +476,6 @@ private:
         /// FIX-GT7-080: a compute stage's picture for each image descriptor, in the stage's order
         /// (null, or past the end, when bound empty).
         std::vector<const Native::ImageEntry*> image_entries;
-        /// NAT-119: guest memory the draw or dispatch writes through storage buffers.
-        boost::container::small_vector<std::pair<VAddr, u64>, 8> gpu_writes;
         /// NAT-120: the dispatch is GT Sport's fill shader: what it fills, with what.
         std::optional<std::array<u32, 2>> fill_pattern;
         std::optional<std::array<u32, 3>> fill_arguments_snapshot;
@@ -502,20 +487,11 @@ private:
         bool joins_writeback = false; ///< PERF-GT7-833: no plan made, the open one of its round has all it writes
         /// DIAG-214 (diagnosis): a 144-byte-stride buffer this work reads (GT7's crowd records).
         VAddr diag_records = 0;
-        /// Flat data the binder copies into its upload place (SHADGT_FLAT_ON_BINDER=1).
-        struct FlatCopy {
-            Shader::Info* from = nullptr;
-            std::vector<u32> words;
-            u8* to = nullptr;
-            u32 size = 0;
-        };
-        std::array<FlatCopy, Shader::MaxStageTypes> flats{};
         u32 num_flats = 0;
         std::array<u8*, Shader::MaxStageTypes> right_eye{}; ///< PERF-GT7-714: where the right eye's flat words go
         /// PERF-GT7-1155 (bindless), a bit a stage: a joined draw put other words there than the left eye's; an earlier draw reads
         /// the same memory (RepeatTables kept its row).
         u32 right_other = 0, right_shared = 0;
-        boost::container::static_vector<CubePart, 8> cube_parts; ///< PERF-GT7-867: of `sampled` and `stored`
         mutable u64 noted_job = 0; ///< PERF-SGT-503: the job NoteJob left these for (0: bound anew since)
         /// FEAT-SGT-094: the pixel stage's part of all this, always the first of each list.
         struct Pixel {
@@ -533,6 +509,34 @@ private:
             u64 table = 0;
             bool kept = false; ///< bound by the draw before
         } pixel;
+
+        Common::PlainList<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffers;
+        Common::PlainList<vk::DescriptorImageInfo, Shader::NUM_IMAGES> images;
+        /// Where a heap slot was written: word | set << 16 | kind << 24. By `buffers` index (0: the
+        /// row has none) and by `images` index, there with the handle the slot is of: a picture
+        /// swapped after the bind gets its own slot at the push.
+        struct ImagePlace {
+            u64 handle; ///< (no value of their own: UsePictureSet makes room for a set's and then fills it)
+            u32 place;
+        };
+        Common::PlainList<u32, Shader::NUM_BUFFERS> buffer_places;
+        Common::PlainList<ImagePlace, Shader::NUM_IMAGES> image_places;
+        /// NAT-119: guest memory the draw or dispatch writes through storage buffers.
+        boost::container::small_vector<std::pair<VAddr, u64>, 8> gpu_writes;
+        boost::container::static_vector<CubePart, 8> cube_parts; ///< PERF-GT7-867: of `sampled` and `stored`
+        /// Flat data the binder copies into its upload place (SHADGT_FLAT_ON_BINDER=1).
+        struct FlatCopy {
+            Shader::Info* from = nullptr;
+            std::vector<u32> words;
+            u8* to = nullptr;
+            u32 size = 0;
+        };
+        std::array<FlatCopy, Shader::MaxStageTypes> flats{};
+        /// FEAT-SGT-082 (bindless): each buffer's table row source, by buffers index: {base lo,
+        /// base hi, size, 1} read in place through the page table, or {adjust, 0, 0, 2} bound.
+        Common::PlainList<std::array<u32, 4>, Shader::NUM_BUFFERS> bindless_rows;
+        std::array<std::vector<vk::WriteDescriptorSet>, Shader::Backend::MaxDescriptorSets> grouped_storage;
+        std::array<PreparedDescriptorKey, Shader::Backend::MaxDescriptorSets> descriptor_keys;
         void Clear();
     };
 
@@ -2951,7 +2955,7 @@ private:
         /// imported views' epoch and the end of the game's per-frame memory (the cuts).
         u64 retained_views = 0;
         u64 retained_cut = 0;
-        boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> retained_images;
+        Common::PlainList<vk::DescriptorImageInfo, Shader::NUM_IMAGES> retained_images;
         Shader::PushData retained_push{};
         /// FEAT-SGT-083: its stage tables and flattened user data in kept memory (blocks of
         /// the retained arena, ~0u: none), where the push block points (a stage set's window
@@ -3954,7 +3958,7 @@ private:
     bool InPlaceSampled() const {
 #if !defined(NDEBUG)
         // PERF-GT7-001: collecting per-binding page coverage is opt-in.
-        static constinit Common::ReadOnce<bool> on_once;
+        READ_ONCE(bool, on_once);
         const bool on = on_once([] {
             const char* env = Common::DiagEnv("SHADGT_NATIVE_INPLACE_STATS");
             return env && env[0] == '1';

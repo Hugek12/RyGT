@@ -1,4 +1,5 @@
 // REFACTOR-SGT-308: Rasterizer's pipeline acquisition and render state, moved from vk_rasterizer.cpp.
+#include "common/read_once.h"
 #include "video_core/renderer_vulkan/vk_rasterizer_internal.h"
 
 namespace Vulkan {
@@ -149,7 +150,7 @@ const GraphicsPipeline* Rasterizer::AcquireGraphicsPipeline(const DrawIndirectPa
                               true, tess ? SelectedPipeline::AllStages : selected_pipeline->present,
                               !Common::BindlessOn())) { // PERF-GT7-721: the lists a descriptor set is made from
             if (selected_pipeline->has_vertices && !tess) { // PERF-SGT-491
-                static constinit Common::ReadOnce<bool> trust_selection_once; // (as InstallDrawStages)
+                READ_ONCE(bool, trust_selection_once); // (as InstallDrawStages)
                 if (trust_selection_once([] { return Common::PerfFeatureEnabled(69); })) {
                     Rec().vertices = &selected_pipeline->vertices;
                 }
@@ -159,7 +160,8 @@ const GraphicsPipeline* Rasterizer::AcquireGraphicsPipeline(const DrawIndirectPa
 #endif
             // Every 64th selection is checked against one made here, from the recorder's
             // registers and memory; a difference is reported and this one used.
-            static const bool verify = !Common::LeanRun();
+            READ_ONCE(bool, verify_once);
+            const bool verify = verify_once([&] { return !Common::LeanRun(); });
             // PERF-063: not for captured work; the game may have rewritten the memory.
             if (!verify || read_capture || ++select_verify_count % 64 != 0) {
                 if (owner) *owner = selected_owner;

@@ -69,10 +69,11 @@ void NativeRenderer::ResolveVertexBuffers(const GraphicsPipeline& pipeline,
     u64 near_generation = 0;
     const bool sampled = InPlaceSampled();
 #ifdef SHADGT_DIAGNOSTICS // PERF-SGT-470
-    static const bool probing = [] {
+    READ_ONCE(bool, probing_once);
+    const bool probing = probing_once([] {
         const char* env = Common::DiagEnv("SHADGT_PROBE_AT");
         return env && *env; // DIAG-170
-    }();
+    });
     probe_vertices.clear();
 #endif
     for (u32 index = 0; index < guest_buffers.size(); ++index) {
@@ -89,10 +90,11 @@ void NativeRenderer::ResolveVertexBuffers(const GraphicsPipeline& pipeline,
         }
 #endif
         // FIX-178 (diagnosis, SHADGT_NATIVE_VERTEX_NEAR=0): every attribute looked up.
-        static const bool near_on = [] {
+        READ_ONCE(bool, near_on_once);
+        const bool near_on = near_on_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_VERTEX_NEAR");
             return !(env && env[0] == '0');
-        }();
+        });
         const bool near_allowed = near && near_generation == buffer_generation &&
                                   MirrorOutsideCpuStacks(near->begin, near->end);
         [[maybe_unused]] bool via_near = false; // DIAG-170
@@ -645,7 +647,7 @@ const NativeRenderer::VertexRecord* NativeRenderer::FindVertexRecord(
     const GraphicsPipeline& pipeline, const AmdGpu::Regs& regs, bool is_indexed, u32 index_offset,
     VertexIndexState& v) {
 #if defined(NDEBUG)
-    static constinit Common::ReadOnce<bool> allowed_once;
+    READ_ONCE(bool, allowed_once);
     const bool allowed = allowed_once([&] {
         return !Common::DiagnosticsBuilt && MirrorKind('v') && MirrorKind('i') &&
                                 r.instance.IsVertexInputDynamicState();

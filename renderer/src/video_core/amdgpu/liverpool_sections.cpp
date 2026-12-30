@@ -273,11 +273,19 @@ static void Add(std::atomic<u64>& counter, u64 more) { // one writer
 /// PERF-SGT-575 (SHADGT_SECTION_FETCH=0: off): the draws outside of shared passes have asked for ahead what they have with one recorder
 /// (PERF-GT7-424, 921, 925): the pipeline's lines, the recorder's copy of the stages' infos, their user data and the vertex V#s.
 static bool FetchesAll() {
-    static constinit Common::ReadOnce<bool> on_once;
+    READ_ONCE(bool, on_once);
     return on_once([] {
         const char* const env = std::getenv("SHADGT_SECTION_FETCH");
         return !(env && env[0] == '0');
     });
+}
+
+/// The same for each (only its members' places are asked): worked out once.
+static u64 LinesOfAPipeline(const Vulkan::GraphicsPipeline& pipeline) {
+    static constinit std::atomic<u64> known{};
+    u64 lines = known.load(std::memory_order_relaxed);
+    if (lines == 0) [[unlikely]] known.store(lines = pipeline.LinesOfADraw(), std::memory_order_relaxed);
+    return lines;
 }
 
 // The command thread.
@@ -691,7 +699,7 @@ void Liverpool::PushOrdinary(SectionDraw&& job) {
         if (data[i].first) work.SetPrefetchHint(2 + i, data[i].first, data[i].second);
     }
     if (pipeline) {
-        static const u64 lines = pipeline->LinesOfADraw();
+        const u64 lines = LinesOfAPipeline(*pipeline);
         work.SetPrefetchLines(pipeline, lines, &Vulkan::GraphicsPipeline::AskStages);
     }
     JOB_LOG(Kind('d', curr_qid)); // DIAG-SGT-522
@@ -755,7 +763,7 @@ template <typename Run>
 static void ForEachDraw(DrawnSection::Chunk& chunk, Run&& run) {
     using Selected = Vulkan::Rasterizer::SelectedPipeline;
     const bool all = FetchesAll() SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::DrawsBefore));
-    static const u64 lines = chunk.count != 0 && chunk.jobs[0].selected && chunk.jobs[0].selected->pipeline ? chunk.jobs[0].selected->pipeline->LinesOfADraw() : 0;
+    const u64 lines = chunk.count != 0 && chunk.jobs[0].selected && chunk.jobs[0].selected->pipeline ? LinesOfAPipeline(*chunk.jobs[0].selected->pipeline) : 0;
     const auto ask = [](const void* at, size_t bytes) {
         const auto from = reinterpret_cast<uintptr_t>(at);
         for (uintptr_t line = from & ~uintptr_t{63}; at && line < from + bytes; line += 64) _mm_prefetch(reinterpret_cast<const char*>(line), _MM_HINT_T0);

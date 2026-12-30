@@ -737,8 +737,8 @@ private:
         std::unique_ptr<Shader::Info> info;
         u64 identity{};
         u8 num_buffers{}, num_images{}, num_samplers{}; ///< PERF-GT7-721: of info, to fetch its lists by
+        u64 run{}; ///< FEAT-SGT-094: SelectedStage::run of what was put in last (PERF-SGT-577: in the line of the others)
         std::array<u32, Shader::NUM_USER_DATA_REGS> user_data{};
-        u64 run{}; ///< FEAT-SGT-094: SelectedStage::run of what was put in last
     };
     /// FEAT-SGT-022 step 2: what one recorder thread installs and reads for the draw it records.
     /// Its own shadow infos, so two recorders binding the same shader never write one copy.

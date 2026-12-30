@@ -872,7 +872,7 @@ void NativeRenderer::YieldToMappingChanges() {
     // lets it in before its next lock; at most 4 ms, so a lock this thread already holds
     // further up cannot deadlock it. Off unless SHADGT_UNMAP_HANDOFF=1: A/B runs at Autopolis came
     // out even (the long waits are one draw building a region, not lock starvation).
-    static constinit Common::ReadOnce<bool> enabled_once;
+    READ_ONCE(bool, enabled_once);
     const bool enabled = enabled_once([] {
         const char* env = std::getenv("SHADGT_UNMAP_HANDOFF");
         return env && env[0] == '1';
@@ -911,10 +911,11 @@ bool Rasterizer::ChecksRepeats() {
 
 // PERF-GT7-999 (SHADGT_DRAW_REPEAT=u, bindless): the repeats are drawn, and the tables they take as uploaded are read back.
 bool Rasterizer::ChecksTables() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_DRAW_REPEAT");
         return Common::BindlessOn() && env && (env[0] == 'u' || env[0] == 'c') && DrawRepeatMode() != 0;
-    }();
+    });
     return on;
 }
 
@@ -1114,10 +1115,11 @@ u32 NativeRenderer::FoldOf(const Targets& targets, const GraphicsPipeline& pipel
 // PERF-GT7-1199 (SHADGT_GT7_SKIP_HIDDEN_WET=0: off): see hidden_draws.h. What is left out costs the recorder nothing but this look-up.
 // FIX-SGT-529: with a headset only, unless asked for: what comes back into view is up to some six pictures late, and on a monitor each picture is to be GT7's own.
 static bool WetSkipOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_GT7_SKIP_HIDDEN_WET");
         return Common::IsGt7() && (env && *env ? env[0] != '0' : Common::VrAsked());
-    }();
+    });
     return on;
 }
 // Only while somebody drives: where the camera jumps (a replay's cuts, photos) what comes into view would be missing for some pictures.
@@ -1574,10 +1576,11 @@ bool NativeRenderer::JoinNext(u32 index_offset) {
 constexpr u64 kSprayProgram = 0xdf9189f9;
 
 static bool EmptySprayOn() {
-    static const bool on = [] {
+    READ_ONCE(bool, on_once);
+    const bool on = on_once([] {
         const char* const env = std::getenv("SHADGT_VR_EMPTY_SPRAY");
         return env && env[0] == '1' && Common::IsGt7() && RytyVr::SprayWanted();
-    }();
+    });
     return on;
 }
 
@@ -2681,7 +2684,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     bool quad_triangles = quad_list && !indirect && Common::PerfFeatureEnabled(28) &&
                           u64(regs.num_indices) / 4 * 6 * sizeof(u32) <= MaxQuadIndexBytes;
     // OPT-010: the draw a game job thread prepared, if any (job threads prepare direct draws).
-    static constinit Common::ReadOnce<bool> prepare_once;
+    READ_ONCE(bool, prepare_once);
     const bool prepare = prepare_once([&] { return PrepareEnabled(); });
     PreparedDraw* prepared = nullptr;
     if (prepare && !indirect && !r.FrameDumpCollecting() && PrepareScope()) { // NAT-161: direct draws only
@@ -2712,17 +2715,19 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         if (const auto* selection = r.Rec().selected_pipeline) changed_tag = selection->seen_tag;
     }
     // FEAT-SGT-083 (M2): the draw's identity tag, for its retained draw (plain direct draws).
-    static const bool retained_on = RetainedDrawsOn();
+    READ_ONCE(bool, retained_on_once);
+    const bool retained_on = retained_on_once([&] { return RetainedDrawsOn(); });
     u64 retained_tag = 0;
     bool retained_verify = false;
     if (retained_on && !prepared && !indirect && !quad_list && !world_hud && !use_game_taa && !binder &&
         !r.FrameDumpCollecting()) {
         const auto* selection = r.Rec().selected_pipeline;
         retained_tag = selection && !selection->is_quad_list && !selection->indirect ? selection->seen_tag : 0;
-        static const bool verify_env = [] {
+        READ_ONCE(bool, verify_env_once);
+        const bool verify_env = verify_env_once([] {
             const char* env = std::getenv("SHADGT_RETAINED_VERIFY");
             return env && env[0] == '1';
-        }();
+        });
         retained_verify = retained_tag && (verify_env || selection->retained_verify);
         retained.counts[9] += retained_tag == 0;
     }
@@ -3152,7 +3157,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         CardWrites::NoteDraw(frame, arguments_vs ? arguments_vs->pgm_hash : 0, indirect->address,
                              r.scheduler.CurrentTick()); // DIAG-GT7-458
 #ifdef RYGT_VR_DEV
-        static const bool cull_watch = std::getenv("RYGT_CULL_WATCH") != nullptr; // DIAG-GT7-457
+        READ_ONCE(bool, cull_watch_once);
+        const bool cull_watch = cull_watch_once([&] { return std::getenv("RYGT_CULL_WATCH") != nullptr; }); // DIAG-GT7-457
         if (cull_watch && !in_async && arguments_vs &&
             !CullWatch::Draw(indirect->address, arguments->args, arguments->args_offset, arguments_vs->pgm_hash, frame)) {
             ++stats.skipped; // the card would be lost
@@ -3161,7 +3167,8 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
 #endif
 #ifdef SHADGT_DIAGNOSTICS // PERF-SGT-470
         // DIAG-211 (diagnosis): a watched shader's arguments as the GPU reads them.
-        static const bool watching = Common::DiagEnv("SHADGT_WATCH_SHADERS") != nullptr;
+        READ_ONCE(bool, watching_once);
+        const bool watching = watching_once([&] { return Common::DiagEnv("SHADGT_WATCH_SHADERS") != nullptr; });
         if (watching && frame % 10 == 0) {
             for (const auto* stage : pipeline->GetStages()) {
                 if (stage && IsWatchedShader(stage->pgm_hash)) {
@@ -3190,7 +3197,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
 
     // Experimental post-process resolution: only the known full-screen composition draw.
-    static constinit Common::ReadOnce<bool> low_composition_once;
+    READ_ONCE(bool, low_composition_once);
     const bool low_composition = low_composition_once([] {
         const char* env = std::getenv("SHADGT_LOW_RES_COMPOSITION");
         return env && env[0] == '1';
@@ -3709,7 +3716,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // a white record equal to the black one. Why the taller menus are split at all while the
     // ultrawide ones are not is not known. The DLSS path keeps its own rule above, as merged.
     // RYGT_GT7_INTERFACE_INLINE=0: off.
-    static constinit Common::ReadOnce<bool> interface_inline_once;
+    READ_ONCE(bool, interface_inline_once);
     const bool interface_inline = interface_inline_once([] {
         const char* env = std::getenv("RYGT_GT7_INTERFACE_INLINE");
         return Common::IsGt7() && !Gt7TemporalRequested() && !(env && env[0] == '0');
@@ -3796,7 +3803,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     const Shader::Info* const retained_fs = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     // M2 (SHADGT_RETAINED_M2=1, off): PreparedDraw's commit as the hit; it cost more than the
     // bind it replaced (5.1 against 3.3 us a draw). M3 below is the retained draw.
-    static constinit Common::ReadOnce<bool> retained_m2_once;
+    READ_ONCE(bool, retained_m2_once);
     const bool retained_m2 = retained_m2_once([] {
         const char* env = std::getenv("SHADGT_RETAINED_M2");
         return env && env[0] == '1';
@@ -4028,10 +4035,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // allocated for the scene (1280x720): it read other resources' data, a dark band across
         // the screen. Taken at the scene's size there, as the game has it without the output
         // patch (all zeros). SHADGT_DLSS_COMPOSITION_CLAMP=0: as before.
-        static const bool composition_clamp = [] {
+        READ_ONCE(bool, composition_clamp_once);
+        const bool composition_clamp = composition_clamp_once([] {
             const char* env = std::getenv("SHADGT_DLSS_COMPOSITION_CLAMP");
             return !(env && env[0] == '0');
-        }();
+        });
         auto& clamp = VideoCore::g_texture_extent_clamp;
         clamp = {};
         if (composition_clamp && Common::IsGt7() && RytyUpscale::GuestOutputDlss()) {
@@ -4178,10 +4186,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             // PERF-SGT-463: emptied in place. Assigning a new state built and copied six
             // 32-entry arrays' bookkeeping at every draw (2% of the recorder's time in GT7's
             // paused Tokyo cockpit replay). SHADGT_VERTEX_STATE_ASSIGN=1: as before.
-            static const bool assign_state = [] {
+            READ_ONCE(bool, assign_state_once);
+            const bool assign_state = assign_state_once([] {
                 const char* env = std::getenv("SHADGT_VERTEX_STATE_ASSIGN");
                 return env && env[0] == '1';
-            }();
+            });
             if (assign_state) {
                 vertex_index = {};
             } else {
@@ -4392,10 +4401,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     targets.state.smooth = PrepareSmoothMirror(targets, *pipeline); // FEAT-SGT-511
     // GFX-GT7-428: the glass of a car's mirror shows a picture 1024 texels wide: at the edge of the view, one shader
     // run for 4x4 pixels turned that into blocks. A few draws a frame: full detail. SHADGT_VR_MIRROR_FULL=0: as before.
-    static const bool mirror_full = [] {
+    READ_ONCE(bool, mirror_full_once);
+    const bool mirror_full = mirror_full_once([] {
         const char* env = std::getenv("SHADGT_VR_MIRROR_FULL");
         return !(env && env[0] == '0');
-    }();
+    });
     // FIX-GT7-745: and a step over the whole screen, which may come with the depth attached for its stencil test: the fog
     // (ps 0xfe46fd51) at Deep Forest, Daytona and others. It reads the finished picture and writes it anew, so 2x2 pixels for
     // one shader run made blocks of all the left eye showed, its outlines too. SHADGT_VR_STEPS_FULL=0: as before.
@@ -4500,7 +4510,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // without the feedback-loop extensions (AMD's Windows driver) each of them copied the whole
     // 1920x1080 depth-stencil target first. SHADGT_STENCIL_KEEP_READ_ONLY=0: every stencil
     // test counts as a write, as before.
-    static constinit Common::ReadOnce<bool> stencil_keep_read_only_once;
+    READ_ONCE(bool, stencil_keep_read_only_once);
     const bool stencil_keep_read_only = stencil_keep_read_only_once([] {
         const char* env = std::getenv("SHADGT_STENCIL_KEEP_READ_ONLY");
         return !(env && env[0] == '0');
@@ -4674,7 +4684,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // full barrier and copy pictures in GENERAL, and sample positions need a command of their
     // own: then the two stay apart.
     // SHADGT_NATIVE_SKIP_REPEAT_BARRIERS=0 keeps them apart.
-    static constinit Common::ReadOnce<bool> merge_feedback_once;
+    READ_ONCE(bool, merge_feedback_once);
     const bool merge_feedback = merge_feedback_once([] {
         const char* env = std::getenv("SHADGT_NATIVE_SKIP_REPEAT_BARRIERS");
         return !(env && env[0] == '0');
@@ -4759,10 +4769,11 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // PERF-GT7-426: draws in a row that sample the depth attached for reading only (GT7's decals on the road, 34 a
     // frame in Tokyo with the pack) stay in one pass: none writes what the next one reads. Each had a pass of its
     // own behind a full barrier, twice with the sharp view. SHADGT_DEPTH_READ_RUNS=0: as before.
-    static const bool depth_read_runs = [] {
+    READ_ONCE(bool, depth_read_runs_once);
+    const bool depth_read_runs = depth_read_runs_once([] {
         const char* env = std::getenv("SHADGT_DEPTH_READ_RUNS");
         return env ? env[0] != '0' : Common::IsGt7();
-    }();
+    });
     const bool only_reads_depth = depth_read_runs && RytyVr::DepthReadRuns() && depth_feedback.read_only &&
                                   feedback.size() == 1 && feedback[0] == targets.depth && !s.hud && !in_async;
     bool same_run = false;
@@ -4859,7 +4870,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // NAT-140: a full barrier only when the draw reads what was written since the last
         // one, or draws into what was read since; a pass that draws into pictures earlier
         // passes drew waits for their attachment writes only; other passes don't wait.
-        static constinit Common::ReadOnce<bool> pass_barriers_once;
+        READ_ONCE(bool, pass_barriers_once);
         const bool pass_barriers = pass_barriers_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_PASS_BARRIERS");
             return !(env && env[0] == '0');
@@ -4867,7 +4878,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         bool pass_change =
             !s.rendering || !(s.render == (hud_black_state ? *hud_black_state : targets.state));
         // FIX-183 (diagnosis, SHADGT_NATIVE_DRAW_BARRIER=1): a full barrier before every draw.
-        static constinit Common::ReadOnce<bool> draw_barrier_once;
+        READ_ONCE(bool, draw_barrier_once);
         const bool draw_barrier = draw_barrier_once([] {
             const char* env = std::getenv("SHADGT_NATIVE_DRAW_BARRIER");
             return env && env[0] == '1';
@@ -4906,7 +4917,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
         // DIAG-GTS-454 (diagnosis, unsafe, SHADGT_DIAG_NO_DRAW_BARRIERS=1): no full barrier for a
         // draw that only reads what was written since the last one, to measure what those cost
         // the GPU (GT Sport's garage: ~45,000 in 10 s). Can draw wrong.
-        static constinit Common::ReadOnce<bool> no_draw_barriers_once;
+        READ_ONCE(bool, no_draw_barriers_once);
         const bool no_draw_barriers = no_draw_barriers_once([] {
             const char* env = std::getenv("SHADGT_DIAG_NO_DRAW_BARRIERS");
             return env && env[0] == '1';
@@ -4992,7 +5003,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // read of the sleeping flag on a line the command thread spins on. GT7's paused Tokyo
     // cockpit replay: 56% fewer publications, the encode phase 8-9% shorter. Anything that waits
     // for the command thread publishes first. SHADGT_DRAW_PUBLISH_ONCE=0: one by one, as before.
-    static constinit Common::ReadOnce<bool> publish_once_once;
+    READ_ONCE(bool, publish_once_once);
     const bool publish_once = publish_once_once([] {
         const char* env = std::getenv("SHADGT_DRAW_PUBLISH_ONCE");
         return !(env && env[0] == '0');
@@ -5531,7 +5542,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                 if(TimedProofInvoke(parallel->proof_phases[8],phase_sample,fast_clip))continue;
                             }
                             const auto absent_slot=[&](const Shader::Info& stage,std::size_t local,std::span<const std::byte> bytes) -> bool {
-                                static constinit Common::ReadOnce<bool> enabled_once;
+                                READ_ONCE(bool, enabled_once);
                                 const bool enabled = enabled_once([] {const char* p=std::getenv("SHADGT_PARALLEL_ABSENT_GUEST");return p && p[0]=='1' && !p[1];});
                                 if(!enabled || write.descriptorType!=vk::DescriptorType::eStorageBuffer || local>=stage.buffers.size() ||
                                    stage.buffers.size()>(SIZE_MAX-16)/16 || bytes.size()!=16+stage.buffers.size()*16)return false;
@@ -6101,7 +6112,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     // does a renderer going; both maps' sizes are checked too. buffer_generation is not used: it
     // also moves for dirty pages, and the set would then be made again for nearly every draw. The
     // chunks are the list's own and few: still walked.
-    static constinit Common::ReadOnce<bool> owned_memo_on_once;
+    READ_ONCE(bool, owned_memo_on_once);
     const bool owned_memo_on = owned_memo_on_once([] {
         const char* env = std::getenv("SHADGT_LDS_OWNED_MEMO");
         return !(env && env[0] == '0');
