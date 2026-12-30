@@ -1395,6 +1395,7 @@ inline bool ForegroundCompileOn() {
 
 
 size_t UnoccupiedShaderSlot(u64 pgm_hash, size_t candidate); // PERF-GT7-117
+bool TranslatedEverySession(u64 pgm_hash); // FIX-SGT-572, vk_pipeline_cache_stored.cpp
 
 // FIX-SGT-097: pre-translation writes each translation itself, before recipe-perms.txt names it and
 // before the precompile stops waiting for it. Queued for the store's one writer, 26,624 of 73,754
