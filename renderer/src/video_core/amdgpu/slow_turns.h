@@ -34,7 +34,7 @@ inline u32 Asked() {
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
 /// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 535, 550 and 551. Numbers that were
 /// never compared: 9: a pass is long from 16 draws, not 32 (24 the last time, not 48); 10: 128 jobs ahead outside of long passes, not 256;
-/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: 575 and 576. Several, "8,9,11": each in its turn.
+/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: the shared passes' early fetching of 575. Several, "8,9,11": each in its turn.
 struct Chosen {
     std::array<u32, 7> of{};
     u32 count = 0;

@@ -1196,7 +1196,7 @@ std::tuple<vk::Buffer, u64, u8*> NativeRenderer::Allocate(u64 size, u64 align, b
     Stream& s = Ctx().stream;
     align = std::max<u64>(align, 16);
     // PERF-SGT-576: without a division (an alignment is a power of two but for a picture's texels of 12 bytes) and the buffer's virtual calls.
-    const bool power = (align & (align - 1)) == 0 SLOW_TURN_AND(!AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::DrawsBefore));
+    const bool power = (align & (align - 1)) == 0;
     u64 offset = power ? (s.chunk_used + align - 1) & ~(align - 1) : Common::AlignUp(s.chunk_used, align);
     if (s.chunks.empty() || offset + size > s.chunk_size) {
         // FIX-SGT-140: may_fail, a caller that can do without (it gets no memory) when device

@@ -601,7 +601,7 @@ private:
             if (!hud && epoch != 0) {
                 return entry->stream_epochs[Slot] == epoch;
             }
-            if (noted >= entries.size() SLOW_TURN_AND(!AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::DrawsBefore))) [[likely]] {
+            if (noted >= entries.size()) [[likely]] {
                 const u32 bit = BitOf(entry);
                 if ((maybe[bit >> 6] >> (bit & 63) & 1) == 0) return false;
                 if (last < entries.size() && entries[last] == entry) return true;

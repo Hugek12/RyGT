@@ -277,7 +277,7 @@ static bool FetchesAll() {
     return on_once([] {
         const char* const env = std::getenv("SHADGT_SECTION_FETCH");
         return !(env && env[0] == '0');
-    }) SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::DrawsBefore));
+    });
 }
 
 // The command thread.
@@ -749,28 +749,51 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
     view.SetSelectedPipeline(nullptr);
 }
 
-/// The draws of a chunk; two are asked for ahead, as they were written on the command thread's core. (PERF-SGT-575 asked for as much as for
-/// an ordinary draw, three ahead: 4 % slower on the main recorder, no faster on the helpers.)
+/// The draws of a chunk; three are asked for ahead, as they were written on the command thread's core: each step reads what the one a draw
+/// before it asked for. PERF-SGT-575: as much as for an ordinary draw.
 template <typename Run>
 static void ForEachDraw(DrawnSection::Chunk& chunk, Run&& run) {
+    using Selected = Vulkan::Rasterizer::SelectedPipeline;
+    const bool all = FetchesAll() SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::DrawsBefore));
+    static const u64 lines = chunk.count != 0 && chunk.jobs[0].selected && chunk.jobs[0].selected->pipeline ? chunk.jobs[0].selected->pipeline->LinesOfADraw() : 0;
     const auto ask = [](const void* at, size_t bytes) {
-        for (size_t offset = 0; at && offset < bytes; offset += 64) {
-            _mm_prefetch(static_cast<const char*>(at) + offset, _MM_HINT_T0);
+        const auto from = reinterpret_cast<uintptr_t>(at);
+        for (uintptr_t line = from & ~uintptr_t{63}; at && line < from + bytes; line += 64) _mm_prefetch(reinterpret_cast<const char*>(line), _MM_HINT_T0);
+    };
+    const auto third_next = [&](u32 at) { // the selection's first two lines
+        if (at < chunk.count) ask(chunk.jobs[at].selected.get(), 128);
+    };
+    const auto second_next = [&](u32 at) { // they are there: its stages, its pipeline, its registers
+        if (at >= chunk.count) return;
+        const SectionDraw& job = chunk.jobs[at];
+        ask(job.delta.data(), std::min<size_t>(job.delta.size() * sizeof(u32), 512));
+        const Selected* const chosen = job.selected.get();
+        if (!chosen) return;
+        const auto spans = Vulkan::SpansOf(chosen->present);
+        ask(chosen->stages.data(), spans.front * sizeof(chosen->stages[0]));
+        if (spans.count != 0) ask(&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0]));
+        if (!all) return;
+        if (chosen->has_vertices) ask(&chosen->vertices, 128);
+        if (const char* const pipeline = reinterpret_cast<const char*>(chosen->pipeline)) {
+            for (u64 left = lines; left != 0; left &= left - 1) Common::FetchRead(pipeline + 64 * std::countr_zero(left));
         }
     };
+    const auto next = [&](u32 at) { // those as well: the user data behind the stages, this recorder's infos behind the pipeline
+        if (at >= chunk.count || !all) return;
+        const Selected* const chosen = chunk.jobs[at].selected.get();
+        if (!chosen) return;
+        for (u32 left = chosen->present & ((1u << Shader::MaxStageTypes) - 1); left != 0; left &= left - 1) {
+            const auto& stage = chosen->stages[std::countr_zero(left)];
+            ask(stage.flattened.data(), std::min<size_t>(stage.flattened.size() * sizeof(u32), 512));
+        }
+        if (chosen->has_vertices && chosen->vertices.count > 7) ask(reinterpret_cast<const char*>(&chosen->vertices) + 128, std::min<size_t>((chosen->vertices.count - 7) * sizeof(AmdGpu::Buffer), 256));
+        if (chosen->pipeline) Vulkan::GraphicsPipeline::AskStages(chosen->pipeline);
+    };
+    third_next(1), third_next(2);
     for (u32 i = 0; i < chunk.count; ++i) {
-        if (i + 2 < chunk.count) {
-            const SectionDraw& later = chunk.jobs[i + 2];
-            ask(later.selected.get(), 128);
-            ask(later.delta.data(), std::min<size_t>(later.delta.size() * sizeof(u32), 512));
-        }
-        if (i + 1 < chunk.count) {
-            if (const auto* const chosen = chunk.jobs[i + 1].selected.get()) {
-                const auto spans = Vulkan::SpansOf(chosen->present);
-                ask(chosen->stages.data(), spans.front * sizeof(chosen->stages[0]));
-                if (spans.count != 0) ask(&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0]));
-            }
-        }
+        third_next(i + 3);
+        second_next(i + 2);
+        next(i + 1);
         run(chunk.jobs[i]);
     }
 }
