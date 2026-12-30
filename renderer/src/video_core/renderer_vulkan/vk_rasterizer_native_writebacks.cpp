@@ -9,14 +9,20 @@ namespace Vulkan {
 
 namespace {
 
-/// Commands per list before it is run and submitted. FEAT-SGT-544 (SHADGT_BATCH_COMMANDS=16..4096, 512 by
-/// default): RyGT #289's hang seems to come where the GPU switches between the game and other programs, which
-/// it does more readily between submissions: smaller ones, to see whether the hang gets rarer.
-static u32 SpliceAfter() {
-    static const u32 commands = [] {
-        constexpr u32 Default = 512;
+/// Commands per list before it is run and submitted (FEAT-SGT-544, SHADGT_BATCH_COMMANDS=16..4096).
+/// FIX-SGT-573: 64 on AMD, 512 elsewhere. RyGT #289's hang seems to come where the GPU switches between the
+/// game and other programs, which it does more readily between submissions: a player whose AMD card kept
+/// crashing has no more crashes with 64.
+static u32 SpliceAfter(vk::DriverId driver) {
+    static const u32 commands = [driver] {
+        const bool amd = driver == vk::DriverId::eAmdProprietary || driver == vk::DriverId::eAmdOpenSource ||
+                         driver == vk::DriverId::eMesaRadv;
+        const u32 Default = amd ? 64 : 512;
         const char* env = std::getenv("SHADGT_BATCH_COMMANDS");
-        if (!env || !*env) return Default;
+        if (!env || !*env) {
+            if (amd) LOG_INFO(Render_Vulkan, "FIX-SGT-573: AMD: the GPU gets its work after {} commands", Default);
+            return Default;
+        }
         char* end = nullptr;
         const auto value = std::strtoul(env, &end, 10);
         const u32 taken = *end || value < 16 || value > 4096 ? Default : static_cast<u32>(value);
@@ -862,7 +868,7 @@ void NativeRenderer::ChunkFlushCheck() {
     if (in_async) {
         return; // FEAT-GT7-300: submitted when its guest submission ends
     }
-    if (Ctx().stream.commands >= SpliceAfter()) {
+    if (Ctx().stream.commands >= SpliceAfter(r.instance.GetDriverID())) {
         Splice();
         r.scheduler.Flush();
         return;
