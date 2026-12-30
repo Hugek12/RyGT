@@ -643,6 +643,40 @@ namespace RyGT
                 Check(!File.Exists(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")) ||
                       !File.ReadAllText(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")).Contains("readbacks_mode"), "GT Sport's config untouched by GT7");
                 Check(form.Text == GameInfo.GT7.WindowTitle, "GT7's window title");
+                // FEAT-GT7-1282: "Play on" is saved with GT7's settings and read again by the next launcher.
+                Func<LoaderForm, string, System.Windows.Forms.Control[]> onDisplay = (f, name) =>
+                    ((Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm).GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f))["Display"].Controls.Find(name, true);
+                Func<LoaderForm, Segmented> playOn = f => (Segmented)onDisplay(f, "PlayOn").Single();
+                Func<string> saved = () => string.Concat(Directory.GetFiles(gt7, "*.RyGT.ini").Concat(Directory.GetFiles(gt7, "RyGT7.ini")).Select(File.ReadAllText));
+                Check(playOn(form).SelectedIndex == 0, "Play on: a new GT7 plays on the monitor");
+                playOn(form).SelectedIndex = 1;
+                Check(saved().Contains("env=1|SHADGT_VR=1"), "Play on: VR is saved");
+                using (var again = new LoaderForm(GameKind.GT7, gt7))
+                {
+                    Check(playOn(again).SelectedIndex == 1, "Play on: read again");
+                    playOn(again).SelectedIndex = 0;
+                }
+                Check(saved().Contains("env=1|SHADGT_VR=0"), "Play on: back to the monitor");
+                using (var sport = new LoaderForm(GameKind.GTSport, gts))
+                    Check(onDisplay(sport, "PlayOn").Length == 0, "Play on: not for GT Sport");
+                string renderer = Path.Combine(gt7, SwitchWalker.RendererFile), kept = renderer + ".kept";
+                Directory.CreateDirectory(Path.GetDirectoryName(renderer));
+                if (File.Exists(renderer)) File.Move(renderer, kept);
+                try
+                {
+                    Check(VrDetail.RendererHasVr(gt7) == null, "Play on: nothing is said about a renderer that can't be read");
+                    File.WriteAllText(renderer, "a renderer");
+                    using (var plain = new LoaderForm(GameKind.GT7, gt7))
+                        Check(onDisplay(plain, "PlayOnHint").Single().Text.Contains("without VR"), "Play on: a renderer without OpenXR is named");
+                    File.WriteAllText(renderer, "a renderer XR_RUNTIME_JSON\0");
+                    using (var able = new LoaderForm(GameKind.GT7, gt7))
+                        Check(!onDisplay(able, "PlayOnHint").Single().Text.Contains("without VR"), "Play on: a renderer with OpenXR");
+                }
+                finally
+                {
+                    File.Delete(renderer);
+                    if (File.Exists(kept)) File.Move(kept, renderer);
+                }
                 // FEAT-GT7-1283: the sliders are saved, and told to the running game.
                 Func<LoaderForm, Dictionary<string, System.Windows.Forms.Panel>> formPages = f =>
                     (Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm).GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
@@ -1849,6 +1883,24 @@ namespace RyGT
             VrDetail.Write(tones, "SHADGT_VR_COLOR_BRIGHTNESS", "900");
             Check(VrColor.Line(tones) == "1 150 100 1.15 100 -30 0 end", "VR color: what the running game is told");
             Check(VrColor.Settings[4].Format(20) == "+20" && VrColor.Settings[4].Format(-20) == "-20" && VrColor.Settings[4].Format(0) == "0", "VR color: signs");
+            using (var slide = new Segmented("A", "B"))
+            {
+                var press = typeof(Segmented).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance);
+                Action<System.Windows.Forms.Keys> hit = k => press.Invoke(slide, new object[] { new System.Windows.Forms.KeyEventArgs(k) });
+                hit(System.Windows.Forms.Keys.Right); hit(System.Windows.Forms.Keys.Right);
+                Check(slide.SelectedIndex == 1, "A two-way switch: the right arrow, and no further than the end");
+                hit(System.Windows.Forms.Keys.Left); hit(System.Windows.Forms.Keys.Left);
+                Check(slide.SelectedIndex == 0, "A two-way switch: the left arrow");
+            }
+            // FEAT-GT7-1282
+            var where = new List<EnvVar>();
+            Check(!VrDetail.ReadVr(where), "Play on: the monitor without the variable");
+            VrDetail.Write(where, VrDetail.Headset, "1");
+            Check(where.Count == 1 && VrDetail.ReadVr(where), "Play on: 1 is the headset");
+            where[0].Enabled = false;
+            Check(!VrDetail.ReadVr(where), "Play on: the monitor while the variable is off");
+            VrDetail.Write(where, VrDetail.Headset, "0");
+            Check(where.Count == 1 && where[0].Enabled && !VrDetail.ReadVr(where), "Play on: 0 is the monitor");
             // FEAT-GT7-1191
             var shown = new List<EnvVar>();
             Check(VrDetail.ReadMonitor(shown), "VR monitor picture: on without the variable");

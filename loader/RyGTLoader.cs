@@ -4651,7 +4651,9 @@ namespace RyGT
         void BuildDisplaySettings(TableLayoutPanel page)
         {
             bool gts = target == GameKind.GTSport;
-            AddScreenSettings(Section(page, "Screen"));
+            var screen = Section(page, "Screen");
+            if (!gts) AddVrSwitch(page, screen); // FEAT-GT7-1282
+            AddScreenSettings(screen);
             // FEAT-RT-096: the camera is set in the game (the renderer's Camera Manager,
             // docs/user/CAMERA_MANAGER.md), not here, so the page says where.
             var cameraHint = Hint(gts
