@@ -16,6 +16,7 @@
 #include "common/scope_exit.h"
 #include "ryty_gpu/gt7_car_sign.h"
 #include "video_core/amdgpu/draw_identity.h" // FEAT-SGT-079 (free80)
+#include "video_core/amdgpu/picture_clock.h" // DIAG-SGT-531
 #include "video_core/renderer_vulkan/smooth_mirror.h" // FEAT-SGT-511
 #include "ryty_gpu/draw_identity_stub.h"     // FEAT-SGT-079 (free80)
 #include <cstdio>

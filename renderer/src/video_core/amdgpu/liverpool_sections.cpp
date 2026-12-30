@@ -1211,10 +1211,12 @@ void Liverpool::SectionFrame() {
             const auto pairs = s.pairs.Take();
             const auto& one = (*arms)[0];
 #ifdef RYGT_SLOW_TURNS
-            for (u32 i = 1; s.slow_turns && SlowTurns::Only().count == 0 && i < SlowTurns::Turns(); ++i) {
-                const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[i].exchange(0));
-                LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[i], i == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
-                            i == SlowTurns::Card ? "fills" : "ms");
+            for (u32 i = 1; s.slow_turns && i < SlowTurns::Turns(); ++i) {
+                const u32 stage = SlowTurns::StageOf(i);
+                const double frames = double(std::max<u64>((*arms)[i].frames * 16 / 13, 1)), added = double(SlowTurns::g_added[stage].exchange(0));
+                if (added == 0) continue; // one that is without something, not slowed
+                LOG_WARNING(Render, "DIAG-SGT-531 {}: {:.3f} {} a picture", SlowTurns::Names[stage], stage == SlowTurns::Card ? added / frames : added / TicksAUs() / 1000 / frames,
+                            stage == SlowTurns::Card ? "fills" : "ms");
             }
 #endif
             for (u32 i = 1; i < s.Turns(); ++i) {
