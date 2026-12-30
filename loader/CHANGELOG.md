@@ -9,6 +9,9 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
+  the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
+  keeps it. About > Developer mode turns it off again.
 * FEAT-GT7-917: GT7 US 1.73 can show menus in Thai. Choose Thai on the Display page and run Set up once.
   GT7 also accepts Thai letters in local player names up to 16 UTF-8 bytes.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
