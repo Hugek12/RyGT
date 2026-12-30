@@ -9,6 +9,9 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
+  the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
+  keeps it. About > Developer mode turns it off again.
 * FEAT-GT7-1284: "Foveated rendering" is a switch in GT7's VR headset section (`SHADGT_VR_FOCUS`); it was on the Advanced page only.
 * FEAT-GT7-1283: GT7's VR headset section has color correction: brightness, contrast, gamma, saturation, temperature and tint (`SHADGT_VR_COLOR`).
   The sliders also work while the game runs.

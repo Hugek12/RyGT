@@ -246,6 +246,7 @@ ryty_add_library(ryty_gpu libSceVideoOut
         src/video_core/renderer_vulkan/vk_rasterizer_native_draw.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_temporal.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_smooth_mirror.cpp
+        src/video_core/renderer_vulkan/vk_rasterizer_native_raised.cpp
         src/video_core/renderer_vulkan/smooth_mirror.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_prepared.cpp
         src/video_core/renderer_vulkan/vk_rasterizer_native_dispatch.cpp

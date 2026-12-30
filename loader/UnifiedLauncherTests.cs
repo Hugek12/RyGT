@@ -120,6 +120,12 @@ namespace RyGT
             // GT7: RyGT7.ini as ryGT7 0.1.6 wrote it, merged with online play's keys from RyGT.ini.
             string gt7 = Folder(root, "settings-gt7");
             string ini7 = GameInfo.GT7.IniPath(gt7);
+            // FEAT-RT-182: seven clicks on About's version line; the countdown starts after the third.
+            Check(DeveloperMode.Say(false, 1) == "" && DeveloperMode.Say(false, 2) == "" &&
+                  DeveloperMode.Say(false, 3) == "You are now 4 steps away from being a developer." &&
+                  DeveloperMode.Say(false, 6) == "You are now 1 step away from being a developer." &&
+                  DeveloperMode.Say(false, DeveloperMode.Clicks) == "Congrats! You're now a developer!" &&
+                  DeveloperMode.Say(true, 1) == "No need, you are already a developer.", "the clicks to developer mode are counted down");
             string old7 = "game=E:\\GT7\\CUSA24769\r\nupdate=\r\nmodules=E:\\fw\r\nfonts=E:\\fw\\fonts\r\nstdout_level=Warning\r\nshow_advanced=0\r\nenv=0|RYGT_NEO=1\r\n";
             File.WriteAllText(ini7, old7 + "online=1\r\nonline_id=Racer\r\n");
             var settings7 = new Settings(ini7);

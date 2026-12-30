@@ -198,7 +198,7 @@ static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
 // FIX-188: Intel Arc (#65) gets twice the stream rings, against ring wraps in heavy frames.
 static size_t StreamBufferSize(const Vulkan::Instance& instance) {
-    return instance.IsIntel() ? 2 * STREAM_BUFFER_SIZE : STREAM_BUFFER_SIZE;
+    return instance.Intel().stream ? 2 * STREAM_BUFFER_SIZE : STREAM_BUFFER_SIZE;
 }
 
 // PERF-094: the stream ring (small read-only buffers copied for each draw) is in system memory,
@@ -4233,7 +4233,7 @@ void BufferCache::ReleaseUnmappedArenaMemory(VAddr address, u64 size) {
 }
 
 void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
-    if (instance.IsIntel()) {
+    if (instance.Intel().sync) {
         scheduler.SyncCommandThread(); // FIX-188: Intel Arc (#65)
     }
     std::scoped_lock buffer_lock{mutex}; // PERF-067
