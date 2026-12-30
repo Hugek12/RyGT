@@ -494,6 +494,7 @@ namespace RyGT
                 catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
             };
 
+            BuildHiddenObjects(graphicsPage); // FEAT-GT7-1222
             BuildVrDetail(graphicsPage); // FEAT-GT7-899
 
             // ---- Controls: the page both games share (BuildControlsPage, FEAT-RT-062).
@@ -1107,8 +1108,10 @@ namespace RyGT
             }
             if (addDlss != null) addDlss.Enabled = !busy && !running;
             if (downloadDlss != null) downloadDlss.Enabled = !busy && !running;
-            if (!busy) status.Text = ready ? "Ready. Press Play." : "Not set up yet: open the settings (the gear), pick your game's folders and press Set up.";
+            gt7Runs = running; // PERF-GT7-1178
+            // Once: every change of the text paints the home view.
             if (running) status.Text = "GT7 is running. Close the game before running Set up.";
+            else if (!busy) status.Text = ready ? "Ready. Press Play." : "Not set up yet: open the settings (the gear), pick your game's folders and press Set up.";
         }
 
 

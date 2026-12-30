@@ -17,6 +17,7 @@
 #include "ryty_rig.h"
 #include "ryty_rig_core.h"
 #include "ryty_gpu/ryty_vr_places.h"
+#include "ryty_gpu/ryty_wheel.h"
 
 namespace RytyRig {
 namespace {
@@ -480,8 +481,9 @@ void BeforeUpdate() {
 }
 
 void Publish(const u8* packet) {
-    if (!g_on.load(std::memory_order_relaxed)) return;
     const double now = Now();
+    RytyWheel::CarData(packet, now); // FEAT-GT7-1101
+    if (!g_on.load(std::memory_order_relaxed)) return;
     {
         std::lock_guard lock(g_mutex);
         std::memcpy(g_latest.packet.data(), packet, PacketSize);

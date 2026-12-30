@@ -271,6 +271,9 @@ void DataBase::Open() {
                     !(env && *env) && Vulkan::LdsBarriersInStoreVersion()) {
                     parts += ", lds barriers";
                 }
+                if (Vulkan::IntelShadersInStoreVersion()) { // FIX-SGT-558
+                    parts += ", intel barriers wait, corners by hand"; // and FIX-SGT-564
+                }
                 if (Vulkan::VertexOrderCheckInStoreVersion()) { // FIX-SGT-554
                     parts += ", order check at 26";
                 }

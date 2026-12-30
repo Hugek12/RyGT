@@ -18,6 +18,7 @@
 #include "video_core/renderer_vulkan/compiler_worker_budget.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "common/bindless_switch.h"
+#include "common/vr_switch.h"
 #include "video_core/renderer_vulkan/vk_bindless_heap.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_binary_store.h" // FIX-SGT-192
@@ -36,7 +37,7 @@ u32 RequiredSubgroup(const Instance& instance) {
 bool UseSubgroupControl(const Instance& instance) {
     // FIX-188: Intel Arc (#65) runs compute in 32-wide subgroups when it can't do 64.
     return instance.IsSubgroupSize64Supported() ||
-           (instance.IsIntel() && instance.IsSubgroupSizeControlSupported() &&
+           (instance.Intel().shaders && instance.IsSubgroupSizeControlSupported() &&
             instance.SubgroupSize() == 32u);
 }
 } // namespace
@@ -200,6 +201,8 @@ u64 RecipeSignature(const Instance& instance, const Shader::Profile& p) {
     add(TranslationAbiVersion);
     if (!p.support_float16)
         add(552); // FIX-SGT-552: no recipe with 16-bit floats from before
+    if (p.intel_arc_workarounds)
+        add(558); // FIX-SGT-558: no recipe whose barriers don't wait
     add(Shader::LaneReadUnbranchEnabled());
     add(props.vendorID);
     for (const auto v : {u64(p.direct_buffers),u64(p.max_viewport_width),u64(p.max_viewport_height),
@@ -307,14 +310,15 @@ bool ComputePipeline::WarmFromWords(const Instance& instance, const Shader::Prof
                                     vk::PipelineCache cache, std::span<const u32> words,
                                     std::stop_token stop, bool (*wanted)(), const RecipeUse& instead) {
     // FIX-SGT-506: with bindless every compute pipeline has the heap's layout (the constructor), whatever sets the
-    // recipe names; nothing was built ahead with it on. FIX-GT7-897's check stays without an answer there, as before.
-    if (Common::BindlessOn() && instead) {
+    // recipe names; nothing was built ahead with it on. FIX-GT7-897's check stays without an answer on a monitor, as before;
+    // in the headset it asks (CheckDriverBase, base-bindless.txt).
+    if (Common::BindlessOn() && instead && !Common::VrAsked()) {
         return false;
     }
     BindlessHeap* const heap = BindlessHeap::Get(instance.GetDevice());
     if (!ValidateComputeWarmRecipe(words, RecipeSignature(instance, profile),
         instance.MaxPushDescriptors(), profile.supported_spirv,
-        instance.IsIntel() && instance.IsSubgroupSizeControlSupported() && instance.SubgroupSize() == 32,
+        instance.Intel().shaders && instance.IsSubgroupSizeControlSupported() && instance.SubgroupSize() == 32,
         instance.IsSubgroupSize64Supported())) return false;
     const bool push = words[4] != 0;
     const bool subgroup_control = words[5] != 0;
