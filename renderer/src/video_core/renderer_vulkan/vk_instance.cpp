@@ -162,6 +162,8 @@ std::string GetReadableVersion(u32 version) {
 // floats).
 // FEAT-SGT-563: arc: an Intel Arc B580 (gpuinfo.org report 35665, Windows). Unlike the others it
 // also answers as Intel's card and driver, so everything the renderer does for Intel alone runs.
+// arc-a: an Arc A750 (report 53443): without barycentrics, 64-bit floats, depths outside 0 to 1
+// and float minima and maxima in images.
 enum class SimulatedGpu { None, Gcn, Rdna1, Rdna2, Pascal, Arc };
 
 SimulatedGpu GetSimulatedGpu() {
@@ -180,12 +182,20 @@ SimulatedGpu GetSimulatedGpu() {
         if (name == "pascal") {
             return SimulatedGpu::Pascal;
         }
-        if (name == "arc") {
+        if (name == "arc" || name == "arc-a") {
             return SimulatedGpu::Arc;
         }
         return SimulatedGpu::None;
     }();
     return simulated;
+}
+
+bool SimulatesArcA() {
+    static const bool on = [] {
+        const char* env = std::getenv("SHADGT_SIMULATE_GPU");
+        return env && std::string_view{env} == "arc-a";
+    }();
+    return on;
 }
 
 /// AMD-300: SHADGT_SIMULATE_SKIP=<item>,... keeps items real: extension names, f16, gpl, v3d,
@@ -249,6 +259,10 @@ void HideSimulatedExtensions(std::vector<std::string>& extensions) {
                   VK_NV_FRAMEBUFFER_MIXED_SAMPLES_EXTENSION_NAME,
                   VK_NVX_BINARY_IMPORT_EXTENSION_NAME,
                   VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME};
+        if (SimulatesArcA()) {
+            hidden.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+            hidden.push_back(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
+        }
         break;
     default:
         return;
@@ -468,7 +482,17 @@ bool Instance::CreateDevice() {
             vk12.descriptorBindingUniformBufferUpdateAfterBind && !Simulates("ubo");
         LOG_WARNING(Render_Vulkan, "FIX-SGT-552: simulating an NVIDIA card before Turing");
     } else if (GetSimulatedGpu() == SimulatedGpu::Arc) { // FEAT-SGT-563
-        LOG_WARNING(Render_Vulkan, "FEAT-SGT-563: simulating an Intel Arc B580");
+        if (SimulatesArcA()) {
+            if (Simulates("f64")) {
+                features.shaderFloat64 = false;
+            }
+            if (Simulates("af2")) {
+                feature_chain.get<vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT>()
+                    .shaderImageFloat32AtomicMinMax = false;
+            }
+        }
+        LOG_WARNING(Render_Vulkan, "FEAT-SGT-563: simulating an Intel Arc {}",
+                    SimulatesArcA() ? "A750" : "B580");
     } else if (const auto simulated = GetSimulatedGpu(); simulated != SimulatedGpu::None) {
         auto& vk11 = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
         auto& vk12 = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
