@@ -1047,6 +1047,29 @@ private:
         u64 color_frame = ~u64{0};
         u64 depth_fill = 0; ///< the write clock of the last fill of the game's depth they have followed
     } smooth_mirror;
+    /// FIX-SGT-562: colours with the depth's samples, on graphics cards that cannot mix them.
+    struct RaisedPictures {
+        struct Set {
+            std::array<vk::Format, 8> formats{}; ///< eUndefined: the game's own picture is drawn into
+            u32 width = 0, height = 0, samples = 0;
+            std::array<std::unique_ptr<Native::Rhi::Image>, 8> images{};
+            std::array<vk::UniqueImageView, 8> views{};
+        };
+        struct Seed {
+            vk::Format format;
+            vk::SampleCountFlagBits samples;
+            vk::UniquePipeline pipeline; ///< copies the game's picture into every sample
+        };
+        std::vector<Set> sets; ///< kept: a pass names its set by number
+        vk::UniqueDescriptorSetLayout set_layout;
+        vk::UniquePipelineLayout layout;
+        std::vector<Seed> seeds;
+    } raised_pictures;
+    static constexpr u16 RaisedFlag = 0x100; ///< in RenderState::smooth, beside the samples
+    vk::Pipeline RaisedSeed(vk::Format format, vk::SampleCountFlagBits samples);
+    u16 RaisedSetFor(const std::array<vk::Format, 8>& formats, u32 width, u32 height, u32 samples);
+    u16 PrepareRaised(Targets& targets, const GraphicsPipeline& pipeline);
+    void AttachRaised(const RenderState& state, std::span<vk::RenderingAttachmentInfo> colors) noexcept;
     bool MakeSmoothMirror(u32 samples);
     void SeedSmoothMirror(vk::ImageView game);
     /// After a draw of the game's that made a level of the mirror: made anew, softer.
@@ -2083,8 +2106,9 @@ private:
         /// Why the result may change though no picture over the bound ones does (MemoCounters: it
         /// may not).
         Native::MemoCounter unfit = Native::MemoCounters;
-        bool quiet = true; ///< no picture found in its memo had anything pending
-        u64 bound = 0;     ///< the stage's pictures that are in b.sampled now, a bit each
+        bool quiet = true;      ///< no picture found in its memo had anything pending
+        bool strict_gen = false; ///< PERF-SGT-559: a lookup range extended past its picture
+        u64 bound = 0;          ///< the stage's pictures that are in b.sampled now, a bit each
         u64 generation = 0, unmap_generation = 0, sampler_state = 0; ///< as the bind began
     };
     void BindTextures(const Shader::Info& stage, const AmdGpu::Regs& regs,
@@ -3436,6 +3460,7 @@ private:
         u32 frame = 0;         ///< last used (low half)
         u32 capacity = 0;
         u8 images = 0, samplers = 0, entries = 0;
+        bool strict_gen = false; ///< PERF-SGT-559: holds only while registry->Generation() == generation
         // data: the border colour table's address (NoBorder: no sampler reads it), a view or
         // sampler each, the pictures, a heap slot each, the pictures' numbers. One that moves has
         // no view and is none of the pictures; its slot says how many of those come before it.

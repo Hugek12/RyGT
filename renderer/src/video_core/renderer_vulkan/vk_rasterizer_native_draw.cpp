@@ -128,6 +128,8 @@ template<class F> auto TimedProofInvoke(ProofPhaseStats&,bool,F&& fn) {
 
 bool RytyGt7RacePaused();
 bool RytyRaceStartSignal(); // GAME-006: a hook reads the race's state
+bool RytyRaceRunning();     // the same: from the countdown to the finish, not while paused, never in a replay
+bool RytyIdleDemo();        // FEAT-SGT-387
 namespace {
 
 
@@ -1118,6 +1120,10 @@ static bool WetSkipOn() {
     }();
     return on;
 }
+// Only while somebody drives: where the camera jumps (a replay's cuts, photos) what comes into view would be missing for some pictures.
+static bool WetSkipNow() {
+    return RytyRaceRunning() && !RytyIdleDemo(); // (the demo at the title is a race with such cuts)
+}
 bool NativeRenderer::IsWetView() const {
     const Stream& s = Ctx().stream;
     const u32 width = RytyVr::WetViewWidth();
@@ -1181,7 +1187,7 @@ bool NativeRenderer::LeaveOutOfWetView(bool is_indexed, u32 index_offset) {
     }
     const auto what = WhatIsDrawn(*selected, regs, is_indexed, index_offset);
     const u64 key = XXH3_64bits(what.data(), sizeof(what));
-    const auto say = w.draws.Next(key, frame, plain && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
+    const auto say = w.draws.Next(key, frame, plain && WetSkipNow() && IsWetView() && regs.color_buffers[0].Address() == w.target && RytyVr::Ab::Side('}'));
     if (say == HiddenDraws::Say::LeaveOut) return ++w.left_out, w.left_out_job = r.Rec().job, w.left_out_what = what, true;
     ++w.drawn;
     if (say == HiddenDraws::Say::DrawAndAsk) w.asks = plain && !WritesMemory(*selected->pipeline); // (never asked: never left out)
@@ -2381,7 +2387,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         }
     } stream_unwind_guard{*this};
-    if (ParallelRecordingRequested() && !parallel_sidecar_init_failed.load(std::memory_order_relaxed) && RytyGtsInRace() && !r.instance.IsIntel() && !FindParallelRuntime(this)) {
+    if (ParallelRecordingRequested() && !parallel_sidecar_init_failed.load(std::memory_order_relaxed) && RytyGtsInRace() && !r.instance.Intel().list && !FindParallelRuntime(this)) {
         try {
             auto sidecar=std::make_unique<ParallelRuntime>();
             sidecar->ahead_context=FindAheadBlocking(this);

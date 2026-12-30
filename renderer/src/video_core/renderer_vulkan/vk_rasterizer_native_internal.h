@@ -1648,50 +1648,19 @@ inline std::string DiagTopSites(const std::map<DiagSite, u64>& sites, size_t cou
 VAddr InplaceFrom();
 void NoteGpuWrite(u64 frame, VAddr address, u64 size); // PERF-SGT-247
 
-// FIX-GTS-528: in a fresh GT Sport game (no save data yet), a small picture in the memory the CPU
-// reads (0xf0'0000'0000 and up, the game's own heap) goes back in this submission, before the
-// fence the CPU waits for, and not at the frame's end. On a fresh game GT Sport makes its first car
-// thumbnails after the intro: it draws a 32x32 float picture into a heap buffer, waits for the GPU,
-// reads it and frees the buffer within the frame; written back at the frame's end, the picture
-// landed in the freed block, over the heap's free-list links, and the next allocation crashed
-// (GTSport.exe+0x1c3a01d, RyGT #53 and #87; 4 of 5 fresh starts). A game with save data
-// (user\savedata\CUSA03220\_sd\sce_sdmemory\<user>\memory.dat) and GT7 keep PERF-GT7-044 as it
-// is. SHADGT_GTS_CPU_WRITEBACK_NOW=0: as before; 1: in every GT Sport session.
-inline bool GtsFreshGame() {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    const fs::path memory = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "savedata" /
-                            std::string(Common::GtSportSerial) / "_sd" / "sce_sdmemory";
-    for (fs::directory_iterator it{memory, ec}, end; !ec && it != end; it.increment(ec)) {
-        if (fs::exists(it->path() / "memory.dat", ec)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// FIX-GTS-529: decided when the native renderer starts, before the game runs. FIX-GTS-528 decided
-// at the first small picture, but GT Sport sets up its save memory (and so creates memory.dat) at
-// boot, before its first auto exposure picture, so a fresh game always looked like one with save
-// data and the fix never came on (2 of 4 fresh starts still crashed).
+// FIX-GTS-538: in GT Sport a small picture in the memory the CPU reads (0xf0'0000'0000 and up, the
+// game's own heap) goes back in this submission, before the fence the CPU waits for, and not at the
+// frame's end. On a fresh game GT Sport makes its first car thumbnails after the intro: it draws a
+// 32x32 float picture into a heap buffer, waits for the GPU, reads it and frees the buffer within
+// the frame; written back at the frame's end, the picture landed in the freed block, over the heap's
+// free-list links, and the next allocation crashed (GTSport.exe+0x1c3a01d, RyGT #53 and #87; 4 of 5
+// fresh starts). FIX-GTS-528 and 529 did this only with no save data yet; GT7 crashed the same way
+// with a save (FIX-GT7-372). SHADGT_GTS_CPU_WRITEBACK_NOW=0: never.
 inline std::atomic<bool> gts_cpu_writeback_now{false};
 
 inline void DecideGtsCpuWritebackNow() {
-    if (Common::IsGt7()) {
-        return;
-    }
-    bool on = false;
     const char* env = std::getenv("SHADGT_GTS_CPU_WRITEBACK_NOW");
-    if (env && (env[0] == '0' || env[0] == '1')) {
-        on = env[0] == '1';
-    } else {
-        on = GtsFreshGame();
-    }
-    gts_cpu_writeback_now.store(on, std::memory_order_relaxed);
-    if (on) {
-        LOG_INFO(Render_Vulkan, "FIX-GTS-528: no GT Sport save data yet, small pictures in "
-                                "CPU-read memory go back before the fence this session");
-    }
+    gts_cpu_writeback_now.store(!Common::IsGt7() && !(env && env[0] == '0'), std::memory_order_relaxed);
 }
 
 bool NativeRegionWritebackEnabled();

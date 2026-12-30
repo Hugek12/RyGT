@@ -16,7 +16,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyCompany("RyGT-Team")]
-[assembly: System.Reflection.AssemblyCopyright("Copyright © 2026 RyGT-Team")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright © 2027 RyGT-Team")]
 [assembly: System.Reflection.AssemblyProduct("RyGT Launcher")]
 [assembly: System.Reflection.AssemblyTitle("RyGT Launcher")]
 [assembly: System.Reflection.AssemblyDescription("Gran Turismo Sport and Gran Turismo 7 launcher for Windows")]
@@ -2836,7 +2836,7 @@ namespace RyGT
             foreach (var name in pageNames)
             {
                 string page = name;
-                var item = new SidebarItem(page) { Width = 224 };
+                var item = new SidebarItem(page == "Rig" ? ControlsPage.RigTitle : page) { Width = 224 };
                 item.Click += delegate { ShowSettings(page); };
                 sidebarParts.Add(item);
                 pageItems[page] = item;
@@ -3205,14 +3205,14 @@ namespace RyGT
                     // FIX-RT-009: the same notice as GT Sport's, with the RyGT-Team copyright.
                     ? "RyGT converts your own copy of Gran Turismo 7 to run on Windows. You need your own copy of the game." +
                       Environment.NewLine + Environment.NewLine +
-                      "Copyright © 2026 RyGT-Team." + Environment.NewLine +
+                      "Copyright © 2027 RyGT-Team." + Environment.NewLine +
                       "Gran Turismo is a trademark of Sony Interactive Entertainment. " +
                       "This project is independent of Sony and Polyphony Digital." + Environment.NewLine +
                       // FEAT-GTS-269: the attribution the NVIDIA RTX SDKs License asks for (the DLSS plugin).
                       "This software uses NVIDIA DLSS. NVIDIA, the NVIDIA logo and DLSS are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries."
                     : "RyGT converts your own copy of Gran Turismo Sport to run on Windows. You need your own copy of the game." +
                       Environment.NewLine + Environment.NewLine +
-                      "Copyright © 2026 RyGT-Team." + Environment.NewLine +
+                      "Copyright © 2027 RyGT-Team." + Environment.NewLine +
                       "Gran Turismo is a trademark of Sony Interactive Entertainment. " +
                       "This project is independent of Sony and Polyphony Digital." + Environment.NewLine +
                       // FEAT-GTS-287: the attribution the NVIDIA RTX SDKs License asks for (the DLSS plugin).
@@ -3233,7 +3233,7 @@ namespace RyGT
             var updates = Section(aboutPage, "Updates");
             AddUpdateSettings(updates);
 
-            // ---- About > Logging, and whether the Advanced page shows
+            // ---- About > Logging
             var logging = Section(aboutPage, "Logging");
             var logLevel = new DarkComboBox { Width = 230, DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat };
             logLevel.Items.AddRange(LogFiles.Levels);
@@ -3248,16 +3248,36 @@ namespace RyGT
             logging.Controls.Add(new SettingRow("stdout.log minimum level", logLevel));
             logging.Controls.Add(Hint("The selected level and below, from the next launch. All logs are in the logs folder; previous logs are kept with a timestamp."));
             // FEAT-GTS-438: the Advanced page (experimental renderer switches) only for those who want it.
-            var advancedShown = new ToggleRow { Text = "Show the Advanced page (experimental renderer switches)", Checked = settings.ShowAdvanced };
+            // FEAT-RT-182: seven clicks on the line with the launcher's version, as Android's developer options;
+            // this section is there only once it is on.
+            var developer = Section(aboutPage, "Developer mode");
+            developer.Visible = settings.ShowAdvanced;
+            var advancedShown = new ToggleRow { Text = "Developer mode (shows the Advanced page)", Checked = settings.ShowAdvanced };
+            var title = aboutPage.Controls[0]; // PageTitle: the large title, then the line with the version
+            var said = new Label { AutoSize = true, ForeColor = Dark.AccentText, Tag = "heading", Margin = new Padding(2, 6, 0, 0), Visible = false };
+            title.Controls.Add(said);
+            int clicks = 0;
             advancedShown.CheckedChanged += delegate
             {
-                settings.ShowAdvanced = advancedShown.Checked;
-                if (showAdvanced != null) showAdvanced(advancedShown.Checked);
+                bool on = advancedShown.Checked;
+                clicks = 0;
+                if (!on) said.Visible = false;
+                developer.Visible = on;
+                settings.ShowAdvanced = on;
+                if (showAdvanced != null) showAdvanced(on);
                 try { settings.Save(); }
                 catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
             };
-            logging.Controls.Add(advancedShown);
-            logging.Controls.Add(Hint("Hiding it keeps the switches already set there; they still apply when the game starts."));
+            title.Controls[1].MouseDown += delegate // (Click leaves out every second one of quick clicks)
+            {
+                string text = DeveloperMode.Say(advancedShown.Checked, ++clicks);
+                if (!advancedShown.Checked && clicks >= DeveloperMode.Clicks) advancedShown.Checked = true;
+                said.Text = text;
+                said.Visible = text.Length != 0;
+            };
+            developer.Controls.Add(advancedShown);
+            developer.Controls.Add(Hint("The Advanced page is for testing. We don't look into problems reported with switches set there, unless we asked you to set them."));
+            developer.Controls.Add(Hint("Turning this off hides the page and keeps its switches; they still apply when the game starts."));
         }
 
         /// FEAT-GTS-437: Advanced, the experimental renderer and runtime switches (RYGT_*, SHADGT_* and
