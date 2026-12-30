@@ -24,7 +24,7 @@ namespace RyGT
 
     internal sealed class ArchiveVersion
     {
-        public string Label; // "GT7 US 1.73"; null when the version is not listed
+        public string Label; // "GT7 1.73 (US and Europe)"; null when the version is not listed
         public List<ArchiveInfo> Files;
         public bool Known { get { return Label != null; } }
     }
@@ -65,7 +65,7 @@ namespace RyGT
             }
         }
 
-        /// The names in the versions seen so far (US GT7 1.71 and 1.73, GT Sport 1.69).
+        /// The names in the versions seen so far (GT7 1.71 US and 1.73 US and Europe, GT Sport 1.69).
         public static List<string> Names(GameKind game)
         {
             return game == GameKind.GT7
