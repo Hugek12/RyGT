@@ -77,6 +77,10 @@ void Decoding() {
     Put(p, 0x10, std::array<float, 3>{30, 0, 5});
     Decode(p.data(), car);
     Check(Near(car.right, 5) && Near(car.forward, 30), "south is on its right");
+    Put(p, 0x128, -1.5f);
+    Put(p, 0x124, s32{41});
+    Decode(p.data(), car);
+    Check(car.steering == 1.5f && car.model == 41, "the game's steering counts to the left, ours to the right");
     // Nose up by 0.1 rad about the right axis; right side down about the back axis.
     Put(p, 0x1c, std::array<float, 4>{std::sin(0.05f), 0, 0, std::cos(0.05f)});
     Decode(p.data(), car);

@@ -754,6 +754,8 @@ namespace RyGT
     /// white border once Windows has painted it (its items are drawn by Dark.Apply).
     class DarkComboBox : ComboBox
     {
+        internal const int WM_MOUSEWHEEL = 0x20A;
+        [DllImport("user32.dll")] internal static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
         bool hover;
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
@@ -767,6 +769,13 @@ namespace RyGT
 
         protected override void WndProc(ref Message m)
         {
+            // Windows changes a closed list's choice with the wheel: whoever scrolled the page changed a setting unseen. The page gets it.
+            if (m.Msg == WM_MOUSEWHEEL && !DroppedDown)
+            {
+                if (Parent != null) SendMessage(Parent.Handle, m.Msg, m.WParam, m.LParam);
+                m.Result = IntPtr.Zero;
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg != 0xF || !IsHandleCreated) return; // WM_PAINT
             using (var g = Graphics.FromHwnd(Handle))
@@ -1175,6 +1184,8 @@ namespace RyGT
         /// FIX-RT-095: without that font (Wine, Proton) the gear is drawn.
         public bool Glyph;
         static readonly int sweepStart = Environment.TickCount;
+        /// PERF-GT7-1178: no sweeping light while the home view stands still, or it would stop halfway.
+        public static bool Still;
 
         public GlowButton()
         {
@@ -1231,7 +1242,7 @@ namespace RyGT
                 using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
                 // The sweeping light: 1.1 s across, every 3.5 s, while not filled.
                 double phase = ((Environment.TickCount - sweepStart) % 3500) / 1100.0;
-                if (Enabled && h < 0.99f && phase < 1)
+                if (!Still && Enabled && h < 0.99f && phase < 1)
                 {
                     float band = 70, x = r.X - band + (float)phase * (r.Width + band);
                     var bandRect = new RectangleF(x, r.Y, band, r.Height);
@@ -1294,8 +1305,15 @@ namespace RyGT
         Size scaledFor;
         Bitmap overlay, frame;
         int current, next = -1, fadeFrom, shownSince;
-        readonly int started = Environment.TickCount;
+        int started = Environment.TickCount;
         readonly System.Windows.Forms.Timer ticker;
+        /// PERF-GT7-1178 (RYGT_LAUNCHER_STILL=0: not): while a game runs the pictures stand still. Painted 30 times a second, they took
+        /// a part of the graphics card from the game. What changes (the status, a button under the mouse) is painted by its own events.
+        static readonly bool stillInGame = Environment.GetEnvironmentVariable("RYGT_LAUNCHER_STILL") != "0";
+        bool still;
+        int ticked = Environment.TickCount, painted;
+        Size paintedFor;
+        const int StillMs = 1000; // a repaint now and then all the same, should an event have missed something
         const int ShowMs = 10000, FadeMs = 1400;
         const int Left_ = 56, Bottom_ = 46, Gap = 10;
 
@@ -1324,11 +1342,25 @@ namespace RyGT
         {
             var form = FindForm();
             if (!Visible || form == null || form.WindowState == FormWindowState.Minimized) return;
-            if (pictures.Count > 1 && next < 0 && Environment.TickCount - shownSince > ShowMs)
+            int now = Environment.TickCount, gone = now - ticked;
+            ticked = now;
+            bool inGame = stillInGame && (LoaderForm.GameRuns || LoaderForm.gt7Runs);
+            if (!inGame && pictures.Count > 1 && next < 0 && now - shownSince > ShowMs)
             {
                 next = (current + 1) % pictures.Count;
-                fadeFrom = Environment.TickCount;
+                fadeFrom = now;
             }
+            // A fade that has begun ends first. The first tick after the game's end moves on from where the pictures stood.
+            bool wasStill = still;
+            still = GlowButton.Still = inGame && next < 0 && switchedFrom == null;
+            if (still && wasStill)
+            {
+                started += gone;
+                shownSince += gone;
+                if (Size == paintedFor && now - painted < StillMs) return;
+            }
+            painted = now;
+            paintedFor = Size;
             Compose();
             // The view and the controls drawn over its picture (Play, the gear, the update button) follow
             // each frame. The game list does not: it paints in two steps (Windows' box, then its dark frame),
@@ -2561,7 +2593,7 @@ namespace RyGT
             RefreshState();
             // GT7 (from ryGT7): Play and Set up follow whether GT7.exe is running.
             var stateTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            stateTimer.Tick += delegate { if (!busy && target == GameKind.GT7) RefreshState(); };
+            stateTimer.Tick += delegate { if (target != GameKind.GT7) gt7Runs = false; else if (!busy) RefreshState(); };
             stateTimer.Start();
             FormClosed += delegate { stateTimer.Dispose(); };
         }
@@ -5285,6 +5317,9 @@ namespace RyGT
         static Form mainForm;
         /// FIX-RT-075: games started from this launcher that have not ended yet.
         static int runningGames;
+        internal static bool GameRuns { get { return Thread.VolatileRead(ref runningGames) > 0; } }
+        /// PERF-GT7-1178: GT7 runs, whoever started it, as of the last look (once a second while GT7 is the game picked).
+        internal static bool gt7Runs;
 
         internal static void GameStarted()
         {
