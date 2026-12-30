@@ -387,13 +387,13 @@ void NativeRenderer::BeginChunk(u32 number) {
         s.bind->binding_commands.Invalidate(); // the heap's set, too
     }
     Ctx().last_draw.plain = false;
-    s.read.entries.clear();
-    s.written.entries.clear(); // a chunk begins in the pass, with its targets drawn
-    s.attach_dirty.entries.clear();
+    s.read.Clear();
+    s.written.Clear(); // a chunk begins in the pass, with its targets drawn
+    s.attach_dirty.Clear();
     const auto drawn = [&](const Native::ImageEntry* entry) {
         if (!entry) return;
-        s.written.entries.push_back(entry);
-        s.attach_dirty.entries.push_back(entry);
+        s.written.Put(entry);
+        s.attach_dirty.Put(entry);
     };
     for (const auto* color : part.book->stream->kept_pass.colors) drawn(color);
     drawn(part.book->stream->kept_pass.depth);

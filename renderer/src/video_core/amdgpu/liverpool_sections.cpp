@@ -34,6 +34,7 @@
 #include "common/native_thread_priority.h"
 #include "common/perf_monitor.h"
 #include "common/prefetch.h"
+#include "common/read_once.h"
 #include "common/recorder_mutex.h"
 #include "common/recorders_switch.h"
 #include "common/sampling_profiler.h"
@@ -267,6 +268,16 @@ static constexpr u32 TargetBlocks = [] {
 
 static void Add(std::atomic<u64>& counter, u64 more) { // one writer
     counter.store(counter.load(std::memory_order_relaxed) + more, std::memory_order_relaxed);
+}
+
+/// PERF-SGT-575 (SHADGT_SECTION_FETCH=0: off): the draws outside of shared passes have asked for ahead what they have with one recorder
+/// (PERF-GT7-424, 921, 925): the pipeline's lines, the recorder's copy of the stages' infos, their user data and the vertex V#s.
+static bool FetchesAll() {
+    static constinit Common::ReadOnce<bool> on_once;
+    return on_once([] {
+        const char* const env = std::getenv("SHADGT_SECTION_FETCH");
+        return !(env && env[0] == '0');
+    }) SLOW_TURN_AND(!SlowTurns::Is(SlowTurns::DrawsBefore));
 }
 
 // The command thread.
@@ -640,12 +651,25 @@ void Liverpool::PushLaneDispatch(Common::UniqueFunction<void>&& draw, bool direc
 
 /// A suitable draw outside of sections: a job of its own, as RecordDraw makes it.
 void Liverpool::PushOrdinary(SectionDraw&& job) {
-    std::pair<const void*, size_t> front{}, stages{};
+    std::pair<const void*, size_t> front{}, stages{}, vertices{};
+    std::array<std::pair<const void*, size_t>, 2> data{};
+    const Vulkan::GraphicsPipeline* pipeline = nullptr;
     if (const auto* const chosen = job.selected.get()) {
         using Selected = Vulkan::Rasterizer::SelectedPipeline;
         const auto spans = Vulkan::SpansOf(chosen->present);
         front = {chosen, offsetof(Selected, stages) + spans.front * sizeof(chosen->stages[0])};
         if (spans.count != 0) stages = {&chosen->stages[spans.from], spans.count * sizeof(chosen->stages[0])};
+        if (FetchesAll()) { // PERF-SGT-575
+            pipeline = chosen->pipeline;
+            if (chosen->has_vertices) {
+                vertices = {&chosen->vertices, offsetof(Vulkan::Rasterizer::SelectedVertices, sharps) + chosen->vertices.count * sizeof(AmdGpu::Buffer)};
+            }
+            u32 hints = 0;
+            for (u32 left = chosen->present & ((1u << Shader::MaxStageTypes) - 1); left != 0 && hints < data.size(); left &= left - 1) {
+                const auto& stage = chosen->stages[std::countr_zero(left)];
+                if (!stage.flattened.empty()) data[hints++] = {stage.flattened.data(), std::min<size_t>(stage.flattened.size() * sizeof(u32), 1024)};
+            }
+        }
     }
     const void* const delta_at = job.delta.data();
     const size_t delta_bytes = std::min<size_t>(job.delta.size() * sizeof(u32), 512);
@@ -662,6 +686,14 @@ void Liverpool::PushOrdinary(SectionDraw&& job) {
     if (front.first) work.SetPrefetchHint(0, front.first, front.second);
     if (stages.first) work.SetPrefetchHint(5, stages.first, stages.second);
     work.SetPrefetchHint(1, delta_at, delta_bytes);
+    if (vertices.first) work.SetPrefetchHint(4, vertices.first, vertices.second);
+    for (u32 i = 0; i < data.size(); ++i) {
+        if (data[i].first) work.SetPrefetchHint(2 + i, data[i].first, data[i].second);
+    }
+    if (pipeline) {
+        static const u64 lines = pipeline->LinesOfADraw();
+        work.SetPrefetchLines(pipeline, lines, &Vulkan::GraphicsPipeline::AskStages);
+    }
     JOB_LOG(Kind('d', curr_qid)); // DIAG-SGT-522
     draw_pipe->Push(std::move(work));
 }
@@ -717,7 +749,8 @@ void Liverpool::RunSectionDraw(SectionDraw& job, RecorderState& state, Vulkan::R
     view.SetSelectedPipeline(nullptr);
 }
 
-/// The draws of a chunk; two are asked for ahead, as they were written on the command thread's core.
+/// The draws of a chunk; two are asked for ahead, as they were written on the command thread's core. (PERF-SGT-575 asked for as much as for
+/// an ordinary draw, three ahead: 4 % slower on the main recorder, no faster on the helpers.)
 template <typename Run>
 static void ForEachDraw(DrawnSection::Chunk& chunk, Run&& run) {
     const auto ask = [](const void* at, size_t bytes) {
@@ -1081,7 +1114,9 @@ void Liverpool::SectionFrame() {
 #ifdef RYGT_SLOW_TURNS
     SlowTurns::g_frame.store(frames_decoded, std::memory_order_relaxed);
     SlowTurns::g_ticks.store(u64(SlowTurns::Asked() * TicksAUs()), std::memory_order_relaxed);
-    SlowTurns::g_stage.store(s.slow_turns ? SlowTurns::StageOf(arm) : 0, std::memory_order_relaxed);
+    // (RYTY_SLOW_EVERY=<pictures>: shorter turns for the log of jobs, as a flight shows no picture twice; the lines of the turns are wrong then)
+    static const u64 every = std::getenv("RYTY_SLOW_EVERY") ? std::strtoull(std::getenv("RYTY_SLOW_EVERY"), nullptr, 10) : 0;
+    SlowTurns::g_stage.store(!s.slow_turns ? 0 : SlowTurns::StageOf(every != 0 ? u32(frames_decoded / every % s.Turns()) : arm), std::memory_order_relaxed);
 #ifdef RYGT_REPLAY
     if (s.slow_turns) { // (the replay has no log) by turn: what was added, how long its pictures took
         static std::chrono::steady_clock::time_point began{};

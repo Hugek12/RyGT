@@ -68,6 +68,7 @@
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/amdgpu/cb_db_extent.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/frame_turns.h"
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/regs_color.h"
@@ -576,9 +577,23 @@ private:
     // PERF-SGT-466
     template <size_t Slot>
     struct ImageUses {
-        std::vector<const Native::ImageEntry*> entries;
+        std::vector<const Native::ImageEntry*> entries; ///< (Put adds to it; what is taken out stays in `maybe`)
         u64 epoch = 1;
+        /// PERF-SGT-576: where the pictures are not marked (inside a shared pass, and for the HUD) the list was searched for each picture a
+        /// draw reads or writes, 700 instructions a draw. One whose bit is not set is not in it, and mostly the one found last is asked for.
+        std::array<u64, 4> maybe{};
+        size_t noted = 0; ///< entries whose bit is set; with others in the list every question is a search
+        mutable size_t last = 0;
 
+        static u32 BitOf(const Native::ImageEntry* entry) noexcept {
+            return u32(reinterpret_cast<uintptr_t>(entry) * 0x9E3779B97F4A7C15ull >> 56);
+        }
+        void Put(const Native::ImageEntry* entry) {
+            entries.push_back(entry);
+            const u32 bit = BitOf(entry);
+            maybe[bit >> 6] |= u64{1} << (bit & 63);
+            ++noted;
+        }
         bool Contains(const Native::ImageEntry* entry, bool hud) const {
             if (!entry) {
                 return false;
@@ -586,13 +601,21 @@ private:
             if (!hud && epoch != 0) {
                 return entry->stream_epochs[Slot] == epoch;
             }
-            return std::ranges::find(entries, entry) != entries.end();
+            if (noted >= entries.size() SLOW_TURN_AND(!AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::DrawsBefore))) [[likely]] {
+                const u32 bit = BitOf(entry);
+                if ((maybe[bit >> 6] >> (bit & 63) & 1) == 0) return false;
+                if (last < entries.size() && entries[last] == entry) return true;
+            }
+            const auto found = std::ranges::find(entries, entry);
+            if (found == entries.end()) return false;
+            last = size_t(found - entries.begin());
+            return true;
         }
         bool Add(const Native::ImageEntry* entry, bool hud) {
             if (!entry || Contains(entry, hud)) {
                 return false;
             }
-            entries.push_back(entry);
+            Put(entry);
             if (!hud && epoch != 0) {
                 entry->stream_epochs[Slot] = epoch;
             }
@@ -600,6 +623,8 @@ private:
         }
         void Clear() {
             entries.clear();
+            maybe = {};
+            noted = last = 0;
             if (epoch != 0) {
                 ++epoch;
             }
@@ -711,6 +736,10 @@ private:
         } level_run;
         std::vector<Chunk> chunks;
         u64 chunk_used = 0;
+        /// PERF-SGT-576: of the last chunk, which Allocate alone adds: asked for some five times a draw, by virtual calls.
+        u64 chunk_size = 0;
+        vk::Buffer chunk_handle{};
+        u8* chunk_mapped = nullptr;
         u64 upload_incarnation = 1;
         // Flattened user data is read-only. Keep the last immutable upload for each
         // stage until this command list retires; compare bytes, never just addresses.

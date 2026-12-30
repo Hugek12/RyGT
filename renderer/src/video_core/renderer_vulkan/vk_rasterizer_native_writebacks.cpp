@@ -1195,8 +1195,10 @@ std::tuple<vk::Buffer, u64, u8*> NativeRenderer::Allocate(u64 size, u64 align, b
                                                           bool may_fail) {
     Stream& s = Ctx().stream;
     align = std::max<u64>(align, 16);
-    if (s.chunks.empty() ||
-        Common::AlignUp(s.chunk_used, align) + size > s.chunks.back().buffer->Size()) {
+    // PERF-SGT-576: without a division (an alignment is a power of two but for a picture's texels of 12 bytes) and the buffer's virtual calls.
+    const bool power = (align & (align - 1)) == 0 SLOW_TURN_AND(!AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::DrawsBefore));
+    u64 offset = power ? (s.chunk_used + align - 1) & ~(align - 1) : Common::AlignUp(s.chunk_used, align);
+    if (s.chunks.empty() || offset + size > s.chunk_size) {
         // FIX-SGT-140: may_fail, a caller that can do without (it gets no memory) when device
         // memory has run out.
         Chunk chunk = TakeChunk(size, may_fail);
@@ -1205,15 +1207,16 @@ std::tuple<vk::Buffer, u64, u8*> NativeRenderer::Allocate(u64 size, u64 align, b
             return {vk::Buffer{}, 0, nullptr};
         }
         s.chunks.push_back(std::move(chunk));
-        s.chunk_used = 0;
+        s.chunk_used = offset = 0;
+        const auto& buffer = *s.chunks.back().buffer;
+        s.chunk_size = buffer.Size();
+        s.chunk_handle = vk::Buffer{Handle<VkBuffer_T>(buffer.NativeHandle())};
+        s.chunk_mapped = buffer.Mapped();
     }
-    const auto& buffer = *s.chunks.back().buffer;
-    const u64 offset = Common::AlignUp(s.chunk_used, align);
     s.chunk_used = offset + size;
-    const vk::Buffer handle{Handle<VkBuffer_T>(buffer.NativeHandle())};
-    if(backing_proven) *backing_proven=bool(handle) && buffer.Mapped() && size &&
-        offset<=buffer.Size() && size<=buffer.Size()-offset;
-    return {handle, offset, buffer.Mapped() + offset};
+    if(backing_proven) *backing_proven=bool(s.chunk_handle) && s.chunk_mapped && size &&
+        offset<=s.chunk_size && size<=s.chunk_size-offset;
+    return {s.chunk_handle, offset, s.chunk_mapped + offset};
 }
 
 vk::DescriptorBufferInfo NativeRenderer::UploadFlatData(u32 stage, const u8* source, u32 size, bool* backing_proven) {
