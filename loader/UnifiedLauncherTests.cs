@@ -637,6 +637,22 @@ namespace RyGT
                 Check(!File.Exists(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")) ||
                       !File.ReadAllText(Path.Combine(gts, "user", "custom_configs", "CUSA03220.json")).Contains("readbacks_mode"), "GT Sport's config untouched by GT7");
                 Check(form.Text == GameInfo.GT7.WindowTitle, "GT7's window title");
+                Func<LoaderForm, Dictionary<string, System.Windows.Forms.Panel>> formPages = f =>
+                    (Dictionary<string, System.Windows.Forms.Panel>)typeof(LoaderForm).GetField("pages", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
+                // FEAT-GT7-1291: each switch writes its own variable, and the next launcher reads it again.
+                Func<LoaderForm, string, System.Windows.Forms.CheckBox> hide = (f, name) =>
+                    (System.Windows.Forms.CheckBox)formPages(f)["Graphics"].Controls.Find(name, true).Single();
+                Check(!hide(form, VrDetail.HideDriver).Checked && !hide(form, VrDetail.HideWheel).Checked, "VR hide: both off at first");
+                hide(form, VrDetail.HideDriver).Checked = true;
+                string hidden = File.ReadAllText(GameInfo.GT7.IniPath(gt7));
+                Check(hidden.Contains("env=1|SHADGT_VR_HIDE_DRIVER=1.0") && !hidden.Contains("SHADGT_VR_HIDE_WHEEL=1.0"), "VR hide: the driver alone is saved");
+                hide(form, VrDetail.HideWheel).Checked = true;
+                using (var again = new LoaderForm(GameKind.GT7, gt7))
+                    Check(hide(again, VrDetail.HideDriver).Checked && hide(again, VrDetail.HideWheel).Checked, "VR hide: read again");
+                hide(form, VrDetail.HideDriver).Checked = false;
+                hide(form, VrDetail.HideWheel).Checked = false;
+                hidden = File.ReadAllText(GameInfo.GT7.IniPath(gt7));
+                Check(hidden.Contains("env=1|SHADGT_VR_HIDE_DRIVER=0.0") && hidden.Contains("env=1|SHADGT_VR_HIDE_WHEEL=0.0"), "VR hide: off again");
             }
         }
 

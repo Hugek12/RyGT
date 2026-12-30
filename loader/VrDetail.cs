@@ -13,6 +13,9 @@ namespace RyGT
     static class VrDetail
     {
         public const string Cars = "SHADGT_VR_CAR_LOD", Scenery = "SHADGT_VR_EVEN_DETAIL";
+        /// FEAT-GT7-1291: 1 leaves the player's own driver or steering wheel out in the headset (FEAT-GT7-1290, GT7 1.73).
+        public const string HideDriver = "SHADGT_VR_HIDE_DRIVER", HideWheel = "SHADGT_VR_HIDE_WHEEL";
+        public static bool ReadHidden(IEnumerable<EnvVar> env, string name) { return Read(env, name, 0) == 1; }
         /// The renderer's own values when nothing is set (ryty_vr.cpp).
         public const double CarsDefault = 3.4, SceneryDefault = 1.5;
         /// What the renderer takes at most.
@@ -66,6 +69,13 @@ namespace RyGT
             vr.Controls.Add(Hint("Makes a difference on tracks that GT7 simplifies for the headset, such as Spa, Goodwood, Kyoto, Le Mans and Mount Panorama. " +
                                  "It acts on cars there too. Used in the headset only."));
 
+            var hideDriver = new ToggleRow { Name = VrDetail.HideDriver, Text = "Hide driver", NoLine = true, AccessibleName = "Hide driver in VR" };
+            vr.Controls.Add(hideDriver);
+            var hideWheel = new ToggleRow { Name = VrDetail.HideWheel, Text = "Hide steering wheel", NoLine = true, AccessibleName = "Hide steering wheel in VR" };
+            vr.Controls.Add(hideWheel);
+            vr.Controls.Add(Hint("Leaves out the driver's body and hands, or the steering wheel, in your own car. The other cars keep theirs. " +
+                                 "Used in the headset only, with GT7 1.73. Takes effect when the game starts."));
+
             bool reading = false;
             var values = new List<double>();
             Action read = delegate
@@ -74,6 +84,8 @@ namespace RyGT
                 try
                 {
                     var env = SettingsOf(GameKind.GT7).Env;
+                    hideDriver.Checked = VrDetail.ReadHidden(env, VrDetail.HideDriver);
+                    hideWheel.Checked = VrDetail.ReadHidden(env, VrDetail.HideWheel);
                     int tenths = (int)Math.Round(Math.Max(VrDetail.Least, Math.Min(VrDetail.Most, VrDetail.Read(env, VrDetail.Cars, VrDetail.CarsDefault))) * 10);
                     // A value from the Advanced page beyond the slider's ends makes it longer.
                     cars.Minimum = Math.Min(10, tenths);
@@ -99,6 +111,8 @@ namespace RyGT
             };
             read();
             graphicsPage.VisibleChanged += delegate { if (graphicsPage.Visible) read(); }; // the Advanced page may have changed them
+            hideDriver.CheckedChanged += delegate { write(VrDetail.HideDriver, hideDriver.Checked ? 1 : 0); };
+            hideWheel.CheckedChanged += delegate { write(VrDetail.HideWheel, hideWheel.Checked ? 1 : 0); };
             cars.ValueChanged += delegate { write(VrDetail.Cars, cars.Value / 10.0); };
             standard.Click += delegate { cars.Value = (int)Math.Round(VrDetail.CarsDefault * 10); };
             scenery.SelectedIndexChanged += delegate { if (scenery.SelectedIndex >= 0) write(VrDetail.Scenery, values[scenery.SelectedIndex]); };

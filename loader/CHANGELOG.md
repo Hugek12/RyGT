@@ -9,6 +9,7 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-GT7-1291: "Hide driver" and "Hide steering wheel" are switches in GT7's VR headset section (`SHADGT_VR_HIDE_DRIVER`, `SHADGT_VR_HIDE_WHEEL`), both off by default.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
 * FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
   when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals
