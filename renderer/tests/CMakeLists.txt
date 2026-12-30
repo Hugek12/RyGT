@@ -777,6 +777,12 @@ target_compile_features(shadgt_unique_function_test PRIVATE cxx_std_23)
 target_link_libraries(shadgt_unique_function_test PRIVATE GTest::gtest_main Threads::Threads)
 gtest_discover_tests(shadgt_unique_function_test)
 
+add_executable(shadgt_plain_list_test test_plain_list.cpp)
+target_include_directories(shadgt_plain_list_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_plain_list_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_plain_list_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_plain_list_test)
+
 add_executable(shadps4_recycling_pool_test test_recycling_pool.cpp)
 add_executable(shadps4_layer_hash_test test_layer_hash.cpp)
 target_include_directories(shadps4_layer_hash_test PRIVATE ${CMAKE_SOURCE_DIR})
