@@ -11,7 +11,7 @@ NVIDIA's, the game is on a monitor and the processor has more than 6 cores (`Ren
 `loader/RendererThreads.cs`). With 6 or fewer one stays the default and its lists advise against several: the game already fills them, and players with 6 cores fell from about 50 to 30 fps when one renderer
 thread took a core for itself (FIX-GT7-165). Not measured there with several recorders.
 
-Measured with 8 cores and 16 threads (Ryzen 7 7745HX, RTX 4070 Laptop) in a full GT7 race: 0.45 ms less a frame with two and 0.54 ms with three, of 10.16 ms with one; 0.85 and
+Measured with 8 cores and 16 threads (Ryzen 7 7745HX, RTX 4070 Laptop) in a GT7 race at SUGO, in the rain with 12 cars: 0.45 ms less a frame with two and 0.54 ms with three, of 10.16 ms with one; 0.85 and
 1.0 ms in the heaviest third of the race, 0.13 and 0.25 ms in the lightest, where the card sets the pace (30 Dec 2026).
 
 ## The threads

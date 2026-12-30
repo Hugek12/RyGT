@@ -15,7 +15,7 @@ namespace RyGT
     {
         public const string Name = "SHADGT_RECORDERS";
         public const string One = "1", Several = "3";
-        /// What a player of GT7 gets who never chose, with an NVIDIA card, on a monitor and with more than FewCores cores: three recorders took 0.5 ms (5 %) off a frame of 10.2 ms in a full race (Ryzen 7 7745HX, RTX 4070 Laptop,
+        /// What a player of GT7 gets who never chose, with an NVIDIA card, on a monitor and with more than FewCores cores: three recorders took 0.5 ms (5 %) off a frame of 10.2 ms in a race with 12 cars (Ryzen 7 7745HX, RTX 4070 Laptop,
         /// 30 Dec 2026), and were in no stretch of it clearly slower than one.
         public static readonly bool SeveralByDefault = true;
         /// Up to this many cores one thread stays the default and the lists advise against several: the game already fills them. Two players with 6 cores fell from
