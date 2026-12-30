@@ -1486,8 +1486,8 @@ Also found:
 
 ## Hiding the driver and the steering wheel (FEAT-GT7-1290)
 
-`SHADGT_VR_HIDE_DRIVER=1` and `SHADGT_VR_HIDE_WHEEL=1`, both off by default, GT7 1.73 only; in the launcher "Hide driver" and
-"Hide steering wheel" under Graphics > VR headset (FEAT-GT7-1291). The code and what the game does are in
+`SHADGT_GT7_HIDE_DRIVER=1` and `SHADGT_GT7_HIDE_WHEEL=1`, both off by default, GT7 1.73 only, on a monitor and in a headset; in the
+launcher "Hide driver" and "Hide steering wheel" under Graphics > Cockpit (FEAT-GT7-1291). The code and what the game does are in
 `ryty_vr_cockpit.h`. Only the player's car: the game's objects tell its number. Without either switch nothing in the game is changed.
 The driver is hidden in every view of that car, not only from the seat.
 

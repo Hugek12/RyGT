@@ -642,17 +642,17 @@ namespace RyGT
                 // FEAT-GT7-1291: each switch writes its own variable, and the next launcher reads it again.
                 Func<LoaderForm, string, System.Windows.Forms.CheckBox> hide = (f, name) =>
                     (System.Windows.Forms.CheckBox)formPages(f)["Graphics"].Controls.Find(name, true).Single();
-                Check(!hide(form, VrDetail.HideDriver).Checked && !hide(form, VrDetail.HideWheel).Checked, "VR hide: both off at first");
-                hide(form, VrDetail.HideDriver).Checked = true;
+                Check(!hide(form, LoaderForm.HideDriver).Checked && !hide(form, LoaderForm.HideWheel).Checked, "Hide driver and wheel: both off at first");
+                hide(form, LoaderForm.HideDriver).Checked = true;
                 string hidden = File.ReadAllText(GameInfo.GT7.IniPath(gt7));
-                Check(hidden.Contains("env=1|SHADGT_VR_HIDE_DRIVER=1.0") && !hidden.Contains("SHADGT_VR_HIDE_WHEEL=1.0"), "VR hide: the driver alone is saved");
-                hide(form, VrDetail.HideWheel).Checked = true;
+                Check(hidden.Contains("env=1|SHADGT_GT7_HIDE_DRIVER=1.0") && !hidden.Contains("SHADGT_GT7_HIDE_WHEEL=1.0"), "Hide driver and wheel: the driver alone is saved");
+                hide(form, LoaderForm.HideWheel).Checked = true;
                 using (var again = new LoaderForm(GameKind.GT7, gt7))
-                    Check(hide(again, VrDetail.HideDriver).Checked && hide(again, VrDetail.HideWheel).Checked, "VR hide: read again");
-                hide(form, VrDetail.HideDriver).Checked = false;
-                hide(form, VrDetail.HideWheel).Checked = false;
+                    Check(hide(again, LoaderForm.HideDriver).Checked && hide(again, LoaderForm.HideWheel).Checked, "Hide driver and wheel: read again");
+                hide(form, LoaderForm.HideDriver).Checked = false;
+                hide(form, LoaderForm.HideWheel).Checked = false;
                 hidden = File.ReadAllText(GameInfo.GT7.IniPath(gt7));
-                Check(hidden.Contains("env=1|SHADGT_VR_HIDE_DRIVER=0.0") && hidden.Contains("env=1|SHADGT_VR_HIDE_WHEEL=0.0"), "VR hide: off again");
+                Check(hidden.Contains("env=1|SHADGT_GT7_HIDE_DRIVER=0.0") && hidden.Contains("env=1|SHADGT_GT7_HIDE_WHEEL=0.0"), "Hide driver and wheel: off again");
             }
         }
 

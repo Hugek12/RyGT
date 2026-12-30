@@ -5,7 +5,7 @@ log and the existing documentation.
 
 ## Unreleased
 
-* FEAT-GT7-1290: GT7 1.73 in a headset: your own car's driver and steering wheel can be hidden (`SHADGT_VR_HIDE_DRIVER=1`, `SHADGT_VR_HIDE_WHEEL=1`, both off by default), for those who see their own.
+* FEAT-GT7-1290: GT7 1.73: your own car's driver and steering wheel can be hidden, on a monitor and in a headset (`SHADGT_GT7_HIDE_DRIVER=1`, `SHADGT_GT7_HIDE_WHEEL=1`, both off by default; the launcher's Graphics > Cockpit).
 * PERF-SGT-559: `PictureSet` caching in the native renderer now also records texture sets whose lookup range extends past the bound image (or exceeds `MaxIndexedSize`), invalidating those sets strictly whenever the image registry generation changes. `SHADGT_PICTURE_SET_EXTENDED=0` turns it off.
 * PERF-SGT-557: the native renderer no longer hashes every guest page in `BufferCache::NoteCpuChange()` until `BufferCache` has recorded at least one GPU write, avoiding CPU spikes and hash-table growth on large guest unmaps while preserving writer-order tracking if legacy GPU writes occur later.
 * FEAT-SGT-536: the games' code can run on processors with AVX but without BMI1, LZCNT or MOVBE (Intel Sandy Bridge and Ivy Bridge, some AMD FX). When a game starts there, the renderer replaces those instructions in the game and its modules with equal older ones; the few without room for it are carried out by the exception handler. The renderer itself no longer needs AVX2 (`RYGT_AVX2=ON` builds it as before); GT7 races on an RTX 4070 Laptop ran as fast without it. On processors that have the instructions the games' code stays as it is. `SHADGT_OLDER_CPU=0` turns it off, `=1` does it on any processor. From DriveClub Recomp, by alint77.
