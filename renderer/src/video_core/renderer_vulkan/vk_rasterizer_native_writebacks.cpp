@@ -57,7 +57,7 @@ static bool GtsCpuWritebackNow(const Native::ImageEntry* entry) {
 }
 
 // FIX-GT7-372: a small picture in GT7's own heap (0xe0'0000'0000 and up) goes back in this submission, before the fence
-// the CPU waits for, as FIX-GTS-528 does in a fresh GT Sport game. The Car Viewer's neon backgrounds measure their light
+// the CPU waits for, as FIX-GTS-538 does in GT Sport. The Car Viewer's neon backgrounds measure their light
 // this way: a 64x32 float picture drawn into a heap buffer, read once the GPU is done, and the buffer freed. Written back
 // at the frame's end, it landed in the freed block, over the heap's links, and the next allocation crashed
 // (Gran Turismo 7.exe+0x298d1a5, RyGT #489). SHADGT_GT7_CPU_WRITEBACK_NOW=0: as before.
