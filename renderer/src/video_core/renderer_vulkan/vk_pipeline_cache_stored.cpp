@@ -73,8 +73,10 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
     const bool is_patched = patch && EmulatorSettings.IsPatchShaders();
     if (is_patched) {
         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
+        g_diag_program = info.pgm_hash; // PERF-GT7-981
         module = CompileSPV(*patch, instance.GetDevice(), instance.IsShaderObjectEnabled());
     } else {
+        g_diag_program = info.pgm_hash;
         module = CompileSPV(spv, instance.GetDevice(), instance.IsShaderObjectEnabled());
     }
 #ifndef NDEBUG

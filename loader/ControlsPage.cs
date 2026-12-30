@@ -1907,6 +1907,12 @@ namespace RyGT
             {
                 to.Controls.Add(new SettingRow("Smoothing", WheelSlider(0, 100, 5, "%", () => wheel.Smoothing, v => wheel.Smoothing = v)));
                 to.Controls.Add(Note("Joins the steps in the game's force. Higher is smoother but a little later: 50% adds about a hundredth of a second."));
+                // FEAT-GT7-1102: worked out from the car's motion (ryty_wheel_feel.h)
+                to.Controls.Add(new SettingRow("Grip feel", WheelSlider(0, 100, 5, "%", () => wheel.Feel, v => wheel.Feel = v)));
+                to.Controls.Add(Note("Lets you feel the limit coming. Rear about to slide: the wheel pulls into the slide. Front out of grip: it goes light. 0% is the game's force alone. Smoothing and Grip feel need \"Game sees\" on a Fanatec wheel; the force sliders then also work during a race."));
+                // FIX-GT7-1107
+                to.Controls.Add(WheelSwitch("Menu spring", () => wheel.MenuSpring, on => wheel.MenuSpring = on));
+                to.Controls.Add(Note("GT7 pulls the wheel to the middle in menus and pauses. Off by default, as a strong direct drive wheel can swing to and fro on it. This too needs \"Game sees\" on a Fanatec wheel; with any other, the game decides."));
             }
             to.Controls.Add(WheelSwitch("Reverse the force direction", () => wheel.InvertForces, on => wheel.InvertForces = on));
             to.Controls.Add(WheelSwitch("Fix a force that drops out", () => wheel.RestartForce, on => wheel.RestartForce = on));

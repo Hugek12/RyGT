@@ -55,7 +55,7 @@
 #include "ryty_gpu/ryty_vr_ab.h"
 #include "ryty_gpu/native/upload_cause.h"
 #include "ryty_gpu/native/local_tiled_source.h"
-#include "video_core/renderer_vulkan/async_mirror_buffer.h"
+#include "video_core/renderer_vulkan/async_mirror_pool.h"
 #include "video_core/renderer_vulkan/vk_async_compute.h"
 #include "video_core/renderer_vulkan/descriptor_write_groups.h"
 #include "video_core/renderer_vulkan/upload_bytes_equal.h"
@@ -2169,6 +2169,12 @@ struct GpuWriteRange {
     std::atomic<u64> stamp{0}, begin{0}, end{0};
 };
 inline std::array<GpuWriteRange, 32> gpu_write_range_slots{};
+/// PERF-GT7-918: every slot with a stamp of the last eight frames lies before this one; asked some 10,000 times a frame.
+inline std::atomic<u32> gpu_write_range_used{0};
+/// The slots worth a look.
+inline std::span<const GpuWriteRange> GpuWriteRanges() {
+    return {gpu_write_range_slots.data(), std::min<size_t>(gpu_write_range_used.load(), gpu_write_range_slots.size())};
+}
 inline size_t GpuWriteSlot(u64 page) {
     return size_t((page * 0x9E3779B97F4A7C15ull) >> 48);
 }
@@ -2272,6 +2278,9 @@ inline void NoteGpuWrite(u64 frame, VAddr address, u64 size) { // PERF-SGT-247
         }
         gpu_writes_pruned = frame;
         std::erase_if(gpu_write_ranges, [&](const auto& w) { return std::get<0>(w) + 4 < frame; });
+        u32 used = gpu_write_range_used.load(std::memory_order_relaxed); // (notes come under this lock only)
+        while (used && gpu_write_range_slots[used - 1].stamp.load(std::memory_order_relaxed) + 8 < frame + 1) --used;
+        gpu_write_range_used.store(used);
     }
     const u64 stamp = frame + 1;
     if (ranged) {
@@ -2281,6 +2290,9 @@ inline void NoteGpuWrite(u64 frame, VAddr address, u64 size) { // PERF-SGT-247
             const u64 was = slot.stamp.load(std::memory_order_relaxed);
             if (was != 0 && slot.begin.load(std::memory_order_relaxed) == address &&
                 slot.end.load(std::memory_order_relaxed) == address + size) {
+                if (const u32 upto = u32(&slot - gpu_write_range_slots.data()) + 1; gpu_write_range_used.load(std::memory_order_relaxed) < upto) {
+                    gpu_write_range_used.store(upto); // (first, as below)
+                }
                 if (was < stamp) slot.stamp.store(stamp);
                 return;
             }
@@ -2290,6 +2302,9 @@ inline void NoteGpuWrite(u64 frame, VAddr address, u64 size) { // PERF-SGT-247
             place->stamp.store(0);
             place->begin.store(address);
             place->end.store(address + size);
+            if (const u32 upto = u32(place - gpu_write_range_slots.data()) + 1; gpu_write_range_used.load(std::memory_order_relaxed) < upto) {
+                gpu_write_range_used.store(upto);
+            }
             place->stamp.store(stamp);
         } else if (gpu_write_range_stamp.load(std::memory_order_relaxed) < stamp) {
             gpu_write_range_stamp.store(stamp);
@@ -2343,7 +2358,7 @@ inline bool GpuWroteLatelyByMap(u64 frame, VAddr address, u64 size) { // PERF-SG
             }
 #endif
         }
-        for (const auto& slot : gpu_write_range_slots) {
+        for (const auto& slot : GpuWriteRanges()) {
             if (slot.stamp.load() + 4 > frame && slot.begin.load() < address + size && address < slot.end.load()) return true;
         }
         if (gpu_write_range_stamp.load() + 4 <= frame) {
@@ -2381,7 +2396,7 @@ inline bool GpuWroteLatelyByMap(u64 frame, VAddr address, u64 size) { // PERF-SG
 inline bool GpuWroteLately(u64 frame, VAddr address, u64 size) { // PERF-SGT-472
     const auto by_table = [&] {
         if (gpu_write_table.WroteLately(address, size, frame, 4)) return true;
-        for (const auto& slot : gpu_write_range_slots) { // PERF-GT7-387: a range has a slot, or raised the stamp below
+        for (const auto& slot : GpuWriteRanges()) { // PERF-GT7-387: a range has a slot, or raised the stamp below
             if (slot.stamp.load() + 4 > frame && slot.begin.load() < address + size && address < slot.end.load()) return true;
         }
         if (gpu_write_range_stamp.load() + 4 <= frame) return false; // a stamp is its frame + 1

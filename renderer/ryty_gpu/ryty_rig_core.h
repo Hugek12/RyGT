@@ -38,6 +38,7 @@ struct Car {
     bool paused{}, loading{};
     bool abs{}, tc{};
     u32 packet{};
+    s32 model{};           // which car it is
     float rpm{}, shift_rpm{}, max_rpm{};
     float speed{};         // what the speedometer shows
     float ground_speed{};  // how fast the car moves
@@ -54,6 +55,7 @@ struct Car {
     float yaw_rate{}, pitch_rate{}, roll_rate{};    // the same directions
     std::array<float, 3> position{};
     std::array<float, 4> wheel{};       // rad/s, + rolling forward
+    std::array<float, 4> radius{};      // m, 0 = unknown
     std::array<float, 4> slip{};        // 0 none, 1 complete: locked or spinning
     std::array<float, 4> lock{};        // the locked part of it
     std::array<float, 4> suspension{};  // the wheel's height against the body, m
@@ -89,6 +91,7 @@ inline bool Decode(const u8* data, Car& car, const Aids& aids = {}) {
     }
     car.tc = flags & 0x800;
     car.packet = Read<u32>(data, 0x70);
+    car.model = Read<s32>(data, 0x124);
     car.rpm = rpm;
     car.shift_rpm = Read<u16>(data, 0x88);
     car.max_rpm = Read<u16>(data, 0x8a);
@@ -111,7 +114,7 @@ inline bool Decode(const u8* data, Car& car, const Aids& aids = {}) {
     car.brake = data[0x92] / 255.0f;
     car.clutch = std::clamp(Bounded(Read<float>(data, 0xf4), 1), 0.0f, 1.0f);
     car.handbrake = flags & 0x40 ? 1.0f : 0.0f;
-    car.steering = Bounded(Read<float>(data, 0x128), 30);
+    car.steering = -Bounded(Read<float>(data, 0x128), 30);
 
     // Crashes and resets can give any number: more than about 10 g is of no use to a rig.
     car.surge = Bounded(Read<float>(data, 0x138), 100);
@@ -150,6 +153,7 @@ inline bool Decode(const u8* data, Car& car, const Aids& aids = {}) {
         const float omega = -Bounded(Read<float>(data, 0xa4 + 4 * i), 2000),
                     radius = std::clamp(Bounded(Read<float>(data, 0xb4 + 4 * i), 2), 0.0f, 2.0f);
         car.wheel[i] = omega;
+        car.radius[i] = radius;
         car.suspension[i] = Bounded(Read<float>(data, 0xc4 + 4 * i), 2);
         car.tyre_heat[i] = Bounded(Read<float>(data, 0x60 + 4 * i), 1000);
         car.surface[i] = static_cast<char>(data[0x158 + i]);

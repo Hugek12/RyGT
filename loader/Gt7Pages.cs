@@ -456,6 +456,7 @@ namespace RyGT
                 catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
             };
 
+            BuildHiddenObjects(graphicsPage); // FEAT-GT7-1222
             BuildVrDetail(graphicsPage); // FEAT-GT7-899
 
             // ---- Controls: the page both games share (BuildControlsPage, FEAT-RT-062).
@@ -630,14 +631,19 @@ namespace RyGT
             int stored;
             language.SelectedIndex = int.TryParse(ReadStringSetting("General", "system_language", "1"), out stored) &&
                                      stored >= 0 && stored < SystemLanguages.Length ? stored : 1;
+            // FEAT-GT7-917: tell players with an existing conversion when to run Set up.
+            var thaiHint = Hint("Thai menus in GT7 US 1.73: run Set up once with Thai selected, then press Play. Requires Thai text in the game data.");
+            thaiHint.Visible = language.SelectedIndex.ToString() == Gt7Thai.Language;
             language.SelectedIndexChanged += delegate
             {
+                thaiHint.Visible = language.SelectedIndex.ToString() == Gt7Thai.Language;
                 try { WriteSetting("General", "system_language", language.SelectedIndex.ToString()); }
                 catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
             };
             row.Controls.Add(label);
             row.Controls.Add(language);
             panel.Controls.Add(row);
+            panel.Controls.Add(thaiHint);
         }
 
         // FEAT-GT7-349: GT7's units of measurement, which the game only takes from its language. One setting,
@@ -1069,8 +1075,10 @@ namespace RyGT
             }
             if (addDlss != null) addDlss.Enabled = !busy && !running;
             if (downloadDlss != null) downloadDlss.Enabled = !busy && !running;
-            if (!busy) status.Text = ready ? "Ready. Press Play." : "Not set up yet: open the settings (the gear), pick your game's folders and press Set up.";
+            gt7Runs = running; // PERF-GT7-1178
+            // Once: every change of the text paints the home view.
             if (running) status.Text = "GT7 is running. Close the game before running Set up.";
+            else if (!busy) status.Text = ready ? "Ready. Press Play." : "Not set up yet: open the settings (the gear), pick your game's folders and press Set up.";
         }
 
 
@@ -1214,6 +1222,9 @@ namespace RyGT
                 if (sourceHash != Gt7Update173.FileHash(layout.Get("eboot.bin")) ||
                     profile173.Identity() != OfflinePatch.Load173(Path.Combine(root, "patches")).Identity())
                     throw new InvalidDataException("GT7 1.73 input or profile changed during Set up. Try again.");
+                // FEAT-GT7-917: never edit the original dump or the installed executable in place.
+                if (Gt7Thai.Requested(layout.Edition, update173, GameSetting(root, "General", "system_language") as string))
+                    Gt7Thai.Prepare(convertedExe, line => Log(line));
                 stamp173 = Gt7Update173.State(sourceHash, profile173, convertedExe);
                 PrepareSave173(root, false);
                 SaveImport173.Guard(root, true, WarnUnknown173);
@@ -1731,6 +1742,11 @@ namespace RyGT
                     TrophyStore.ApplyEnvironment(root, start);
                     var customEnv = new Settings(GameInfo.GT7.IniPath(root)).Env;
                     ConfigureDisplayLaunch(start, root, GameInfo.GT7, customEnv);
+                    // FEAT-GT7-917: record a conflicting Advanced setting without logging personal data.
+                    if (language == Gt7Thai.Language)
+                        AppendSetupLog(root, GameInfo.GT7.TitleId, start.EnvironmentVariables["RYGT_SYSTEM_LANGUAGE"] == language
+                            ? "GT7 Thai: launch language 27 (Thai)."
+                            : "GT7 Thai: Advanced overrides the selected language. Check RYGT_SYSTEM_LANGUAGE.");
                     // FIX-RT-063: each one by name and value, so a bug report's setup.log shows them.
                     string customLine = CustomEnvironment.Describe(customEnv);
                     if (customLine != null) AppendSetupLog(root, GameInfo.GT7.TitleId, customLine);
