@@ -21,6 +21,8 @@ release here and `Version.cs` disagree.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
 * FEAT-RT-187: "Game sees" has two more Fanatec models for GT7: the GT DD Pro, with the game's own vibration on top of the force, and
   the CSL Elite. Each has its own name and button page in the game. Picking one sets the Vibration slider (20% for a GT DD Pro); moving the slider now counts while the game runs.
+* FEAT-RT-187: "Fanatec direct drive" in "Game sees" is now called "Fanatec Podium", the name the game itself shows for it. The setting
+  behind it is the same.
 * FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
   the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
   keeps it. About > Developer mode turns it off again.

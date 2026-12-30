@@ -36,7 +36,7 @@ An invalid line reports the file and line number and stops input initialization.
 
 Racing wheels (Logitech G25/G27/G29/G920/G923/G PRO, Moza, Fanatec, PXN VD4, Thrustmaster (T150, T248, T300, TX, TS-XW, T-GT, T818 and the like; not its gamepads or flight sticks) and any device SDL reports as a wheel) and other joysticks that SDL does not map as game controllers are read by libScePad on their own thread, whichever window or renderer is in use.
 
-The wheel is reported to the game as a native steering wheel: `scePadOpenExt` opens it, `scePadReadExt`/`scePadReadStateExt` read it, and `scePadDeviceClassParseData` reports its position, throttle, brake and clutch through the steering-wheel device class. By default it presents itself as a Fanatec direct-drive base (`0eb7:0e05`), which GT Sport drives through its Fanatec SDK; it can present itself as a Logitech G29 (`046d:c24f`) instead, which GT Sport drives through its `logiWheel.prx`. The wheel's mapped buttons also reach player 1's ordinary pad, so menus can be used with it.
+The wheel is reported to the game as a native steering wheel: `scePadOpenExt` opens it, `scePadReadExt`/`scePadReadStateExt` read it, and `scePadDeviceClassParseData` reports its position, throttle, brake and clutch through the steering-wheel device class. By default it presents itself as a Fanatec Podium (`0eb7:0e05`), which GT Sport drives through its Fanatec SDK; it can present itself as a Logitech G29 (`046d:c24f`) instead, which GT Sport drives through its `logiWheel.prx`. The wheel's mapped buttons also reach player 1's ordinary pad, so menus can be used with it.
 
 Without any configuration:
 
@@ -123,7 +123,7 @@ Optional, beside the game executable, with `Key = Value` lines:
 | `PedalMax` | 65535 | Pedal value reported at full press. |
 | `PedalDeadzone` | 2 | Percent of pedal travel ignored at the released end (0-20), so a noisy pedal rests at 0. |
 | `AngleUnit` | `deg` | Unit of the reported steering angle (`deg` or `rad`). |
-| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec direct-drive base, `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite; GT7 1.73 only: `346e:0004` a MOZA. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
+| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec Podium (DD1, DD2), `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite; GT7 1.73 only: `346e:0004` a MOZA. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
 | `Capability` | 0 | Steering-wheel capability bits reported to the game. |
 | `FfbGain` | 100 | Force feedback strength in percent (0-200). |
 | `FfbInvert` | 0 | 1 reverses the direction of constant forces. |

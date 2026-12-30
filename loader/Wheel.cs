@@ -49,7 +49,7 @@ namespace RyGT
 
         // FEAT-RT-031: the models the game can be told it has (wheel settings "Present"); the game
         // uses that model's own force feedback driver and button layout.
-        public static readonly string[] PresentNames = { "Fanatec direct drive", "Logitech G29", "Thrustmaster T300RS (experimental)",
+        public static readonly string[] PresentNames = { "Fanatec Podium", "Logitech G29", "Thrustmaster T300RS (experimental)",
                                                          "Fanatec GT DD Pro (vibration)", "Fanatec CSL Elite", "MOZA (experimental)" };
         internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d", "0eb7:0e07", "0eb7:0e04", "346e:0004" };
         // FEAT-RT-177: only GT7 1.73 has it, so it is offered there alone.
@@ -64,7 +64,7 @@ namespace RyGT
         internal const string T300ModeHint = "For the T300RS profile, keep the physical wheel in PS3/PC mode.";
 
         // FEAT-RT-176: the model that suits the picked wheel. A Logitech and a T300RS are what they are, so the game's buttons
-        // are theirs (RyGT #424). Every other wheel is a Fanatec direct drive base, which gets the game's finest force
+        // are theirs (RyGT #424). Every other wheel is a Fanatec Podium, which gets the game's finest force
         // (16 bits; 8 for the G29). libScePad's and SDL's lists of these wheels.
         static readonly int[] LogitechWheels =
         {

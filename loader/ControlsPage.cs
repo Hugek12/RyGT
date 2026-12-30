@@ -1974,8 +1974,8 @@ namespace RyGT
                 (wheel.Present == 0 ? " The game gives a Fanatec base its finest force, so every make without a profile of its own gets this one."
                                     : " The game uses its own " + (wheel.Present == 1 ? "Logitech" : "Thrustmaster") + " force feedback and button layout.");
             if (wheel.Present == 2) note += " " + Wheel.T300ModeHint;
-            if (wheel.Present == Wheel.PresentGtDdPro) note = "The same fine force as a Fanatec direct drive base, with the game's own vibration on top (the Vibration slider) and the button page of a GT DD Pro. It works with any wheel that has force feedback. Changes count at the next game start.";
-            if (wheel.Present == Wheel.PresentCslElite) note = "The same force as a Fanatec direct drive base, with the button page of a CSL Elite. Changes count at the next game start.";
+            if (wheel.Present == Wheel.PresentGtDdPro) note = "The same fine force as a Fanatec Podium, with the game's own vibration on top (the Vibration slider) and the button page of a GT DD Pro. It works with any wheel that has force feedback. Changes count at the next game start.";
+            if (wheel.Present == Wheel.PresentCslElite) note = "The same force as a Fanatec Podium, with the button page of a CSL Elite. Changes count at the next game start.";
             if (wheel.Present == Wheel.PresentMoza) note = "The game drives your wheel as a MOZA base. It works with any wheel that has force feedback. Changes count at the next game start.";
             if (presentNote.Text != note) presentNote.Text = note;
         }
