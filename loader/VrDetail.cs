@@ -13,6 +13,25 @@ namespace RyGT
 {
     static class VrDetail
     {
+        /// FEAT-GT7-1282: 1 plays in the headset, anything else on the monitor (Common::VrAsked).
+        public const string Headset = "SHADGT_VR";
+        public static bool ReadVr(IEnumerable<EnvVar> env)
+        {
+            bool vr = false;
+            foreach (EnvVar entry in env)
+                if (entry.Enabled && entry.Name == Headset) vr = (entry.Value ?? "").StartsWith("1", StringComparison.Ordinal);
+            return vr;
+        }
+        /// Whether the renderer has the OpenXR loader in it (RYGT_OPENXR_SDK); null: it can't be read. Without the loader
+        /// SHADGT_VR=1 shows nothing in the headset, and the paths that ask Common::VrAsked still leave the monitor's.
+        public static bool? RendererHasVr(string root)
+        {
+            string file = Path.Combine(root, SwitchWalker.RendererFile);
+            try { using (File.OpenRead(file)) { } }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            return App0Layout.FileContains(file, "XR_RUNTIME_JSON\0");
+        }
         public const string Cars = "SHADGT_VR_CAR_LOD", Scenery = "SHADGT_VR_EVEN_DETAIL";
         /// FEAT-GT7-938: made-up pictures where the game's own come too late (PERF-GT7-930).
         public const string Fill = "SHADGT_VR_FILL";
@@ -217,6 +236,36 @@ namespace RyGT
 
     partial class LoaderForm
     {
+        /// FEAT-GT7-1282: VR or the monitor, on GT7's Display page.
+        void AddVrSwitch(TableLayoutPanel page, TableLayoutPanel panel)
+        {
+            var where = new Segmented("MONITOR", "VR") { Name = "PlayOn", AccessibleName = "Play in VR or on the monitor" };
+            panel.Controls.Add(new SettingRow("Play on", where) { NoLine = true });
+            var hint = Hint(VrDetail.RendererHasVr(state.RootOf(GameKind.GT7)) == false
+                ? "The installed renderer was built without VR (OpenXR). Leave this on Monitor: VR would show nothing in the headset and turns off some of the monitor's speed-ups."
+                : "VR: races in the headset with head tracking, the menus on a flat screen in front of you. Start the headset's software first. " +
+                  "More for the headset is on the Graphics page.");
+            hint.Name = "PlayOnHint";
+            panel.Controls.Add(hint);
+            bool reading = false;
+            Action read = delegate
+            {
+                reading = true;
+                try { where.SelectedIndex = VrDetail.ReadVr(SettingsOf(GameKind.GT7).Env) ? 1 : 0; }
+                finally { reading = false; }
+            };
+            read();
+            page.VisibleChanged += delegate { if (page.Visible) read(); }; // the Advanced page may have changed it
+            where.SelectedIndexChanged += delegate
+            {
+                if (reading) return;
+                var s = SettingsOf(GameKind.GT7);
+                VrDetail.Write(s.Env, VrDetail.Headset, where.SelectedIndex == 1 ? "1" : "0");
+                try { s.Save(); }
+                catch (Exception e) { MessageBox.Show(this, "Could not save the setting: " + e.Message); }
+            };
+        }
+
         void BuildVrDetail(TableLayoutPanel graphicsPage)
         {
             var vr = Section(graphicsPage, "VR headset");
