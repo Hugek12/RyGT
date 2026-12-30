@@ -767,7 +767,7 @@ namespace RyGT
             row.Controls.Add(label);
             row.Controls.Add(renderer);
             panel.Controls.Add(row);
-            panel.Controls.Add(Hint("Multithreaded: in races three processor threads draw the long parts of a picture together instead of one. NVIDIA cards only, and not while the UI is drawn at screen resolution. " + RendererThreads.Advice(RendererThreads.Cores()).TrimEnd()));
+            panel.Controls.Add(Hint("Multithreaded: in races three processor threads draw the long parts of a picture together instead of one. NVIDIA cards only, and not while the UI is drawn at screen resolution. " + RendererThreads.Advice));
         }
 
 

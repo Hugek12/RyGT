@@ -1928,9 +1928,7 @@ namespace RyGT
             Check(RendererThreads.Chosen(new[] { threads("3", true), threads("1", true) }) == false, "Renderer: the last one counts, as for the game");
             int cores = RendererThreads.Cores();
             Check(cores >= 1 && cores <= Environment.ProcessorCount, "Renderer: the processor's cores are counted (" + cores + " of " + Environment.ProcessorCount + " threads)");
-            Check(RendererThreads.Advice(6).StartsWith("Not advised here: your processor has 6 cores") && RendererThreads.Advice(4).Contains("has 4 cores") &&
-                  !RendererThreads.Advice(8).Contains("here") && !RendererThreads.Advice(0).Contains("here") && RendererThreads.Advice(8).Contains("6 cores or fewer"),
-                  "Renderer: several threads are advised against with 6 cores or fewer");
+            Check(RendererThreads.Advice.Contains("6 cores or fewer"), "Renderer: several threads are advised against with 6 cores or fewer");
             var headset = new[] { new EnvVar { Enabled = true, Name = VrDetail.Headset, Value = "1" } };
             Check(RendererThreads.Default(true, 8, new EnvVar[0]) == RendererThreads.SeveralByDefault && !RendererThreads.Default(true, 6, new EnvVar[0]) && !RendererThreads.Default(true, 0, new EnvVar[0]) && !RendererThreads.Default(false, 8, new EnvVar[0]) && !RendererThreads.Default(true, 8, headset),
                   "Renderer: several by default at most with an NVIDIA card, on a monitor and with more than 6 cores");

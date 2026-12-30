@@ -22,13 +22,8 @@ namespace RyGT
         /// about 50 to 30 fps when one renderer thread took a core for itself (FIX-GT7-165, rygt7 issue 41).
         public const int FewCores = 6;
 
-        /// The sentence for it in both games' lists; cores = 0: they could not be counted.
-        public static string Advice(int cores)
-        {
-            return cores > 0 && cores <= FewCores
-                ? "Not advised here: your processor has " + cores + (cores == 1 ? " core" : " cores") + ", and the game already fills them; Native is likely faster. "
-                : "Not advised with a processor of " + FewCores + " cores or fewer, which the game already fills. ";
-        }
+        /// The sentence for it in both games' lists.
+        public static readonly string Advice = "Not advised with a processor of " + FewCores + " cores or fewer, which the game already fills.";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetLogicalProcessorInformationEx(int relationship, IntPtr buffer, ref uint length);
@@ -110,7 +105,7 @@ namespace RyGT
             panel.Controls.Add(new SettingRow("Renderer", renderer) { NoLine = true });
             var hint = Hint("Multithreaded: three processor threads draw the long parts of a picture together instead of one, for more pictures a second in races with many cars. " +
                             (nvidia ? "NVIDIA cards only, on a monitor; in a headset the game runs as with Native. " : "It needs an NVIDIA card: with this one the game runs as with Native. ") +
-                            RendererThreads.Advice(cores) + "Takes effect when the game starts.");
+                            RendererThreads.Advice + " Takes effect when the game starts.");
             hint.Name = "RendererThreadsHint";
             panel.Controls.Add(hint);
             bool reading = false;
