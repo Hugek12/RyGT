@@ -5,6 +5,7 @@ log and the existing documentation.
 
 ## Unreleased
 
+* PERF-SGT-571: GT7 on AMD cards uses the card's compute queues beside its graphics queue, as on NVIDIA and Intel Arc (with bindless). A Radeon 610M ran GT7 with them for over an hour without losing the card. `SHADGT_ASYNC_COMPUTE=0` and `SHADGT_VR_PARTICLE_QUEUE=0` bring back what was before.
 * PERF-SGT-566: GT7 on Intel Arc uses the card's compute queues beside its graphics queue, as on NVIDIA. On an RTX 4070 taken for an Arc A750, a frame on a wet Tsukuba took 9 ms instead of 15, and far fewer frames came late. The game's draws are recorded into a list of their own there now, which one of the queues needs. `SHADGT_ASYNC_COMPUTE=0`, `SHADGT_VR_PARTICLE_QUEUE=0` and `SHADGT_INTEL_MAIN_LIST=1` bring back what was before.
 * PERF-SGT-559: `PictureSet` caching in the native renderer now also records texture sets whose lookup range extends past the bound image (or exceeds `MaxIndexedSize`), invalidating those sets strictly whenever the image registry generation changes. `SHADGT_PICTURE_SET_EXTENDED=0` turns it off.
 * PERF-SGT-557: the native renderer no longer hashes every guest page in `BufferCache::NoteCpuChange()` until `BufferCache` has recorded at least one GPU write, avoiding CPU spikes and hash-table growth on large guest unmaps while preserving writer-order tracking if legacy GPU writes occur later.
