@@ -9,6 +9,9 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on
+  the About page turn it on, as Android's developer options; the switch under Logging is gone. Who had the page showing
+  keeps it. About > Developer mode turns it off again.
 * The Rig page is now called "Wheel & Pedals", in the menu and on the page: not everyone knew what a rig is.
 * FIX-RT-178: Detect switches "Invert" on by itself for a pedal that reads the middle of its range at first and goes down
   when pressed, as reported with Logitech G25 pedals. Until now that had to be done by hand. The jump such Logitech pedals
