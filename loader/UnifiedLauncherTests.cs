@@ -1490,15 +1490,25 @@ namespace RyGT
             Check(gt7.Present == 2, "A T300RS is one to the game");
             gt7.Choose("044f:b696");
             Check(gt7.Present == 0, "Another Thrustmaster is not");
-            // FEAT-RT-177: MOZA is the player's own choice, and only 1.73 has it
+            // FEAT-RT-177: a MOZA is one to GT7 1.73, which alone knows them
+            Check(!gt7.MozaOffered, "Without 1.73 there is no MOZA");
             gt7.Choose("346e:0002");
-            Check(gt7.Present == 0, "A MOZA is a Fanatec base to the game until the player says otherwise");
-            gt7.Present = Wheel.PresentMoza;
+            Check(gt7.Present == 0 && gt7.Vibration == 200, "A MOZA is a Fanatec base to a game that does not know it");
+            gt7.MozaOffered = true;
+            gt7.Choose("36e6:4010");
+            Check(gt7.Present == 0 && gt7.Vibration == 0, "No vibration stream for a wheel that is no MOZA");
+            gt7.Choose("346e:0002");
+            Check(gt7.Present == Wheel.PresentMoza && gt7.Vibration == 200, "Picking a MOZA sets its profile and vibration");
+            gt7.Vibration = 120;
             gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Vibration == 120, "The player's own vibration stays");
+            File.WriteAllLines(Wheel.SettingsPath(folder, GameInfo.GT7), File.ReadAllLines(Wheel.SettingsPath(folder, GameInfo.GT7)).Where(l => !l.StartsWith("FfbVibration")).ToArray());
+            Check(new Wheel(folder, GameInfo.GT7).Vibration == 200, "A file from before the setting: a MOZA gets its vibration");
             Check(new Wheel(folder, GameInfo.GT7).Present == Wheel.PresentMoza, "The MOZA setting is saved");
             Check(Wheel.PresentNamesFor(false).Length == Wheel.PresentMoza && Wheel.PresentNamesFor(true).Length == Wheel.PresentIds.Length, "MOZA is offered only where the game has it");
             Check(!Gt7Update173.Installed(folder), "A folder without a set up GT7 is not 1.73");
             gt7.Choose("046d:c24f");
+            Check(gt7.Present == 1 && gt7.Vibration == 0, "From a MOZA to a Logitech: its own profile, no vibration stream");
             gt7.Present = 0;
             gt7.Save();
             Check(new Wheel(folder, GameInfo.GT7).Present == 0, "What the player sets after picking stays");

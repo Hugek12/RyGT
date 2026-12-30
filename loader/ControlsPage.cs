@@ -1116,13 +1116,11 @@ namespace RyGT
         DateTime listenUntil;
         readonly List<string> keyQueue = new List<string>();
 
-        readonly string root;
         static readonly string[] StickKeys = { "_x_minus", "_x_plus", "_y_minus", "_y_plus" };
         static readonly string[] StickKeyNames = { "Left", "Right", "Up", "Down" };
 
         public ControlsPage(string root, GameInfo game, Func<string, string, int, int> readInt, Action<string, string, object> write, Action openPorts, bool rig = false, Control programs = null)
         {
-            this.root = root;
             this.rig = rig;
             this.programs = programs;
             this.readInt = readInt;
@@ -1920,8 +1918,9 @@ namespace RyGT
                 to.Controls.Add(new SettingRow("Smoothing", WheelSlider(0, 100, 1, "%", () => wheel.Smoothing, v => wheel.Smoothing = v)));
                 to.Controls.Add(Note("Joins the steps in the game's force. Higher is smoother but a little later: 50% adds about a hundredth of a second."));
                 // FEAT-RT-177: the MOZA bridge's vibration stream gain; 200% is the tuned default.
-                to.Controls.Add(new SettingRow("Vibration", WheelSlider(0, 400, 1, "%", () => wheel.Vibration, v => wheel.Vibration = v)));
-                to.Controls.Add(Note("MOZA with GT7 1.73: strength of the game's vibration stream. 200% is the default; 0 turns it off."));
+                vibration = WheelSlider(0, 400, 1, "%", () => wheel.Vibration, v => wheel.Vibration = v);
+                to.Controls.Add(new SettingRow("Vibration", vibration));
+                to.Controls.Add(Note("MOZA with GT7 1.73: strength of the game's vibration stream. 0 turns it off. Set for you when you pick your wheel: 200% for a MOZA, 0% for any other."));
                 // FEAT-GT7-1102: worked out from the car's motion (ryty_wheel_feel.h)
                 to.Controls.Add(new SettingRow("Grip feel", WheelSlider(0, 100, 5, "%", () => wheel.Feel, v => wheel.Feel = v)));
                 to.Controls.Add(Note("Lets you feel the limit coming. Rear about to slide: the wheel pulls into the slide. Front out of grip: it goes light. 0% is the game's force alone. Smoothing and Grip feel need \"Game sees\" on a Fanatec wheel; the force sliders then also work during a race."));
@@ -1934,7 +1933,7 @@ namespace RyGT
             to.Controls.Add(Note("Only for a wheel whose force stops now and then, such as the Simagic Alpha Mini: starts it again 20 times a second. On other wheels the force can feel rougher with it."));
             to.Controls.Add(new Heading("Compatibility"));
             present = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 150, DropDownWidth = 260 };
-            bool moza = game.TitleId == GameInfo.GT7.TitleId && Gt7Update173.Installed(root);
+            bool moza = wheel.MozaOffered;
             if (!moza && wheel.Present == Wheel.PresentMoza) { wheel.Present = 0; Try(() => wheel.Save()); } // from 1.73 back to 1.71: no wheel at all otherwise
             present.Items.AddRange(Wheel.PresentNamesFor(moza));
             present.SelectedIndex = Math.Max(0, Math.Min(present.Items.Count - 1, wheel.Present));
@@ -1950,16 +1949,16 @@ namespace RyGT
         }
 
         ComboBox present;
+        Slider vibration; // GT7 only
         Label presentNote;
 
-        /// The model follows the picked wheel; the note says what suits the one that is used.
-        void ShowPresent(Wheel.Device used)
+        /// The model follows the picked wheel; the note says what the chosen one means.
+        void ShowPresent()
         {
             if (!present.DroppedDown && present.SelectedIndex != wheel.Present) present.SelectedIndex = wheel.Present;
-            int suits = Wheel.PresentFor(wheel.Choice.Length > 0 ? wheel.Choice : used != null ? used.Id : "");
-            string note = suits != wheel.Present ? "For your wheel, " + Wheel.PresentNames[suits] + " fits best. Picking your wheel at the top sets it."
-                : "Set for you when you pick your wheel." + (suits == 0 ? " The game gives a Fanatec base its finest force, so every make without a profile of its own gets this one."
-                                                             : " The game's button layout is then your wheel's own.");
+            string note = "Set for you when you pick your wheel." +
+                (wheel.Present == 0 ? " The game gives a Fanatec base its finest force, so every make without a profile of its own gets this one."
+                                    : " The game uses its own " + (wheel.Present == 1 ? "Logitech" : "Thrustmaster") + " force feedback and button layout.");
             if (wheel.Present == 2) note += " " + Wheel.T300ModeHint;
             if (wheel.Present == Wheel.PresentMoza) note = "The game drives your wheel as a MOZA base. It works with any wheel that has force feedback. Changes count at the next game start.";
             if (presentNote.Text != note) presentNote.Text = note;
@@ -2021,8 +2020,10 @@ namespace RyGT
             picker.Box.SelectedIndexChanged += delegate
             {
                 if (fillingPicker || picker.Box.SelectedIndex < 0) return;
+                if (picker.Ids[picker.Box.SelectedIndex].Length == 0) return; // "Pick your ..." is no device
                 StopListening();
                 wheel.Choose(role, picker.Ids[picker.Box.SelectedIndex]);
+                if (vibration != null) vibration.Value = wheel.Vibration;
                 SaveWheel();
                 Fill();
             };
@@ -2037,8 +2038,14 @@ namespace RyGT
         {
             if (picker.Box.DroppedDown) return;
             var choice = wheel.ChoiceOf(picker.Role);
-            var ids = new List<string> { "" };
-            var names = new List<string> { picker.Role == Wheel.Role.Shifter ? "Any device" : "Automatic" };
+            // Until something is picked the list says so; after that there are only devices in it.
+            var ids = new List<string>();
+            var names = new List<string>();
+            if (choice.Length == 0)
+            {
+                ids.Add("");
+                names.Add(picker.Role == Wheel.Role.Device ? "Pick your wheel" : picker.Role == Wheel.Role.Pedals ? "Pick your pedals" : "Pick your shifter");
+            }
             foreach (var device in found)
             {
                 if (device.Id.Length == 0 || ids.Contains(device.Id)) continue;
@@ -2070,12 +2077,12 @@ namespace RyGT
             switch (role)
             {
                 case Wheel.Role.Device:
-                    if (choice.Length == 0) return "No force feedback, or it goes to the wrong device? Pick your wheel base here. If it is not in the list, switch it to PC mode: in Xbox mode Windows takes it for a gamepad, without force feedback.";
+                    if (choice.Length == 0) return "Pick your wheel base here: it sets the force feedback up for it. If it is not in the list, switch it to PC mode: in Xbox mode Windows takes it for a gamepad, without force feedback.";
                     return picked != null && !picked.Haptic
                         ? "Windows reports no force feedback for this device, so it can only steer. Install its driver, or pick another one."
                         : Saved;
                 case Wheel.Role.Pedals:
-                    return choice.Length == 0 ? "Looks for pedals on the wheel first, then on other devices. Pick yours if it takes the wrong ones."
+                    return choice.Length == 0 ? "Pick your pedals, then use Detect all once. Pedals plugged into the wheel base: pick the base."
                         : Saved + " Press each pedal: if the wrong one fills, use Detect all.";
                 default:
                     return choice.Length == 0 ? "Pick your shifter, then use Detect all once." : Saved + " Use Detect all once to set its gears.";
@@ -2105,7 +2112,7 @@ namespace RyGT
             pill.Show(primary != null, primary != null ? primary.Name : Tab == 3 ? "No pedals found" : Tab == 4 ? "No shifter picked" : "No wheel found",
                       primary != null ? (Tab != 2 ? "Connected" : primary.IsWheel ? "Wheel connected" : "Joystick connected") : wheel.Paused ? "Paused while the game runs" : wheel.Probing ? "Plug it in and start its software" : "Probe not running");
             foreach (var picker in pickers) FillPicker(picker, found);
-            if (Tab == 2) ShowPresent(primary);
+            if (Tab == 2) ShowPresent();
             if (rawInput.Text != raw) rawInput.Text = raw.Length > 0 ? raw : "Nothing yet.";
             // The drawn wheel turns as far as yours (half the rotation each way).
             wheelView.WheelAngle = steering * wheel.Rotation;

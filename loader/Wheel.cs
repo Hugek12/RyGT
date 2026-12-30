@@ -65,9 +65,13 @@ namespace RyGT
         };
         static readonly int[] T300Wheels = { 0xb66d, 0xb66e, 0xb66f };
 
-        internal static int PresentFor(string id)
+        internal static bool IsMoza(string id) { return (id ?? "").StartsWith("346e:"); }
+
+        /// A MOZA is one to the game where the game knows them (`moza`: GT7 1.73), a Fanatec base elsewhere.
+        internal static int PresentFor(string id, bool moza)
         {
             if (string.IsNullOrEmpty(id)) return 0;
+            if (IsMoza(id)) return moza ? PresentMoza : 0;
             int product = int.Parse(id.Substring(5), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
             return id.StartsWith("046d:") && LogitechWheels.Contains(product) ? 1 : id.StartsWith("044f:") && T300Wheels.Contains(product) ? 2 : 0;
         }
@@ -143,13 +147,18 @@ namespace RyGT
         }
 
         // ryty-wheel.ini's settings.
-        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, Vibration = 200, Feel = 0, PedalDeadzone = 2, Present;
+        public int Rotation = 900, Gain = 100, Damping = 10, Detail = 0, Smoothing = 50, Vibration, Feel = 0, PedalDeadzone = 2, Present;
         public bool InvertForces, PadIsWheel, RestartForce, MenuSpring;
 
         /// FEAT-RT-176: what a device can be picked as; also the settings' names in ryty-wheel.ini.
         public enum Role { Device, Pedals, Shifter }
         readonly string[] choices = { "", "", "" };
-        bool loading; // the file's own "Present" counts
+        bool loading; // the file's own "Present" and vibration count
+
+        /// FEAT-RT-177: this game has its own MOZA support (GT7 1.73).
+        internal bool MozaOffered;
+        /// The strength of the game's vibration stream that suits a wheel: only a MOZA is made for it.
+        internal static int VibrationFor(string id) { return IsMoza(id) ? 200 : 0; }
 
         /// The device the player picked, as its USB vendor:product; "" is automatic. Any wheel with force feedback in
         /// Windows works this way, without its name in RyGT's list.
@@ -195,7 +204,8 @@ namespace RyGT
                 if (role == Role.Device && !loading)
                 {
                     var now = Primary();
-                    if (Choice.Length > 0 || now != null) Present = PresentFor(Choice.Length > 0 ? Choice : now.Id);
+                    if (Choice.Length > 0 || now != null) Present = PresentFor(Choice.Length > 0 ? Choice : now.Id, MozaOffered);
+                    if (Choice.Length > 0) Vibration = VibrationFor(Choice);
                 }
                 var picked = role == Role.Device ? null : Picked(role);
                 if (picked == null) return;
@@ -289,6 +299,7 @@ namespace RyGT
         {
             inputPath = Path.Combine(root, "ryty-input.ini");
             wheelPath = SettingsPath(root, game);
+            MozaOffered = game.TitleId == GameInfo.GT7.TitleId && Gt7Update173.Installed(root);
             probePath = Path.Combine(root, "tools", "ryty-wheel-probe.exe");
             if (!File.Exists(probePath)) probePath = Path.Combine(root, "ryty-wheel-probe.exe");
             Load();
@@ -641,7 +652,7 @@ namespace RyGT
                         var row = detecting;
                         bool pedal = IsPedal(row.Action);
                         // FIX-RT-178: a Logitech's pedals read the middle until one is touched, then all jump up to where they rest.
-                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && PresentFor(device.Id) == 1) continue;
+                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && PresentFor(device.Id, false) == 1) continue;
                         int rest = axis < device.Rest.Length ? device.Rest[axis] : start[axis];
                         Assign(device, "JOYAXIS:" + axis);
                         // The game reads a pedal that rests in the middle upwards, unless it is reversed.
@@ -828,6 +839,8 @@ namespace RyGT
                 if (index < 0 && text.Trim().StartsWith("0eb7", StringComparison.OrdinalIgnoreCase)) index = 0;
                 if (index >= 0) Present = index;
             }
+            // A file from before this setting.
+            if (!settings.ContainsKey("ffbvibration")) Vibration = Present == PresentMoza ? 200 : VibrationFor(Choice);
         }
 
         Dictionary<string, string> ReadWheelSettings()

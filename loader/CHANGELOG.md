@@ -41,7 +41,7 @@ release here and `Version.cs` disagree.
   controller and the keyboard, and GT7's belts, seat, SimHub and Simucube settings are on the Rig page's last tab.
   * "My wheel is", "My pedals are" and "My shifter is": pick the device from a list of what is connected, when it gets no
     force feedback (RyGT does not know it), when the force goes to another device, or when the wrong pedals are used.
-    Automatic, as before, is the default. Saved for each game.
+    Saved for each game.
   * Detect all asks for each pedal, or each gear, in turn. What the game maps by itself is shown, marked as automatic.
     What to press or turn now is shown larger, in yellow, on the Controls page too.
   * The pedals' deadzone has a slider, and "Fix a force that drops out" starts the force again for wheels that stop it.
@@ -49,6 +49,10 @@ release here and `Version.cs` disagree.
     every other wheel. You can still change it. "Pad reports as the wheel", a test
     switch that takes the game's forces away, is now "Gamepad stands in for the wheel": only shown where it is on, with what
     it does, to turn it off.
+* FEAT-RT-191: picking a MOZA sets "Game sees" to MOZA (GT7 1.73) and Vibration to 200%; any other wheel sets Vibration to 0%.
+  "Automatic" and "Any device" are gone from the lists of wheels, pedals and shifters: until you pick a device they say
+  "Pick your wheel", "Pick your pedals" or "Pick your shifter". "Game sees" no longer calls Fanatec the better choice
+  while Logitech or Thrustmaster is set.
 * FEAT-RT-177: "Game sees" on GT7's Rig page has MOZA (experimental) with GT7 1.73: the game drives the wheel through its own
   MOZA support, with any wheel that has force feedback. Its stream of vibrations, and its spring, damper and friction
   effects, are played; without a spring from the game the wheel keeps its centering spring. The vibration stream is
