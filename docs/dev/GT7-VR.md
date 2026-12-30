@@ -68,8 +68,9 @@ The second eye's interface surface is gone too: the interface's drawing context 
 
 ## The headset (FEAT-GT7-300)
 
-`renderer/ryty_gpu/ryty_vr.cpp`, off unless `SHADGT_VR=1`, built only with
-`-DRYGT_OPENXR_SDK=<OpenXR-SDK source>` (release 1.1.65 used). How it works:
+`renderer/ryty_gpu/ryty_vr.cpp`, off unless `SHADGT_VR=1`, built with the OpenXR SDK in
+`renderer/externals/openxr-sdk` (release 1.1.65; `-DRYGT_OPENXR_SDK=<folder>` takes another one,
+an empty value builds without VR). How it works:
 
 - **Pose**: the getter `0x3456bf0` is hooked and answers OpenXR's head and eye poses; the hook also
   writes the field of view tangents (`0x640c1b0`, `0x640c1c0`) and their half height (`0x640c1d0`),
