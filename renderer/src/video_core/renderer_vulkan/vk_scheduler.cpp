@@ -1075,10 +1075,15 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
         }
 
         // PERF-GT7-313: GT7 waits for several answers in a row; asleep, this thread tells each a little late.
-        static const s64 spin_us = [] {
+        static const s64 asked_us = [] {
             const char* env = std::getenv("SHADGT_ANSWER_SPIN_US");
             return env && *env ? std::clamp<s64>(std::atoll(env), 0, 5000) : s64{0};
         }();
+#ifdef RYGT_SLOW_TURNS
+        const s64 spin_us = AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::AnswerPoll) ? 1000 : asked_us;
+#else
+        const s64 spin_us = asked_us;
+#endif
         if (spin_us > 0 && !work_semaphore.IsFree(op.gpu_tick)) {
             const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds{spin_us};
             do {

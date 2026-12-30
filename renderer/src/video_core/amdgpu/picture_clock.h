@@ -12,7 +12,10 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <cstdlib>
 #include <mutex>
+#include <string>
+#include <vector>
 #include <intrin.h>
 #include <windows.h>
 #include "common/types.h"
@@ -130,8 +133,80 @@ inline void CardDone() {
     g_drawing.pop_front();
 }
 
+// The answers GT7's jobs get from the card's compute queues while they build a picture, by queue: from the call to the command thread, from
+// there to the recorder, from there until the label is written. While the event Local\\RytyAnswersLog exists each one is noted, and written to
+// RYTY_ANSWERS_LOG=<path><number>.bin when it is gone: that is for a recording of thread switches beside it.
+struct Answer {
+    Clock::time_point rung{}, decoded{}, recorded{};
+    u32 queue{}, lane{};
+};
+struct Noted {
+    s64 rung, decoded, recorded, told; ///< ns of the steady clock
+    u32 queue, lane, thread, turn;
+};
+struct AnswerSum {
+    std::atomic<u64> count{}, to_decoder{}, to_recorder{}, to_told{};
+};
+inline std::array<std::array<AnswerSum, 16>, SlowTurns::Count> g_answer_sums{};
+inline std::array<Answer, 8192> g_answers{};
+inline std::atomic<u64> g_answer_number{};
+inline std::mutex g_rung_mutex, g_noted_mutex;
+inline std::array<std::deque<Clock::time_point>, 64> g_rung{};
+inline std::array<Clock::time_point, 64> g_rung_now{}; ///< (command thread) of the call being decoded, by queue
+inline std::atomic<bool> g_noting{};
+inline std::vector<Noted> g_noted;
+
+[[gnu::noinline]] inline void Rung(u32 queue) noexcept {
+    std::scoped_lock lock{g_rung_mutex};
+    g_rung[queue & 63].push_back(Clock::now());
+}
+[[gnu::noinline]] inline void TakesUp(u32 queue) noexcept {
+    std::scoped_lock lock{g_rung_mutex};
+    auto& calls = g_rung[queue & 63];
+    g_rung_now[queue & 63] = calls.empty() ? Clock::time_point{} : calls.front();
+    if (!calls.empty()) calls.pop_front();
+}
+[[gnu::noinline]] inline u64 NewAnswer(u32 queue, u32 lane) noexcept {
+    const u64 number = g_answer_number.fetch_add(1, std::memory_order_relaxed) + 1;
+    g_answers[number % g_answers.size()] = {.rung = g_rung_now[queue & 63], .decoded = Clock::now(), .recorded = {}, .queue = queue, .lane = lane};
+    return number;
+}
+[[gnu::noinline]] inline void AnswerRecorded(u64 number) noexcept { g_answers[number % g_answers.size()].recorded = Clock::now(); }
+[[gnu::noinline]] inline void AnswerTold(u64 number) noexcept {
+    const Answer answer = g_answers[number % g_answers.size()];
+    if (answer.rung == Clock::time_point{} || answer.recorded < answer.decoded) return;
+    const auto now = Clock::now();
+    const auto ns = [](Clock::duration time) { return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(time).count()); };
+    if (now - answer.rung < std::chrono::milliseconds{200}) {
+        auto& sum = g_answer_sums[Turn()][answer.queue & 15];
+        sum.count.fetch_add(1, std::memory_order_relaxed);
+        sum.to_decoder.fetch_add(ns(answer.decoded - answer.rung), std::memory_order_relaxed);
+        sum.to_recorder.fetch_add(ns(answer.recorded - answer.decoded), std::memory_order_relaxed);
+        sum.to_told.fetch_add(ns(now - answer.recorded), std::memory_order_relaxed);
+    }
+    if (!g_noting.load(std::memory_order_relaxed)) return;
+    std::scoped_lock lock{g_noted_mutex};
+    g_noted.push_back({s64(ns(answer.rung.time_since_epoch())), s64(ns(answer.decoded.time_since_epoch())), s64(ns(answer.recorded.time_since_epoch())), s64(ns(now.time_since_epoch())), answer.queue, answer.lane,
+                       u32(GetCurrentThreadId()), Turn()});
+}
+[[gnu::noinline]] inline void LookWhetherToNote() {
+    static const char* const path = std::getenv("RYTY_ANSWERS_LOG");
+    if (!path) return;
+    const HANDLE wanted = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\RytyAnswersLog");
+    if (wanted) CloseHandle(wanted);
+    if (g_noting.exchange(wanted != nullptr) == (wanted != nullptr) || wanted) return;
+    std::vector<Noted> its;
+    {
+        std::scoped_lock lock{g_noted_mutex};
+        its.swap(g_noted);
+    }
+    static u32 number = 0;
+    if (std::FILE* const file = std::fopen((path + std::to_string(++number) + ".bin").c_str(), "wb")) std::fwrite(its.data(), sizeof(Noted), its.size(), file), std::fclose(file);
+}
+
 /// The refresh's thread, once a picture.
 inline void Tell() {
+    LookWhetherToNote();
     static Clock::time_point told = Clock::now();
     if (const auto now = Clock::now(); now - told < std::chrono::seconds{10}) return;
     else told = now;
@@ -144,6 +219,16 @@ inline void Tell() {
                              "a picture's way: handed in after %.2f, decoded after %.2f more, drawn after %.2f more\n",
                      SlowTurns::Names[turn], (unsigned long long)pictures, ms[Updates], ms[UpdateBusy], ms[UpdateLate] * 1e8, ms[Held], ms[Builds], ms[BuildBusy], ms[WaitsUpdate], ms[WaitsCard], ms[ToSubmit],
                      ms[ToDecoded], ms[ToDone]);
+        std::string answers;
+        for (u32 queue = 0; queue < 16; ++queue) {
+            auto& sum = g_answer_sums[turn][queue];
+            const double count = double(sum.count.exchange(0)), decoder = double(sum.to_decoder.exchange(0)), recorder = double(sum.to_recorder.exchange(0)), until = double(sum.to_told.exchange(0));
+            if (count < 0.4 * double(pictures)) continue;
+            char text[96];
+            std::snprintf(text, sizeof(text), "%s q%u %.1f: %.3f %.3f %.3f", answers.empty() ? "" : ";", queue, count / double(pictures), decoder / count / 1e6, recorder / count / 1e6, until / count / 1e6);
+            answers += text;
+        }
+        std::fprintf(stderr, "[answers] %s:%s\n", SlowTurns::Names[turn], answers.c_str());
     }
 }
 

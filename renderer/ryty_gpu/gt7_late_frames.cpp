@@ -275,6 +275,7 @@ u64 PS4_SYSV_ABI BuildHook(void* loop, void* entry) {
             }
         }
     }
+    if (g.ahead.load(std::memory_order_relaxed)) SLOW_TURN(GameBuild); // (behind the wait: the build itself begins later)
     return g.build(loop, entry);
 }
 

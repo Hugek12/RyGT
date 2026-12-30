@@ -17,6 +17,7 @@
 #include "ryty_gpu/ryty_vr_times.h"
 #include "video_core/renderer_vulkan/second_queue.h"
 #include "video_core/renderer_vulkan/gpu_markers.h"
+#include "video_core/amdgpu/slow_turns.h"
 #include "video_core/renderer_vulkan/vk_async_compute.h"
 #include "video_core/renderer_vulkan/vk_command_stream.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -280,10 +281,15 @@ void AsyncCompute::Run(std::stop_token stop) {
             ops.pop();
         }
         // As Scheduler's priority thread (PERF-GT7-313): the game waits for several answers in a row.
-        static const s64 spin_us = [] {
+        static const s64 asked_us = [] {
             const char* env = std::getenv("SHADGT_ANSWER_SPIN_US");
             return env && *env ? std::clamp<s64>(std::atoll(env), 0, 5000) : s64{0};
         }();
+#ifdef RYGT_SLOW_TURNS
+        const s64 spin_us = AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::AnswerPoll) ? 1000 : asked_us;
+#else
+        const s64 spin_us = asked_us;
+#endif
         if (spin_us > 0 && !timeline.IsFree(op.value)) {
             const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds{spin_us};
             do {

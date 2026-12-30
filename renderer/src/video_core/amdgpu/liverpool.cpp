@@ -54,6 +54,7 @@
 #include "video_core/amdgpu/guest_dispatch.h"
 #include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
+#include "video_core/amdgpu/picture_clock.h"
 #include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_rewind.h"
@@ -665,9 +666,9 @@ void Liverpool::ChooseCullLane() {
         const char* lane = std::getenv("SHADGT_VR_FAST_LANE");
         return env && env[0] == '1' && !(lane && lane[0] == '0');
     }();
-    if (!asked || curr_qid <= 0 || curr_qid >= 32) return;
+    if (!(asked SLOW_TURN_OR(SlowTurns::Is(SlowTurns::CullAhead) || fast_cull != 0)) || curr_qid <= 0 || curr_qid >= 32) return;
     const bool wanted = u32(curr_qid) == Vulkan::AsyncCompute::cull_queue.load(std::memory_order_relaxed) && !early_fences_mode &&
-                        !draw_pipe->HasStage() && Vulkan::RytyVr::SceneRuns() && Vulkan::RytyVr::Ab::Side('f');
+                        !draw_pipe->HasStage() && Vulkan::RytyVr::SceneRuns() && Vulkan::RytyVr::Ab::Side('f') SLOW_TURN_AND(asked || SlowTurns::Is(SlowTurns::CullAhead));
     if (wanted && fast_cull != u32(curr_qid)) {
         fast_after = std::max(fast_after, draw_pipe->PushedJobs()); // not before what this queue left in the other lane
         fast_cull = curr_qid;
@@ -4710,6 +4711,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
     if (OnlyRain(acb)) {
         asc_lanes[(vqid + 1) & 63] = Vulkan::AsyncCompute::RainLane;
     }
+    if constexpr (!is_indirect) PICTURE_CLOCK(TakesUp(vqid + 1));
 
     struct IndirectPatch {
         const PM4Header* header;
@@ -5222,6 +5224,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const u64 release_number = ++releases;
             RYVR_TIME('k', release_number);
             RYVR_TIME('l', u64(vqid + 1) << 48 | release.Address<VAddr>());
+#elif defined(RYGT_SLOW_TURNS)
+            u64 release_number = 0;
 #else
             constexpr u64 release_number = 0;
 #endif
@@ -5245,6 +5249,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             } else if (release.Address<VAddr>() == asc_last_labels[(vqid + 1) & 63]) {
                 lane_now = 0;
             }
+#ifdef RYGT_SLOW_TURNS
+            release_number = PictureClock::NewAnswer(vqid + 1, u32(lane_now) | (draw_pipe && InFastLane() ? 256u : 0u));
+#endif
             // PERF-031: signaled in order behind the recorded work.
             RecordLabelWrite(
                 release.data_sel != DataSelect::GdsMemStore ? release.Address<VAddr>() : 0,
@@ -5252,6 +5259,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                 of_this_queue([this, release, pipe_id, release_number] {
                     const auto* release_mem = &release;
                     RYVR_TIME('j', release_number);
+                    PICTURE_CLOCK(AnswerRecorded(release_number));
                     const bool deferred =
                         rasterizer && release.data_sel != DataSelect::GdsMemStore &&
                         rasterizer->DeferFenceSignal(
@@ -5283,6 +5291,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                                 if (num_bytes != 0) {
                                     WriteDeferredFence(release.Address<void*>(), &value, num_bytes);
                                 }
+                                PICTURE_CLOCK(AnswerTold(release_number));
                                 if (release.int_sel != InterruptSelect::None) {
                                     Platform::IrqC::Instance()->Signal(
                                         static_cast<Platform::InterruptId>(pipe_id));
@@ -5294,6 +5303,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
                     if (deferred) {
                         return;
                     }
+                    PICTURE_CLOCK(AnswerTold(release_number));
                     if (rasterizer) {
                         rasterizer->OnFence(Vulkan::Rasterizer::DrainSource::AscReleaseMem);
                     }
@@ -5739,6 +5749,7 @@ void Liverpool::SubmitAsc(u32 gnm_vqid, std::span<const u32> acb) {
 
     const auto vqid = gnm_vqid - 1;
     NoteAscEpoch(); // PERF-095
+    PICTURE_CLOCK(Rung(gnm_vqid));
     const auto& task = ProcessCompute(acb, vqid);
     {
         std::scoped_lock lock{queue.m_access};

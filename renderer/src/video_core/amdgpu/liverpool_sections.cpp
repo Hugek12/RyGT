@@ -503,7 +503,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
 /// A job in the fast lane while a section is open. The main recorder looks at that lane between two jobs of its own only, so the section
 /// ends (SHADGT_RECORDERS_TEST: 64).
 void Liverpool::UrgentJob() noexcept {
-    if (sections && sections->open && (sections->test & 64) != 0) EndSection(SectionCut::Behind);
+    if (sections && sections->open && ((sections->test & 64) != 0 SLOW_TURN_OR(SlowTurns::EndsForAnswers()))) EndSection(SectionCut::Behind);
 }
 
 /// The graphics queue may stand still in the middle of a pass while the compute queues hand over their jobs. The main recorder
@@ -904,7 +904,7 @@ void Liverpool::RunSection(SectionSlot& slot) { // the main recorder: one job of
         };
         // SHADGT_RECORDERS_TEST: 128: a job the game waits for is not kept until all draws handed over are recorded. This recorder has the
         // rest of them alone then, and looks at the fast lane after each.
-        const bool let_past = (s.test & 128) != 0;
+        const bool let_past = (s.test & 128) != 0 SLOW_TURN_OR(SlowTurns::Is(SlowTurns::UrgentStops));
         while (auto* const chunk = section.TakeOrCut(stop, [&] { return let_past && draw_pipe->FastIsDue(); })) {
             if (looks != 0) Common::thread_waits.recorder_chunk.fetch_add(ticks_of(std::chrono::steady_clock::now() - since), std::memory_order_relaxed);
             draws += chunk->count;
