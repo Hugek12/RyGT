@@ -547,7 +547,7 @@ bool NativeRenderer::BindPlannedBuffers(const Shader::Info& stage, const AmdGpu:
                 kind = size <= small_bytes ? BufferArea::Small : BufferArea::Sized;
                 if (kind == BufferArea::Small && GpuWroteLately(frame, base, size)) {
 #ifdef RYGT_SLOW_TURNS
-                    if (AmdGpu::SlowTurns::Is(AmdGpu::SlowTurns::LookupsBefore)) {
+                    if (AmdGpu::SlowTurns::LookupsAsBefore()) {
                         kind = BufferArea::NoKind;
                         areas.Count(Native::MemoAreaOldWrote);
                         return false;

@@ -17,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, DrawsBefore, LookupsBefore, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes", "draws as before", "ranges looked up as before"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, DrawsBefore, LookupsBefore, BothBefore, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes", "draws as before", "ranges looked up as before", "draws and look-ups as before"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -34,7 +34,7 @@ inline u32 Asked() {
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
 /// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 535, 550 and 551. Numbers that were
 /// never compared: 9: a pass is long from 16 draws, not 32 (24 the last time, not 48); 10: 128 jobs ahead outside of long passes, not 256;
-/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: without FEAT-SGT-095 (with SHADGT_REPEAT_DRAWS=1); 14: without 580. Several, "8,9,11": each in its turn.
+/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: without FEAT-SGT-095 (with SHADGT_REPEAT_DRAWS=1); 14: without 580; 15: without either. Several, "8,9,11": each in its turn.
 struct Chosen {
     std::array<u32, 7> of{};
     u32 count = 0;
@@ -57,6 +57,8 @@ inline u32 Turns() { return Only().count != 0 ? Only().count + 1 : u32(Slowed); 
 inline bool Is(Stage stage) { return g_stage.load(std::memory_order_relaxed) == stage; }
 inline bool SeenAsBefore() { return g_stage.load(std::memory_order_relaxed) == SeenBefore; }
 inline bool JobsAsBefore() { return Is(JobsBefore) || Is(SmallBefore); }
+inline bool DrawsAsBefore() { return Is(DrawsBefore) || Is(BothBefore); }
+inline bool LookupsAsBefore() { return Is(LookupsBefore) || Is(BothBefore); }
 inline bool SmallAsBefore() { return g_stage.load(std::memory_order_relaxed) == SmallBefore; }
 inline u32 StageOf(u32 arm) { return arm != 0 && Only().count != 0 ? Only().of[arm - 1] : arm; }
 /// `units` of the stage's work are about to be done: its share of the time, going by how many a picture has. Its own thread's.
