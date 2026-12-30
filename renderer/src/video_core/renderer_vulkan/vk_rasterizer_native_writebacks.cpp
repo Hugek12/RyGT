@@ -56,6 +56,29 @@ static bool GtsCpuWritebackNow(const Native::ImageEntry* entry) {
            entry->info.guest_address >= InplaceFrom();
 }
 
+// FIX-GT7-372: a small picture in GT7's own heap (0xe0'0000'0000 and up) goes back in this submission, before the fence
+// the CPU waits for, as FIX-GTS-528 does in a fresh GT Sport game. The Car Viewer's neon backgrounds measure their light
+// this way: a 64x32 float picture drawn into a heap buffer, read once the GPU is done, and the buffer freed. Written back
+// at the frame's end, it landed in the freed block, over the heap's links, and the next allocation crashed
+// (Gran Turismo 7.exe+0x298d1a5, RyGT #489). SHADGT_GT7_CPU_WRITEBACK_NOW=0: as before.
+static bool Gt7CpuWritebackNow(const Native::ImageEntry* entry) {
+    static constinit Common::ReadOnce<bool> on_once;
+    const bool on = on_once([] {
+        const char* env = std::getenv("SHADGT_GT7_CPU_WRITEBACK_NOW");
+        return Common::IsGt7() && !(env && env[0] == '0');
+    });
+    if (!on || entry->info.guest_address < 0xe000000000ULL) {
+        return false;
+    }
+    static std::atomic<u64> count{};
+    if (const u64 n = count.fetch_add(1, std::memory_order_relaxed) + 1; n <= 8 || std::has_single_bit(n)) {
+        LOG_INFO(Render_Vulkan, "FIX-GT7-372: small picture {:#x} {}x{} {} goes back at once ({} so far)",
+                 entry->info.guest_address, entry->info.size.width, entry->info.size.height,
+                 vk::to_string(entry->info.pixel_format), n);
+    }
+    return true;
+}
+
 // PERF-GT7-044: NAT-112 writes a small picture back to guest memory once a frame, when the frame
 // ends, for the CPU to read (GT Sport's auto exposure), and not after every draw into it. GT7 draws
 // ~100 such pictures a frame: on its pre-race screens ~210 write-backs a frame, nearly all tiled (a
@@ -101,7 +124,7 @@ bool NativeRenderer::QueueWriteback(const Native::ImageEntry* entry) {
         return false;
     }
     NoteGpuWrite(frame, entry->info.guest_address, entry->info.guest_size); // PERF-GT7-885: from now on, not only once it goes back
-    if (each || entry->info.guest_size > 64_KB || GtsCpuWritebackNow(entry)) {
+    if (each || entry->info.guest_size > 64_KB || GtsCpuWritebackNow(entry) || Gt7CpuWritebackNow(entry)) {
         if (std::ranges::find(writebacks, entry) == writebacks.end()) {
             writebacks.push_back(const_cast<Native::ImageEntry*>(entry));
         }
