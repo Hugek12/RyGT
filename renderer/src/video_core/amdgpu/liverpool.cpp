@@ -52,6 +52,7 @@
 #include <xxhash.h>
 
 #include "video_core/amdgpu/guest_dispatch.h"
+#include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/slow_turns.h"
 #include "video_core/amdgpu/pm4_cmds.h"
@@ -1357,6 +1358,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
                 rasterizer->HashDrawPagesAhead(*picked, epoch);
             }
         }
+        JOB_LOG(Kind('c', curr_qid, GetCsRegs().Address<VAddr>())); // DIAG-SGT-522
         draw_pipe->PushFast(
             [this, cs = GetCsRegs(), picked = std::move(picked), draw = std::move(draw), epoch]() mutable {
                 RecorderParts::Scope part{RecorderParts::Part::DrawJobs};
@@ -1866,6 +1868,7 @@ void Liverpool::RecordDraw(Common::UniqueFunction<void>&& draw, bool compute, bo
     for (u32 i = 0; i < data_hints.size(); ++i) {
         if (data_hints[i].first) job.SetPrefetchHint(2 + i, data_hints[i].first, data_hints[i].second);
     }
+    JOB_LOG(Kind(compute ? 'c' : 'd', curr_qid, compute ? GetCsRegs().Address<VAddr>() : 0)); // DIAG-SGT-522
     draw_pipe->Push(std::move(job), kind, std::move(prepare), std::move(order));
     if (read_ahead_states && !compute) {
         OfferDrawState(ahead_sequence, built_ahead
@@ -2094,6 +2097,7 @@ void Liverpool::RecordLabelWrite(VAddr address, std::vector<u8> value,
             pending_labels.erase(it);
         }
     }};
+    JOB_LOG(Kind('l', curr_qid)); // DIAG-SGT-522
     if (InFastLane()) {
         draw_pipe->PushFast(std::move(label_job), fast_after);
         return;

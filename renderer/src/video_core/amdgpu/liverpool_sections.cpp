@@ -46,6 +46,7 @@
 #include "ryty_gpu/ryty_vr.h"
 #include "video_core/amdgpu/draw_pipe.h"
 #include "video_core/amdgpu/draw_section.h"
+#include "video_core/amdgpu/job_log.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/slow_turns.h"
@@ -350,6 +351,7 @@ void Liverpool::RecordWithSections(Common::UniqueFunction<void>&& draw, bool com
     auto& s = *sections;
     if (s.state == Sections::State::NotStarted && rasterizer && rasterizer->Native()) StartSections();
     if (s.state == Sections::State::Running && frames_decoded != s.frame) SectionFrame();
+    JOB_LOG(Frame(u32(frames_decoded), curr_qid)); // DIAG-SGT-522
     if (!s.on || !rasterizer->SelectsPipelinesAhead()) {
         if (s.on) {
             EndSection(SectionCut::NoPipeline);
@@ -578,6 +580,7 @@ bool Liverpool::OpenSection() {
     slot.section.Open(s.recorders - 1);
     s.used[s.used_to++ % Sections::Slots] = &slot;
     ++s.opened;
+    JOB_LOG(Kind('s', curr_qid)); // DIAG-SGT-522
     draw_pipe->Push([this, &slot] { RunSection(slot); });
     s.jobs_at_open = draw_pipe->PushedJobs();
     s.open = &slot; // (not before: that Push may wait for room, which comes, as nobody is in this section yet)
@@ -621,6 +624,7 @@ void Liverpool::PushLaneDispatch(Common::UniqueFunction<void>&& draw, bool direc
         picked = rasterizer->SelectComputePipelineAhead();
         if (picked) rasterizer->HashDrawPagesAhead(*picked, epoch);
     }
+    JOB_LOG(Kind('c', curr_qid, GetCsRegs().Address<VAddr>())); // DIAG-SGT-522
     draw_pipe->Push([this, cs = GetCsRegs(), picked = std::move(picked), draw = std::move(draw), epoch]() mutable {
         const ComputeProgram before = std::exchange(recorder->cs, cs);
         rasterizer->SetDrawRepeats(false, ~u64{0});
@@ -658,6 +662,7 @@ void Liverpool::PushOrdinary(SectionDraw&& job) {
     if (front.first) work.SetPrefetchHint(0, front.first, front.second);
     if (stages.first) work.SetPrefetchHint(5, stages.first, stages.second);
     work.SetPrefetchHint(1, delta_at, delta_bytes);
+    JOB_LOG(Kind('d', curr_qid)); // DIAG-SGT-522
     draw_pipe->Push(std::move(work));
 }
 
@@ -742,6 +747,7 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
     auto& chunk = *static_cast<DrawnSection::Chunk*>(taken);
     auto& native = *view.Native();
     const u64 since = s.log ? __rdtsc() : 0;
+    [[maybe_unused]] const u64 log_from = JOB_LOG_NOW(); // DIAG-SGT-522
     const u32 count = chunk.count;
     SLOW_TURN(OfRecorder(who), count); // DIAG-SGT-531
     RYTY_DELAY(1); // DIAG-SGT-522
@@ -753,6 +759,7 @@ void Liverpool::RecordSectionChunk(SectionSlot& slot, void* taken, RecorderState
         Add(s.counts[who].draws, count);
         Add(s.counts[who].ticks, __rdtsc() - since);
     }
+    JOB_LOG(Chunk(who, count, log_from)); // DIAG-SGT-522
     s.recorded.fetch_add(count, std::memory_order_release);
     slot.section.Finish(chunk, range.ring, range.from, range.to); // neither it nor what this recorder noted is touched again
 }

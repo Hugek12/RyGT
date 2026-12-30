@@ -33,6 +33,7 @@
 #include "video_core/renderer_vulkan/vk_command_stream.h"
 #include "video_core/buffer_cache/direct_memory.h"
 #include "video_core/amdgpu/draw_pipe.h"
+#include "video_core/amdgpu/job_log.h"
 #include "ryty_gpu/ryty_vr_stats.h"
 #include "ryty_gpu/ryty_vr_times.h"
 #include "ryty_gpu/ryty_vr_ab.h"
@@ -253,6 +254,7 @@ void DrawPipe::Push(Work&& work, JobKind kind, Prepare&& prepare, Work&& order) 
     std::unique_lock lk{mutex};
     exclusive = false;
     ++pushed;
+    JOB_LOG(Pushed(0, pushed)); // DIAG-SGT-522
     pushed_jobs.store(pushed, std::memory_order_release);
     ++stats.pushed;
 #ifdef RYGT_VR_DEV
@@ -547,6 +549,7 @@ void DrawPipe::PushFast(Work&& work, u64 after) {
     std::scoped_lock lk{mutex};
     exclusive = false;
     ++fast_pushed;
+    JOB_LOG(Pushed(1, fast_pushed)); // DIAG-SGT-522
     if (fast.empty()) {
         fast_after.store(after, std::memory_order_release);
     }
@@ -570,7 +573,9 @@ void DrawPipe::RunFast() {
             fast_after.store(fast.empty() ? ~u64{0} : fast.front().after, std::memory_order_release);
         }
         ++t_recorder_jobs; // FEAT-SGT-094: no two draws stand side by side with this one between them
+        [[maybe_unused]] const u64 log_from = JOB_LOG_NOW();
         work();
+        JOB_LOG(Ran(1, fast_ran + 1, log_from)); // DIAG-SGT-522
 #ifdef RYTY_GPU
         Vulkan::CommandRing::PublishThread(); // as for a batch (FIX-GT7-748): a job may leave its commands held since PERF-GT7-834
 #endif
@@ -978,7 +983,9 @@ void DrawPipe::Run(std::stop_token stop) {
             g_anew.what = 0;
             const u64 tsc = __rdtsc();
 #endif
+            [[maybe_unused]] const u64 log_from = JOB_LOG_NOW();
             work();
+            JOB_LOG(Ran(0, finished_jobs.load(std::memory_order_relaxed) + 1, log_from)); // DIAG-SGT-522
 #ifdef RYGT_VR_DEV
             const u64 ticks = __rdtsc() - tsc;
             job_kinds[g_job_kind == 0 ? 0 : u64{g_job_kind} << 32 | g_job_width << 16 | g_job_height].Add(ticks);
