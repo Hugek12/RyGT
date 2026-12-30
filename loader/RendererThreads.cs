@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace RyGT
@@ -14,8 +15,46 @@ namespace RyGT
     {
         public const string Name = "SHADGT_RECORDERS";
         public const string One = "1", Several = "3";
-        /// What a player gets who never chose, with an NVIDIA card and on a monitor.
-        public static readonly bool SeveralByDefault = false;
+        /// What a player of GT7 gets who never chose, with an NVIDIA card, on a monitor and with more than FewCores cores: three recorders took 0.5 ms (5 %) off a frame of 10.2 ms in a full race (Ryzen 7 7745HX, RTX 4070 Laptop,
+        /// 30 Dec 2026), and were in no stretch of it clearly slower than one.
+        public static readonly bool SeveralByDefault = true;
+        /// Up to this many cores one thread stays the default and the lists advise against several: the game already fills them. Two players with 6 cores fell from
+        /// about 50 to 30 fps when one renderer thread took a core for itself (FIX-GT7-165, rygt7 issue 41).
+        public const int FewCores = 6;
+
+        /// The sentence for it in both games' lists; cores = 0: they could not be counted.
+        public static string Advice(int cores)
+        {
+            return cores > 0 && cores <= FewCores
+                ? "Not advised here: your processor has " + cores + (cores == 1 ? " core" : " cores") + ", and the game already fills them; Native is likely faster. "
+                : "Not advised with a processor of " + FewCores + " cores or fewer, which the game already fills. ";
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetLogicalProcessorInformationEx(int relationship, IntPtr buffer, ref uint length);
+
+        /// The processor's cores, not its threads; 0 when Windows does not say.
+        public static int Cores()
+        {
+            const int RelationProcessorCore = 0;
+            uint length = 0;
+            GetLogicalProcessorInformationEx(RelationProcessorCore, IntPtr.Zero, ref length);
+            if (length == 0) return 0;
+            IntPtr buffer = Marshal.AllocHGlobal((int)length);
+            try
+            {
+                if (!GetLogicalProcessorInformationEx(RelationProcessorCore, buffer, ref length)) return 0;
+                int cores = 0;
+                for (int at = 0; at + 8 <= length; cores++) // one entry a core: what it is, its size, more
+                {
+                    int size = Marshal.ReadInt32(buffer, at + 4);
+                    if (size <= 0) break;
+                    at += size;
+                }
+                return cores;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
 
         /// What was chosen, here or on the Advanced page, as the game takes it: the last one that is on. Null: nothing.
         public static bool? Chosen(IEnumerable<EnvVar> env)
@@ -31,15 +70,15 @@ namespace RyGT
         }
 
         /// Without a choice. Several need an NVIDIA card and a monitor: the renderer has one otherwise, whatever it is asked for.
-        public static bool Default(bool nvidia, IEnumerable<EnvVar> env)
+        public static bool Default(bool nvidia, int cores, IEnumerable<EnvVar> env)
         {
-            return SeveralByDefault && nvidia && !VrDetail.ReadVr(env);
+            return SeveralByDefault && nvidia && cores > FewCores && !VrDetail.ReadVr(env);
         }
 
         /// The value the game is started with; null: nothing is given to it (an entry of its own goes along by itself).
-        public static string Started(bool nvidia, IEnumerable<EnvVar> env)
+        public static string Started(bool nvidia, int cores, IEnumerable<EnvVar> env)
         {
-            return Chosen(env) == null && Default(nvidia, env) ? Several : null;
+            return Chosen(env) == null && Default(nvidia, cores, env) ? Several : null;
         }
     }
 
@@ -57,7 +96,7 @@ namespace RyGT
         {
             if (start.EnvironmentVariables.ContainsKey(RendererThreads.Name)) return; // set by hand around the launcher
             object index = GameSetting(root, "Vulkan", "gpu_id");
-            string threads = RendererThreads.Started(OnNvidia(GameSetting(root, "Vulkan", "device_uuid") as string, index is int ? (int)index : -1), env);
+            string threads = RendererThreads.Started(OnNvidia(GameSetting(root, "Vulkan", "device_uuid") as string, index is int ? (int)index : -1), RendererThreads.Cores(), env);
             if (threads != null) start.EnvironmentVariables[RendererThreads.Name] = threads;
         }
 
@@ -65,12 +104,13 @@ namespace RyGT
         {
             var renderer = new DarkComboBox { Name = "RendererThreads", DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, FlatStyle = FlatStyle.Flat, AccessibleName = "Renderer" };
             bool nvidia = OnNvidia(ReadStringSetting("Vulkan", "device_uuid", ""), ReadIntSetting("Vulkan", "gpu_id", -1));
-            bool several = RendererThreads.Default(nvidia, new EnvVar[0]);
+            int cores = RendererThreads.Cores();
+            bool several = RendererThreads.Default(nvidia, cores, new EnvVar[0]);
             renderer.Items.AddRange(new object[] { "Native" + (several ? "" : " (default)"), "Native (Multithreaded)" + (several ? " (default)" : "") });
             panel.Controls.Add(new SettingRow("Renderer", renderer) { NoLine = true });
             var hint = Hint("Multithreaded: three processor threads draw the long parts of a picture together instead of one, for more pictures a second in races with many cars. " +
                             (nvidia ? "NVIDIA cards only, on a monitor; in a headset the game runs as with Native. " : "It needs an NVIDIA card: with this one the game runs as with Native. ") +
-                            "Takes effect when the game starts.");
+                            RendererThreads.Advice(cores) + "Takes effect when the game starts.");
             hint.Name = "RendererThreadsHint";
             panel.Controls.Add(hint);
             bool reading = false;
@@ -80,7 +120,7 @@ namespace RyGT
                 try
                 {
                     var env = SettingsOf(GameKind.GT7).Env;
-                    renderer.SelectedIndex = RendererThreads.Chosen(env) ?? RendererThreads.Default(nvidia, env) ? 1 : 0;
+                    renderer.SelectedIndex = RendererThreads.Chosen(env) ?? RendererThreads.Default(nvidia, cores, env) ? 1 : 0;
                 }
                 finally { reading = false; }
             };

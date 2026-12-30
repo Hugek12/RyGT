@@ -9,6 +9,10 @@ release here and `Version.cs` disagree.
 
 ## Unreleased
 
+* FEAT-GT7-1311: the Display page's list "Renderer" has Native (Multithreaded), which draws the long parts of a picture with
+  three processor threads instead of one (`SHADGT_RECORDERS=3`); GT7 has this list now, too. NVIDIA cards only, not in a
+  headset, in GT Sport in races. In GT7 it is the default for who never chose, with a processor of
+  more than 6 cores; the lists advise against it with fewer. In GT Sport one thread stays the default.
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
 * FEAT-RT-182: the Advanced page is now part of a developer mode. Seven clicks on the line with the launcher's version on

@@ -1926,11 +1926,16 @@ namespace RyGT
             Check(RendererThreads.Chosen(new[] { threads("3", true) }) == true && RendererThreads.Chosen(new[] { threads("2", true) }) == true && RendererThreads.Chosen(new[] { threads("3,1", true) }) == true,
                   "Renderer: several, also as the Advanced page can have them");
             Check(RendererThreads.Chosen(new[] { threads("3", true), threads("1", true) }) == false, "Renderer: the last one counts, as for the game");
+            int cores = RendererThreads.Cores();
+            Check(cores >= 1 && cores <= Environment.ProcessorCount, "Renderer: the processor's cores are counted (" + cores + " of " + Environment.ProcessorCount + " threads)");
+            Check(RendererThreads.Advice(6).StartsWith("Not advised here: your processor has 6 cores") && RendererThreads.Advice(4).Contains("has 4 cores") &&
+                  !RendererThreads.Advice(8).Contains("here") && !RendererThreads.Advice(0).Contains("here") && RendererThreads.Advice(8).Contains("6 cores or fewer"),
+                  "Renderer: several threads are advised against with 6 cores or fewer");
             var headset = new[] { new EnvVar { Enabled = true, Name = VrDetail.Headset, Value = "1" } };
-            Check(RendererThreads.Default(true, new EnvVar[0]) == RendererThreads.SeveralByDefault && !RendererThreads.Default(false, new EnvVar[0]) && !RendererThreads.Default(true, headset),
-                  "Renderer: several by default at most with an NVIDIA card and on a monitor");
-            Check(RendererThreads.Started(true, new[] { threads("1", true) }) == null && RendererThreads.Started(false, new EnvVar[0]) == null &&
-                  RendererThreads.Started(true, new EnvVar[0]) == (RendererThreads.SeveralByDefault ? "3" : null), "Renderer: a choice is not overridden at the start");
+            Check(RendererThreads.Default(true, 8, new EnvVar[0]) == RendererThreads.SeveralByDefault && !RendererThreads.Default(true, 6, new EnvVar[0]) && !RendererThreads.Default(true, 0, new EnvVar[0]) && !RendererThreads.Default(false, 8, new EnvVar[0]) && !RendererThreads.Default(true, 8, headset),
+                  "Renderer: several by default at most with an NVIDIA card, on a monitor and with more than 6 cores");
+            Check(RendererThreads.Started(true, 8, new[] { threads("1", true) }) == null && RendererThreads.Started(false, 8, new EnvVar[0]) == null &&
+                  RendererThreads.Started(true, 8, new EnvVar[0]) == (RendererThreads.SeveralByDefault ? "3" : null), "Renderer: a choice is not overridden at the start");
             var cards = new List<VulkanDevice> { new VulkanDevice { Index = 0, Name = "AMD Radeon(TM) 610M", Uuid = "aa" }, new VulkanDevice { Index = 1, Name = "NVIDIA GeForce RTX 4070 Laptop GPU", Uuid = "bb" } };
             Check(VulkanDevices.PlaysOnNvidia(cards, "", -1) && VulkanDevices.PlaysOnNvidia(cards, "BB", 0) && VulkanDevices.PlaysOnNvidia(cards, "", 1) &&
                   !VulkanDevices.PlaysOnNvidia(cards, "aa", 1) && !VulkanDevices.PlaysOnNvidia(cards, "", 0) && !VulkanDevices.PlaysOnNvidia(cards, "cc", -1) &&
