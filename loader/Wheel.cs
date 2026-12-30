@@ -49,38 +49,63 @@ namespace RyGT
 
         // FEAT-RT-031: the models the game can be told it has (wheel settings "Present"); the game
         // uses that model's own force feedback driver and button layout.
-        public static readonly string[] PresentNames = { "Fanatec Podium", "Logitech G29", "Thrustmaster T300RS (experimental)",
-                                                         "Fanatec GT DD Pro (vibration)", "Fanatec CSL Elite", "MOZA (experimental)" };
-        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d", "0eb7:0e07", "0eb7:0e04", "346e:0004" };
-        // FEAT-RT-177: only GT7 1.73 has it, so it is offered there alone.
-        internal const int PresentGtDdPro = 3, PresentCslElite = 4, PresentMoza = 5;
-        /// FEAT-RT-187: GT Sport is offered the first three, GT7 also the Fanatec models it has a name and a button page of its own for.
+        // FEAT-RT-189: every base GT7 knows and RyGT can speak to. The first three are GT Sport's, too.
+        public static readonly string[] PresentNames = { "Fanatec Podium", "Logitech G29 / G923", "Thrustmaster T300RS",
+                                                         "Fanatec GT DD Pro", "Fanatec GT DD Extreme", "Fanatec CSL Elite",
+                                                         "Logitech G PRO", "Logitech RS50",
+                                                         "Thrustmaster T-GT", "Thrustmaster T598", "Thrustmaster T150", "MOZA R5 / R16" };
+        internal static readonly string[] PresentIds = { "0eb7:0e05", "046d:c24f", "044f:b66d",
+                                                         "0eb7:0e07", "0eb7:0e07:0c", "0eb7:0e04", // 0c: the base model behind the same USB ID
+                                                         "046d:c269", "046d:c274",
+                                                         "044f:b684", "044f:b6a1", "044f:b677", "346e:0004" };
+        internal const int PresentPodium = 0, PresentG29 = 1, PresentT300 = 2, PresentGtDdPro = 3, PresentGtDdExtreme = 4, PresentCslElite = 5,
+                           PresentGPro = 6, PresentRs50 = 7, PresentTGt = 8, PresentT598 = 9, PresentT150 = 10, PresentMoza = 11;
+        /// GT Sport is offered the first three, GT7 all it has a name and a button page for; only GT7 1.73 has a MOZA (FEAT-RT-177).
         internal static string[] PresentNamesFor(bool gt7, bool moza) { return PresentNames.Take(moza ? PresentNames.Length : gt7 ? PresentMoza : PresentGtDdPro).ToArray(); }
         /// The strength of the game's vibration that suits a model: the game sends it to a MOZA and a GT DD Pro only. A GT DD Pro gets it
         /// about ten times as strong from the game (measured: up to full force).
-        internal static int VibrationForModel(int present) { return present == PresentMoza ? 200 : present == PresentGtDdPro ? 20 : 0; }
+        internal static int VibrationForModel(int present) { return present == PresentMoza ? 200 : present == PresentGtDdPro || present == PresentGtDdExtreme ? 20 : 0; }
         /// Above 100% a GT DD Pro's vibration is far too much; a MOZA's begins much weaker.
         internal static int VibrationMaximum(int present) { return present == PresentMoza ? 400 : 100; }
-        internal const string T300ModeHint = "For the T300RS profile, keep the physical wheel in PS3/PC mode.";
+        internal const string T300ModeHint = "Keep a Thrustmaster wheel itself in PS3/PC mode.";
 
-        // FEAT-RT-176: the model that suits the picked wheel. A Logitech and a T300RS are what they are, so the game's buttons
-        // are theirs (RyGT #424). Every other wheel is a Fanatec Podium, which gets the game's finest force
-        // (16 bits; 8 for the G29). libScePad's and SDL's lists of these wheels.
+        // FEAT-RT-176, FEAT-RT-189: the base the game is told, by the real wheel's USB ID on a PC: itself where the game knows it, else
+        // the nearest of its make (PresentFor), and a Fanatec Podium for every make the game does not know. A CSL DD, a GT DD Pro and a ClubSport DD have one ID; a T-GT II has a T300RS's.
+        // A T150, a T-GT and a T598 begin as a T300RS and an RS50 as a G29; their own names can be picked by hand.
+        static readonly Dictionary<string, int> Bases = new Dictionary<string, int>
+        {
+            { "0eb7:0005", PresentCslElite }, { "0eb7:0e03", PresentCslElite }, { "0eb7:0020", PresentGtDdPro },
+            { "0eb7:0001", PresentCslElite }, { "0eb7:0004", PresentCslElite }, { "0eb7:0011", PresentCslElite }, // ClubSport V2 and V2.5, CSR Elite: belts, too
+            { "046d:c268", PresentGPro }, { "046d:c269", PresentGPro }, { "046d:c272", PresentGPro },
+            { "044f:b66d", PresentT300 }, { "044f:b66e", PresentT300 }, { "044f:b66f", PresentT300 },
+            { "044f:b677", PresentT300 }, { "044f:b681", PresentT300 }, { "044f:b684", PresentT300 }, { "044f:b6a1", PresentT300 }
+        };
+        // libScePad's and SDL's lists of the wheels that are a G29 to the game.
         static readonly int[] LogitechWheels =
         {
-            0xc24f, 0xc260, 0xc261, 0xc262, 0xc266, 0xc267, 0xc268, 0xc269, 0xc26d, 0xc26e, 0xc272, 0xc294, 0xc298, 0xc299, 0xc29a, 0xc29b
+            0xc24f, 0xc260, 0xc261, 0xc262, 0xc266, 0xc267, 0xc26d, 0xc26e, 0xc294, 0xc298, 0xc299, 0xc29a, 0xc29b
         };
-        static readonly int[] T300Wheels = { 0xb66d, 0xb66e, 0xb66f };
+        static readonly int[] LogitechDirectDrive = { 0xc268, 0xc269, 0xc272, 0xc274, 0xc275, 0xc276 };
+
+        /// Its pedals read the middle until one is touched (FIX-RT-178).
+        static bool IsLogitech(string id)
+        {
+            int product;
+            return id.StartsWith("046d:") && int.TryParse(id.Substring(5), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out product) &&
+                (LogitechWheels.Contains(product) || LogitechDirectDrive.Contains(product));
+        }
 
         internal static bool IsMoza(string id) { return (id ?? "").StartsWith("346e:"); }
 
-        /// A MOZA is one to the game where the game knows them (`moza`: GT7 1.73), a Fanatec base elsewhere.
-        internal static int PresentFor(string id, bool moza)
+        /// A MOZA is one to the game where the game knows them (`moza`: GT7 1.73), a Podium elsewhere. GT Sport gets the make's own of its three.
+        internal static int PresentFor(string id, bool gt7, bool moza)
         {
-            if (string.IsNullOrEmpty(id)) return 0;
-            if (IsMoza(id)) return moza ? PresentMoza : 0;
-            int product = int.Parse(id.Substring(5), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
-            return id.StartsWith("046d:") && LogitechWheels.Contains(product) ? 1 : id.StartsWith("044f:") && T300Wheels.Contains(product) ? 2 : 0;
+            if (string.IsNullOrEmpty(id)) return PresentPodium;
+            if (IsMoza(id)) return moza ? PresentMoza : PresentPodium;
+            int present;
+            if (gt7) return Bases.TryGetValue(id, out present) ? present : id.StartsWith("046d:") ? PresentG29 : id.StartsWith("044f:") ? PresentT300 : PresentPodium;
+            if (id == "044f:b66d" || id == "044f:b66e" || id == "044f:b66f") return PresentT300;
+            return IsLogitech(id) ? PresentG29 : PresentPodium;
         }
 
         // FEAT-RT-056: an H-shifter is a set of discrete joystick inputs, not pad buttons. The
@@ -117,6 +142,8 @@ namespace RyGT
                 new Row { Action = "R2", Label = "R2" },
                 new Row { Action = "L3", Label = "L3" },
                 new Row { Action = "R3", Label = "R3" },
+                new Row { Action = "L4", Label = "L4 (second left paddle)" },
+                new Row { Action = "R4", Label = "R4 (second right paddle)" },
                 new Row { Action = "RightStickUp", Label = "Right stick up" },
                 new Row { Action = "RightStickRight", Label = "Right stick right" },
                 new Row { Action = "RightStickDown", Label = "Right stick down" },
@@ -164,6 +191,7 @@ namespace RyGT
 
         /// FEAT-RT-177: this game has its own MOZA support (GT7 1.73).
         internal bool MozaOffered;
+        readonly bool Gt7;
         /// The strength of the game's vibration stream that suits a wheel: only a MOZA is made for it.
         internal static int VibrationFor(string id) { return IsMoza(id) ? 200 : 0; }
 
@@ -211,8 +239,8 @@ namespace RyGT
                 if (role == Role.Device && !loading)
                 {
                     var now = Primary();
-                    if (Choice.Length > 0 || now != null) Present = PresentFor(Choice.Length > 0 ? Choice : now.Id, MozaOffered);
-                    if (Choice.Length > 0) Vibration = VibrationFor(Choice);
+                    if (Choice.Length > 0 || now != null) Present = PresentFor(Choice.Length > 0 ? Choice : now.Id, Gt7, MozaOffered);
+                    if (Choice.Length > 0) Vibration = Math.Max(VibrationForModel(Present), VibrationFor(Choice));
                 }
                 var picked = role == Role.Device ? null : Picked(role);
                 if (picked == null) return;
@@ -306,7 +334,8 @@ namespace RyGT
         {
             inputPath = Path.Combine(root, "ryty-input.ini");
             wheelPath = SettingsPath(root, game);
-            MozaOffered = game.TitleId == GameInfo.GT7.TitleId && Gt7Update173.Installed(root);
+            Gt7 = game.TitleId == GameInfo.GT7.TitleId;
+            MozaOffered = Gt7 && Gt7Update173.Installed(root);
             probePath = Path.Combine(root, "tools", "ryty-wheel-probe.exe");
             if (!File.Exists(probePath)) probePath = Path.Combine(root, "ryty-wheel-probe.exe");
             Load();
@@ -659,7 +688,7 @@ namespace RyGT
                         var row = detecting;
                         bool pedal = IsPedal(row.Action);
                         // FIX-RT-178: a Logitech's pedals read the middle until one is touched, then all jump up to where they rest.
-                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && PresentFor(device.Id, false) == 1) continue;
+                        if (pedal && moved > 0 && Math.Abs(start[axis]) <= CentredRest && IsLogitech(device.Id)) continue;
                         int rest = axis < device.Rest.Length ? device.Rest[axis] : start[axis];
                         Assign(device, "JOYAXIS:" + axis);
                         // The game reads a pedal that rests in the middle upwards, unless it is reversed.

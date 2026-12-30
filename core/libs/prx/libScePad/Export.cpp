@@ -246,7 +246,7 @@ int APS5_VABI scePadGetExtControllerInformation(int handle, void* info) {
   // capability, then the class's union (max wheel angle).
   auto* bytes = static_cast<std::uint8_t*>(info);
   const auto vendor = static_cast<std::uint16_t>(Pad::Wheel().vendor);
-  const auto product = static_cast<std::uint16_t>(Pad::Wheel().product);
+  const auto product = static_cast<std::uint16_t>(Pad::Wheel().UsbProduct());
   std::memcpy(bytes + 0x1c, &vendor, 2);
   std::memcpy(bytes + 0x1e, &product, 2);
   bytes[0x20] = static_cast<std::uint8_t>(Pad::Wheel().capability);
@@ -309,7 +309,7 @@ int APS5_VABI scePadOpenExt(int userId, int type, int index, const std::uint16_t
  const WheelState wheel = Pad::ReadWheel();
  const auto& settings = Pad::Wheel();
  const unsigned last = product2 != 0 ? product2 : product;
- const bool wanted = vendor == settings.vendor && settings.product >= product && settings.product <= last;
+ const bool wanted = vendor == settings.vendor && settings.UsbProduct() >= product && settings.UsbProduct() <= last;
  int result;
  if (wheel.connected && g_wheelOpened && wanted && settings.IsFanatec()) {
   // The Fanatec SDK checks for the wheel now and then by opening it again; on a PS4 the wheel
@@ -341,7 +341,7 @@ int APS5_VABI scePadReadStateExt(int handle, PadData* data) {
  ++g_readWheel;
  const WheelState wheel = Pad::ReadWheel();
  std::memset(data, 0, sizeof(*data));
- data->buttons = wheel.buttons;
+ data->buttons = wheel.buttons & ~Pad::WheelOnlyButtons;
  data->left_stick_x = data->left_stick_y = data->right_stick_x = data->right_stick_y = 128;
  if (Pad::Wheel().IsT300()) {
   if (wheel.connected) Pad::KeepT300ForceFeedbackAlive();

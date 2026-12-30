@@ -626,6 +626,10 @@ namespace RyGT
             plain.Dispose();
         }
 
+        /// The colours of a pressed part.
+        protected virtual Color LitTop { get { return Color.FromArgb(170, 176, 190); } }
+        protected virtual Color LitBottom { get { return Color.FromArgb(130, 136, 150); } }
+
         protected virtual void PaintPart(Graphics g, Part part)
         {
             var bounds = part.Shape.GetBounds();
@@ -633,7 +637,7 @@ namespace RyGT
             bool dim = Dim(part.Target);
             Color top = Color.FromArgb(62, 65, 74), bottom = Color.FromArgb(40, 42, 49);
             if (part.Target == hover) { top = Color.FromArgb(76, 80, 90); bottom = Color.FromArgb(52, 55, 63); }
-            if (live > 0) { top = Anim.Mix(top, Color.FromArgb(170, 176, 190), live); bottom = Anim.Mix(bottom, Color.FromArgb(130, 136, 150), live); }
+            if (live > 0) { top = Anim.Mix(top, LitTop, live); bottom = Anim.Mix(bottom, LitBottom, live); }
             if (dim) { top = Color.FromArgb(40, 42, 48); bottom = Color.FromArgb(32, 34, 39); }
             using (var fill = new LinearGradientBrush(new RectangleF(bounds.X, bounds.Y - 1, bounds.Width, bounds.Height + 2), top, bottom, 90f))
                 g.FillPath(fill, part.Shape);
@@ -851,7 +855,8 @@ namespace RyGT
             return kind == (Pedals.Contains(part.Target) ? View_.Pedals : Wheel.GearActions.Contains(part.Target) ? View_.Shifter : View_.Wheel);
         }
 
-        static readonly PointF C = new PointF(270, 228);
+        static readonly PointF C = new PointF(270, 232);
+        const float R = 190, Thick = 28; // the rim
         static readonly float[] PedalX = { 545, 600, 655 };
         static readonly string[] Pedals = { "Clutch", "Brake", "Throttle" };
         // FEAT-RT-056: the H-shifter gate above the pedals. Gear1..Gear7,GearR map to a 4x2 grid:
@@ -860,39 +865,236 @@ namespace RyGT
         static readonly float[] GearX = { 541, 541, 580, 580, 620, 620, 659, 659 };
         static readonly float[] GearY = { 100, 140, 100, 140, 100, 140, 100, 140 };
 
+        // FEAT-RT-189: one drawing for each base of "Game sees", with every button at the place and size it has on the game's own button
+        // page. What carries the buttons is RyGT's own, without anybody's marks. Places are measured on that page from the wheel's middle,
+        // in its own units; Scale is how many of them the rim's radius has.
+        enum Rim { Round, Flat, Formula }
+        sealed class Layout
+        {
+            public Rim Rim;
+            public float Radius = 241;     // the rim's, in the game's units
+            public float Bottom = 1;       // Flat: where the rim is cut off, of its radius
+            public float Hub;              // the middle's radius
+            public float[][] Plates;       // x, y (its middle), width, height, corner: what carries the buttons
+            public float[][] Dials;        // x, y, radius: drawn only, RyGT has no control for it
+            public float[][] Rollers = new float[0][]; // x, y, width, height, angle: drawn only
+            public float[] RightStick;     // x, y, radius: drawn only; lights with the right stick
+            public float[] Arrows;         // x, y, reach
+            public string Buttons;         // "L2 x y radius; L3 x y width height [angle]; ..."
+            public string Beside = "";     // the same, but on the base: they don't turn
+            public string Paddles;         // the same, between the middle and the grips; else one pair behind the rim
+            public float[][] Shapes = new float[0][]; // x, y, x, y, ...: a plate with slanted sides, its corners rounded
+            public float Touch = float.NaN; // where the touchpad's button is, down from the middle
+        }
+        static readonly Layout G29 = new Layout
+        {
+            Hub = 60, Arrows = new float[] { -92, -50, 21 },
+            Plates = new[] { new float[] { 0, -12, 430, 76, 30 }, new float[] { 0, -32, 262, 104, 34 }, new float[] { 0, 40, 240, 96, 40 }, new float[] { 0, 130, 62, 170, 16 } },
+            Dials = new[] { new float[] { -65, 66, 28 }, new float[] { 66, 64, 30 }, new float[] { 0, 111, 7 }, new float[] { 0, 78, 6 } },
+            Buttons = "Triangle 93 -66 9; Circle 111 -48 9; Cross 93 -31 9; Square 76 -48 9; L2 -82 4 17 21; R2 82 4 17 21; L3 -111 38 24 16; R3 111 38 24 16; Options 0 94 22 11"
+        };
+        static readonly Layout T300 = new Layout
+        {
+            Hub = 33, Arrows = new float[] { -71, -7, 19 },
+            Plates = new[] { new float[] { 0, 0, 430, 60, 18 }, new float[] { 0, -6, 272, 136, 34 }, new float[] { 0, 110, 66, 190, 18 } },
+            Dials = new[] { new float[] { -79, 43, 11 }, new float[] { 0, 82, 11 } },
+            Buttons = "Triangle 72 -21 10; Circle 88 -5 10; Cross 72 11 10; Square 56 -5 10; L2 -115 -56 11; R2 116 -56 11; Options 79 43 11", Beside = "L3 161 214 11; R3 198 214 11"
+        };
+        static readonly Layout TGt = new Layout
+        {
+            Hub = 64, Arrows = new float[] { -113, 0, 19 }, RightStick = new float[] { 72, -47, 13 },
+            Plates = new[] { new float[] { 0, 0, 430, 64, 18 }, new float[] { 0, 0, 286, 158, 26 }, new float[] { 0, 0, 212, 226, 48 }, new float[] { 0, 130, 90, 150, 14 } },
+            Dials = new[] { new float[] { -82, -88, 21 }, new float[] { 82, -88, 21 }, new float[] { -82, 88, 21 }, new float[] { 82, 88, 21 }, new float[] { -72, -47, 13 },
+                            new float[] { 0, 100, 8 }, new float[] { -35, 93, 6 }, new float[] { 34, 93, 6 }, new float[] { -130, 27, 5 }, new float[] { 130, 27, 5 } },
+            Rollers = new[] { new float[] { -113, 58, 30, 36, 0 } },
+            Buttons = "Triangle 112 -16 8.5; Circle 128 0 8.5; Cross 112 17 8.5; Square 95 0 8.5; L2 -113 -58 30 36; R2 113 -58 30 36; Options 113 58 30 36", Beside = "L3 161 214 11; R3 198 214 11"
+        };
+        static readonly Layout GtDd = new Layout
+        {
+            Rim = Rim.Flat, Radius = 261, Bottom = 0.916f, Hub = 56, Arrows = new float[] { -101, 50, 25 },
+            Plates = new[] { new float[] { 0, 0, 474, 46, 18 }, new float[] { 0, -6, 306, 172, 44 }, new float[] { 0, 0, 214, 236, 40 }, new float[] { 0, 150, 72, 170, 14 } },
+            Dials = new[] { new float[] { -128, -63, 24 }, new float[] { -115, -6, 22 }, new float[] { 128, -63, 24 }, new float[] { 115, -6, 22 }, new float[] { -72, -43, 11 }, new float[] { 0, 93, 12 } },
+            Buttons = "Triangle 100 33 8.5; Circle 117 50 8.5; Cross 100 67 8.5; Square 84 50 8.5; L2 -86 -90 25 46 -17; R2 86 -90 25 46 17; Options 72 -43 11; L3 -70 108 24 46 15; R3 70 108 24 46 -15"
+        };
+        static readonly Layout Csl = new Layout
+        {
+            Arrows = new float[] { -109, 8, 14.5f },
+            Plates = new[] { new float[] { 0, 8, 430, 72, 20 }, new float[] { 0, 6, 300, 90, 30 }, new float[] { 0, 0, 120, 130, 48 }, new float[] { 0, 120, 78, 190, 20 } },
+            Dials = new[] { new float[] { -92, -11, 10.5f }, new float[] { 63, -22, 10.5f }, new float[] { 0, 73, 13 } },
+            Buttons = "Triangle 112 -10 11; Circle 129 7 11; Cross 111 25 11; Square 94 7 11; L3 -127 -9 10.5; L2 -126 27 10.5; Options -90 25 10.5; R3 63 2 10.5; R2 63 25 10.5"
+        };
+        static readonly Layout GPro = new Layout
+        {
+            Rim = Rim.Flat, Bottom = 0.88f, Hub = 37, Arrows = new float[] { -103, -6, 17 },
+            Plates = new[] { new float[] { 0, -15, 430, 64, 18 }, new float[] { 0, -30, 284, 120, 24 }, new float[] { 0, 60, 262, 122, 40 }, new float[] { 0, 130, 62, 150, 14 } },
+            Dials = new[] { new float[] { 101, 90, 21 }, new float[] { -88, 51, 9 }, new float[] { 0, 78, 12 } },
+            Rollers = new[] { new float[] { -107, 96, 30, 40, -40 } },
+            Buttons = "Triangle -100 -74 8.5; Square -123 -67 8.5; Cross 101 -74 8.5; Circle 123 -67 8.5; L2 -122 -33 10; R2 122 -33 10; Options 88 51 9; L3 -60 86 9; R3 60 86 9"
+        };
+        static readonly Layout Podium = new Layout
+        {
+            Rim = Rim.Formula, Radius = 281, Arrows = new float[] { 142, 10, 21 }, Touch = 136,
+            Plates = new[] { new float[] { -142, 10, 72, 72, 36 }, new float[] { 142, 10, 72, 72, 36 } },
+            Shapes = new[] { new float[] { -238, -118, -120, -138, 0, -143, 120, -138, 238, -118, 236, -86, 150, -66, 142, 40, 78, 146, -78, 146, -142, 40, -150, -66, -236, -86 } },
+            Dials = new[] { new float[] { -58, -35, 12 }, new float[] { 58, -35, 12 }, new float[] { -142, 10, 16 }, new float[] { -62, 28, 19 }, new float[] { 0, 16, 19 }, new float[] { 62, 28, 19 },
+                            new float[] { -37, 102, 12 }, new float[] { 0, 78, 11 } },
+            Rollers = new[] { new float[] { -143, -62, 20, 34, -32 }, new float[] { 143, -62, 20, 34, 32 } },
+            Buttons = "L2 -227 -100 12; L3 -183 -108 12; R2 -142 -112 12; Square 141 -112 12; Triangle 182 -108 12; Circle 226 -100 12; R3 -99 -24 15; Cross 98 -24 15; Options 36 102 12",
+            Paddles = "L4 -190 -46 48 34; R4 190 -46 48 34; L1 -202 -4 40 38; R1 202 -4 40 38"
+        };
+        static readonly Layout Moza = new Layout
+        {
+            Rim = Rim.Flat, Radius = 261, Bottom = 0.92f, Hub = 48, Arrows = new float[] { -155, 0, 25 }, RightStick = new float[] { 106, -67, 21 },
+            Plates = new[] { new float[] { 0, 0, 474, 76, 18 }, new float[] { 0, -8, 268, 176, 50 }, new float[] { 0, 0, 200, 262, 50 }, new float[] { 0, 150, 72, 170, 14 } },
+            Dials = new[] { new float[] { -66, -105, 21 }, new float[] { 66, -105, 21 }, new float[] { -106, -67, 21 }, new float[] { 0, 87, 11 } },
+            Rollers = new[] { new float[] { -83, 0, 34, 27, 0 }, new float[] { -120, 86, 18, 34, -42 }, new float[] { 120, 86, 18, 34, 42 } },
+            Buttons = "Triangle 154 -17 9.5; Circle 172 0 9.5; Cross 154 17 9.5; Square 137 0 9.5; L2 -57 -57 28 18 -40; R2 57 -57 28 18 40; Options 83 0 34 27; L3 -68 101 10.5; R3 68 101 10.5"
+        };
+        static readonly Layout T598 = new Layout
+        {
+            Arrows = new float[] { -100, 63, 17 }, RightStick = new float[] { 97, 63, 18 }, Touch = 36,
+            Plates = new[] { new float[] { 0, -6, 430, 84, 22 }, new float[] { -118, -36, 56, 58, 10 }, new float[] { 118, -36, 56, 58, 10 },
+                             new float[] { -100, 63, 56, 56, 28 }, new float[] { 97, 63, 56, 56, 28 }, new float[] { 0, 76, 88, 28, 6 } },
+            Shapes = new[] { new float[] { -58, -58, 58, -58, 100, -26, 100, 44, 62, 62, -62, 62, -100, 44, -100, -26 },
+                             new float[] { -58, 60, -40, 60, -26, 206, -34, 222, -40, 206 }, new float[] { 58, 60, 40, 60, 26, 206, 34, 222, 40, 206 } },
+            Dials = new[] { new float[] { -27, 76, 8 }, new float[] { 0, 76, 8 } },
+            Buttons = "Triangle -106 -28 9; Square -129 -18 9; Circle 106 -28 9; Cross 129 -18 9; L2 -113 -52 36 20 -16; R2 113 -52 36 20 16; Options 27 76 9", Beside = "L3 161 214 11; R3 198 214 11"
+        };
+        // In the order of Wheel.PresentNames. An RS50 has the G PRO's page in the game.
+        static readonly Layout[] Layouts = { Podium, G29, T300, GtDd, GtDd, Csl, GPro, GPro, TGt, T598, T300, Moza };
+
+        Layout layout;
+        int model = -1;
+        /// The parts that are drawn for the wheel itself (the checks).
+        internal string[] WheelTargets { get { return parts.Where(p => p.Target != "Steering" && !Pedals.Contains(p.Target) && !Wheel.GearActions.Contains(p.Target)).Select(p => p.Target).ToArray(); } }
+
+        /// The base in "Game sees" (Wheel.Present).
+        public int Model
+        {
+            get { return model; }
+            set
+            {
+                value = Math.Max(0, Math.Min(Layouts.Length - 1, value));
+                if (value == model) return;
+                model = value;
+                if (layout == Layouts[value]) return;
+                layout = Layouts[value];
+                Build();
+                hover = null;
+                Invalidate();
+            }
+        }
+
+        protected override Color LitTop { get { return Color.FromArgb(74, 144, 255); } }
+        protected override Color LitBottom { get { return Color.FromArgb(34, 92, 226); } }
+
+        static PointF At(float x, float y) { return new PointF(C.X + x, C.Y + y); }
+        float Scale_ { get { return R / layout.Radius; } }
+
+        /// A rounded box around a place on the game's page, turned by `angle`.
+        GraphicsPath Box(float x, float y, float w, float h, float corner, float angle)
+        {
+            float s = Scale_;
+            var path = Rect(C.X + (x - w / 2) * s, C.Y + (y - h / 2) * s, w * s, h * s, corner * s);
+            if (angle != 0)
+                using (var turn = new Matrix())
+                {
+                    turn.RotateAt(angle, At(x * s, y * s));
+                    path.Transform(turn);
+                }
+            return path;
+        }
+
+        /// "R3 42 16 10; L2 -80 -39 24 16 -17": a radius, or a width and a height and maybe an angle.
+        void AddButtons(string buttons, bool turns)
+        {
+            float s = Scale_;
+            foreach (var one in buttons.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var words = one.Trim().Split(' ');
+                var n = words.Skip(1).Select(w => float.Parse(w, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                Add(words[0], n.Length > 3 ? Box(n[0], n[1], n[2], n[3], Math.Min(7, Math.Min(n[2], n[3]) / 3), n.Length > 4 ? n[4] : 0)
+                                           : Circle(C.X + n[0] * s, C.Y + n[1] * s, n[2] * s), turns);
+            }
+        }
+
+        /// A circle that is cut off at the bottom.
+        static void AddFlat(GraphicsPath path, float r, float bottom)
+        {
+            float half = (float)(Math.Acos(bottom / r) * 180 / Math.PI); // from straight down to where the cut begins
+            path.StartFigure();
+            path.AddArc(C.X - r, C.Y - r, 2 * r, 2 * r, 90 + half, 360 - 2 * half);
+            path.CloseFigure();
+        }
+
+        static GraphicsPath RimShape(Layout of)
+        {
+            var path = new GraphicsPath();
+            const float inner = R - Thick;
+            if (of.Rim == Rim.Round)
+            {
+                path.AddEllipse(C.X - R, C.Y - R, 2 * R, 2 * R);
+                path.AddEllipse(C.X - inner, C.Y - inner, 2 * inner, 2 * inner);
+            }
+            else if (of.Rim == Rim.Flat)
+            {
+                AddFlat(path, R, R * of.Bottom);
+                AddFlat(path, inner, R * of.Bottom - Thick);
+            }
+            else // two grips
+                foreach (int side in new[] { -1, 1 })
+                    path.AddClosedCurve(new[] { At(side * 168, -76), At(side * 183, -62), At(side * 190, -10), At(side * 184, 56), At(side * 164, 114), At(side * 132, 134),
+                                                At(side * 104, 118), At(side * 112, 96), At(side * 136, 68), At(side * 150, 24), At(side * 153, -24), At(side * 158, -58) }, 0.4f);
+            return path;
+        }
+
         public WheelDiagram()
         {
             Pivot = C;
             Kind = View_.Wheel;
+            Model = 0;
+        }
+
+        void Build()
+        {
+            foreach (var old in parts) old.Shape.Dispose();
+            parts.Clear();
             // Behind the rim: the paddles.
             Part part;
-            part = Add("L1", Rect(C.X - 188, C.Y - 62, 34, 124, 14), true); part.Chip = new PointF(56, 112); part.Anchor = new PointF(C.X - 176, C.Y - 62);
-            part = Add("R1", Rect(C.X + 154, C.Y - 62, 34, 124, 14), true); part.Chip = new PointF(484, 112); part.Anchor = new PointF(C.X + 176, C.Y - 62);
-            var rim = new GraphicsPath();
-            rim.AddEllipse(C.X - 160, C.Y - 160, 320, 320);
-            rim.AddEllipse(C.X - 134, C.Y - 134, 268, 268);
-            part = Add("Steering", rim, true); part.Chip = new PointF(C.X, 30); part.Anchor = new PointF(C.X, C.Y - 160);
-            // On the hub and the spokes.
-            Add("Triangle", Circle(C.X + 100, C.Y - 22, 10), true);
-            Add("Circle", Circle(C.X + 122, C.Y, 10), true);
-            Add("Cross", Circle(C.X + 100, C.Y + 22, 10), true);
-            Add("Square", Circle(C.X + 78, C.Y, 10), true);
-            Add("Up", Rect(C.X - 107, C.Y - 30, 14, 20, 3), true);
-            Add("Down", Rect(C.X - 107, C.Y + 10, 14, 20, 3), true);
-            Add("Left", Rect(C.X - 130, C.Y - 7, 20, 14, 3), true);
-            Add("Right", Rect(C.X - 90, C.Y - 7, 20, 14, 3), true);
-            Add("L2", Rect(C.X - 52, C.Y - 36, 30, 16, 6), true);
-            Add("Options", Rect(C.X - 15, C.Y - 36, 30, 16, 6), true);
-            Add("R2", Rect(C.X + 22, C.Y - 36, 30, 16, 6), true);
-            Add("L3", Circle(C.X - 15, C.Y + 66, 8), true);
-            Add("R3", Circle(C.X + 15, C.Y + 66, 8), true);
-            Add("TouchLeft", Rect(C.X - 17, C.Y + 86, 34, 16, 6), true);
+            if (layout.Paddles != null)
+            {
+                AddButtons(layout.Paddles, true);
+                foreach (var paddle in parts)
+                {
+                    // The upper pair's labels above the wheel, the lower pair's at the grips' height.
+                    var b = paddle.Shape.GetBounds();
+                    int side = b.X < C.X ? -1 : 1;
+                    bool upper = paddle.Target[1] == '4';
+                    paddle.Chip = new PointF(C.X + side * 232, upper ? 122 : 206);
+                    paddle.Anchor = new PointF(b.X + b.Width / 2 + side * (b.Width / 2 - 3), b.Y + b.Height / 2 + 3);
+                }
+            }
+            else
+            {
+                part = Add("L1", Rect(C.X - R - 28, C.Y - 62, 34, 124, 14), true); part.Chip = new PointF(38, 122); part.Anchor = new PointF(C.X - R - 14, C.Y - 62);
+                part = Add("R1", Rect(C.X + R - 6, C.Y - 62, 34, 124, 14), true); part.Chip = new PointF(502, 122); part.Anchor = new PointF(C.X + R + 14, C.Y - 62);
+            }
+            part = Add("Steering", RimShape(layout), true); part.Chip = new PointF(C.X, 16); part.Anchor = new PointF(C.X, C.Y - (layout.Rim == Rim.Formula ? 95 : R));
+            var a = At(layout.Arrows[0] * Scale_, layout.Arrows[1] * Scale_);
+            float reach = layout.Arrows[2] * Scale_, gap = reach * 0.3f, wide = reach * 0.56f;
+            Add("Up", Rect(a.X - wide / 2, a.Y - reach, wide, reach - gap, 2.5f), true);
+            Add("Down", Rect(a.X - wide / 2, a.Y + gap, wide, reach - gap, 2.5f), true);
+            Add("Left", Rect(a.X - reach, a.Y - wide / 2, reach - gap, wide, 2.5f), true);
+            Add("Right", Rect(a.X + gap, a.Y - wide / 2, reach - gap, wide, 2.5f), true);
+            AddButtons(layout.Buttons, true);
+            AddButtons(layout.Beside, false);
+            Add("TouchLeft", Rect(C.X - 17, C.Y + (float.IsNaN(layout.Touch) ? 112 : layout.Touch * Scale_ - 7), 34, 14, 6), true);
             // The right stick, bottom left of the wheel.
-            Add("RightStickUp", Rect(143, 386, 14, 22, 3));
-            Add("RightStickRight", Rect(164, 413, 22, 14, 3));
-            Add("RightStickDown", Rect(143, 414, 14, 22, 3));
-            var stick = Add("RightStickLeft", Rect(114, 413, 22, 14, 3));
-            stick.Chip = new PointF(48, 411); stick.Anchor = new PointF(106, 411);   // the group's label
+            Add("RightStickUp", Rect(43, 412, 14, 20, 3));
+            Add("RightStickRight", Rect(62, 435, 20, 12, 3));
+            Add("RightStickDown", Rect(43, 446, 14, 18, 3));
+            var stick = Add("RightStickLeft", Rect(18, 435, 20, 12, 3));
+            stick.Chip = new PointF(50, 386); stick.Anchor = new PointF(50, 404);   // the group's label
             stick.ChipPicking = false;   // clicking the label does not pick the arm it hangs from
             stick.ChipFor = new List<string> { "RightStickUp", "RightStickRight", "RightStickDown", "RightStickLeft" };
             // FEAT-RT-056: the shifter is part of the wheel drawing, so its dots are picked and
@@ -920,9 +1122,9 @@ namespace RyGT
             if (kind != View_.Wheel) return;
             // The right stick's frame, around its four directions.
             using (var pen = new Pen(Color.FromArgb(84, 88, 100), 1.2f))
-                g.DrawPath(pen, Dark.RoundedRect(new RectangleF(106, 378, 88, 66), 10));
+                g.DrawPath(pen, Dark.RoundedRect(new RectangleF(10, 404, 80, 64), 10));
             // The right stick's centre, between its four arms.
-            using (var dot = new SolidBrush(Color.FromArgb(44, 46, 54))) g.FillEllipse(dot, 143, 413, 14, 14);
+            using (var dot = new SolidBrush(Color.FromArgb(44, 46, 54))) g.FillEllipse(dot, 45, 436, 10, 10);
         }
 
         // FEAT-RT-056: 7-speed H-gate (1-2 | 3-4 | 5-6 | 7-R) in the box at (512,52). The gear dots
@@ -963,28 +1165,64 @@ namespace RyGT
         protected override void PaintGroupUnder(Graphics g)
         {
             if (kind != View_.Wheel) return;
-            using (var spoke = new LinearGradientBrush(new RectangleF(C.X - 140, C.Y - 60, 280, 200), Color.FromArgb(52, 55, 63), Color.FromArgb(32, 34, 40), 90f))
+            using (var spoke = new LinearGradientBrush(new RectangleF(C.X - R, C.Y - 120, 2 * R, 300), Color.FromArgb(54, 57, 65), Color.FromArgb(30, 32, 38), 90f))
+            using (var edge = new Pen(Color.FromArgb(70, 74, 85), 2f))
             {
-                using (var path = Rect(C.X - 142, C.Y - 22, 284, 44, 16)) g.FillPath(spoke, path);
-                using (var path = Rect(C.X - 30, C.Y + 30, 60, 112, 18)) g.FillPath(spoke, path);
-                using (var path = Rect(C.X - 66, C.Y - 48, 132, 100, 26)) g.FillPath(spoke, path);
+                // All outlines first, so that the plates look like one piece.
+                foreach (var s in layout.Shapes) DrawShape(g, edge.Brush, s, 12);
+                foreach (var p in layout.Plates) using (var path = Box(p[0], p[1], p[2], p[3], p[4], 0)) g.DrawPath(edge, path);
+                foreach (var s in layout.Shapes) DrawShape(g, spoke, s, 10);
+                foreach (var p in layout.Plates) using (var path = Box(p[0], p[1], p[2], p[3], p[4], 0)) g.FillPath(spoke, path);
             }
-            using (var hub = new Pen(Color.FromArgb(70, 74, 85), 1f))
-            using (var path = Rect(C.X - 66, C.Y - 48, 132, 100, 26))
-                g.DrawPath(hub, path);
-            using (var logo = new SolidBrush(Color.FromArgb(30, 32, 38))) g.FillEllipse(logo, C.X - 18, C.Y - 6, 36, 36);
+        }
+
+        /// A slanted plate; the thick line around it rounds its corners.
+        void DrawShape(Graphics g, Brush brush, float[] at, float line)
+        {
+            var points = Enumerable.Range(0, at.Length / 2).Select(i => At(at[2 * i] * Scale_, at[2 * i + 1] * Scale_)).ToArray();
+            g.FillPolygon(brush, points);
+            using (var pen = new Pen(brush, line) { LineJoin = LineJoin.Round }) g.DrawPolygon(pen, points);
+        }
+
+        /// What is on the plates but is no button of ours.
+        void DrawFittings(Graphics g)
+        {
+            using (var dark = new SolidBrush(Color.FromArgb(28, 30, 36)))
+            using (var ring = new Pen(Color.FromArgb(62, 66, 76), 1.2f))
+            {
+                if (layout.Hub > 0)
+                {
+                    float hub = layout.Hub * Scale_;
+                    g.FillEllipse(dark, C.X - hub, C.Y - hub, hub * 2, hub * 2);
+                    g.DrawEllipse(ring, C.X - hub, C.Y - hub, hub * 2, hub * 2);
+                }
+                foreach (var d in layout.Dials) DrawDial(g, dark, ring, d[0] * Scale_, d[1] * Scale_, d[2] * Scale_);
+                foreach (var r in layout.Rollers)
+                    using (var path = Box(r[0], r[1], r[2], r[3], 6, r[4])) { g.FillPath(dark, path); g.DrawPath(ring, path); }
+                if (layout.RightStick == null) return;
+                float live = new[] { "RightStickUp", "RightStickRight", "RightStickDown", "RightStickLeft" }.Max(t => Live(t));
+                using (var lit = new SolidBrush(Anim.Mix(Color.FromArgb(28, 30, 36), LitTop, Math.Min(1, live))))
+                    DrawDial(g, lit, ring, layout.RightStick[0] * Scale_, layout.RightStick[1] * Scale_, layout.RightStick[2] * Scale_);
+            }
+        }
+
+        static void DrawDial(Graphics g, Brush fill, Pen ring, float x, float y, float r)
+        {
+            g.FillEllipse(fill, C.X + x - r, C.Y + y - r, r * 2, r * 2);
+            g.DrawEllipse(ring, C.X + x - r, C.Y + y - r, r * 2, r * 2);
+            if (r > 8) g.DrawEllipse(ring, C.X + x - r / 2, C.Y + y - r / 2, r, r);
         }
 
         protected override void PaintPart(Graphics g, Part part)
         {
             if (part.Target == "Steering")
             {
-                // The rim: a thick ring with a light grip line and the centre marker on top.
-                using (var rim = new Pen(Color.FromArgb(40, 42, 48), 26f)) g.DrawEllipse(rim, C.X - 147, C.Y - 147, 294, 294);
-                using (var shine = new Pen(Color.FromArgb(62, 66, 76), 2f)) g.DrawEllipse(shine, C.X - 158, C.Y - 158, 316, 316);
-                using (var inner = new Pen(Color.FromArgb(24, 25, 30), 2f)) g.DrawEllipse(inner, C.X - 135, C.Y - 135, 270, 270);
-                if (part.Target == hover) using (var lit = new Pen(Color.FromArgb(24, 255, 255, 255), 26f)) g.DrawEllipse(lit, C.X - 147, C.Y - 147, 294, 294);
-                Dark.FillRounded(g, Color.FromArgb(236, 238, 242), new RectangleF(C.X - 5, C.Y - 160, 10, 26), 3);
+                // The rim, with light edges and the centre marker on top; then what lies on the plates.
+                using (var rim = new SolidBrush(Color.FromArgb(40, 42, 48))) g.FillPath(rim, part.Shape);
+                using (var shine = new Pen(Color.FromArgb(62, 66, 76), 1.6f)) g.DrawPath(shine, part.Shape);
+                if (part.Target == hover) using (var lit = new SolidBrush(Color.FromArgb(24, 255, 255, 255))) g.FillPath(lit, part.Shape);
+                if (layout.Rim != Rim.Formula) Dark.FillRounded(g, Color.FromArgb(236, 238, 242), new RectangleF(C.X - 5, C.Y - R, 10, Thick), 3);
+                DrawFittings(g);
                 if (part.Target == Selected)
                 {
                     using (var glow = new Pen(Color.FromArgb(70, SelectColor), 7f)) g.DrawPath(glow, part.Shape);
@@ -1051,9 +1289,9 @@ namespace RyGT
                     case "Circle": g.DrawEllipse(pen, cx - 4.5f, cy - 4.5f, 9, 9); break;
                     case "Cross": g.DrawLine(pen, cx - 4, cy - 4, cx + 4, cy + 4); g.DrawLine(pen, cx + 4, cy - 4, cx - 4, cy + 4); break;
                     case "Square": g.DrawRectangle(pen, cx - 4, cy - 4, 8, 8); break;
-                    case "L1": case "R1": g.DrawString(part.Target, SmallFont, brush, new RectangleF(b.X, b.Y, b.Width, b.Height), format); break;
+                    case "L1": case "R1": case "L4": case "R4": g.DrawString(part.Target, SmallFont, brush, new RectangleF(b.X, b.Y, b.Width, b.Height), format); break;
                     case "L2": case "R2": case "L3": case "R3": g.DrawString(part.Target, SmallFont, brush, new RectangleF(b.X - 4, b.Y, b.Width + 8, b.Height), format); break;
-                    case "Options": g.DrawString("OPT", SmallFont, brush, new RectangleF(b.X - 4, b.Y, b.Width + 8, b.Height), format); break;
+                    case "Options": for (int line = -1; line <= 1; ++line) g.DrawLine(pen, cx - 4, cy + line * 3, cx + 4, cy + line * 3); break;
                     case "TouchLeft": g.DrawString("TOUCH", SmallFont, brush, new RectangleF(b.X - 6, b.Y, b.Width + 12, b.Height), format); break;
                 }
             }
@@ -1945,7 +2183,14 @@ namespace RyGT
                 SaveWheel();
             };
             to.Controls.Add(new SettingRow("Game sees", present));
+            if (game.TitleId == GameInfo.GT7.TitleId)
+            {
+                var buttons = Note(ButtonsNote);
+                buttons.ForeColor = Dark.AccentText;
+                to.Controls.Add(buttons);
+            }
             to.Controls.Add(presentNote);
+            to.Controls.Add(Note(FeelNote));
             if (wheel.PadIsWheel) // a test switch that takes the game's forces away: only shown to turn it off
             {
                 to.Controls.Add(WheelSwitch("Gamepad stands in for the wheel", () => wheel.PadIsWheel, on => wheel.PadIsWheel = on));
@@ -1956,6 +2201,8 @@ namespace RyGT
         ComboBox present;
         Slider vibration; // GT7 only
         Label presentNote;
+        internal const string ButtonsNote = "Check your buttons in GT7 after a change here: the game keeps a separate button page for each wheel, so the same button can do something else, even reverse. Look at it before you race.";
+        internal const string FeelNote = "Experimental: this is our closest match for your wheel, not a rule. Force feedback is personal, so try a few and keep the one that feels best in your hands.";
 
         /// FEAT-RT-187: the slider's end depends on the model.
         void ShowVibration()
@@ -1969,14 +2216,22 @@ namespace RyGT
         /// The model follows the picked wheel; the note says what the chosen one means.
         void ShowPresent()
         {
+            wheelView.Model = wheel.Present;
+            // The second paddles are on some of the drawings only.
+            if (rig && tabs.SelectedIndex == 0 && (RigTarget == "L4" || RigTarget == "R4") && !wheelView.WheelTargets.Contains(RigTarget)) Pick("Steering");
             if (!present.DroppedDown && present.SelectedIndex != wheel.Present) present.SelectedIndex = wheel.Present;
-            string note = "Set for you when you pick your wheel." +
-                (wheel.Present == 0 ? " The game gives a Fanatec base its finest force, so every make without a profile of its own gets this one."
-                                    : " The game uses its own " + (wheel.Present == 1 ? "Logitech" : "Thrustmaster") + " force feedback and button layout.");
-            if (wheel.Present == 2) note += " " + Wheel.T300ModeHint;
-            if (wheel.Present == Wheel.PresentGtDdPro) note = "The same fine force as a Fanatec Podium, with the game's own vibration on top (the Vibration slider) and the button page of a GT DD Pro. It works with any wheel that has force feedback. Changes count at the next game start.";
-            if (wheel.Present == Wheel.PresentCslElite) note = "The same force as a Fanatec Podium, with the button page of a CSL Elite. Changes count at the next game start.";
-            if (wheel.Present == Wheel.PresentMoza) note = "The game drives your wheel as a MOZA base. It works with any wheel that has force feedback. Changes count at the next game start.";
+            string note;
+            switch (wheel.Present)
+            {
+                case Wheel.PresentPodium: note = "The game's finest force. Every make the game does not know, such as Simagic, Simucube or Asetek, gets this one."; break;
+                case Wheel.PresentGtDdPro: case Wheel.PresentGtDdExtreme:
+                    note = "The same fine force as a Fanatec Podium, with the game's own vibration on top (the Vibration slider)."; break;
+                case Wheel.PresentCslElite: note = "The same force as a Fanatec Podium, with the button page of a CSL Elite."; break;
+                case Wheel.PresentMoza: note = "The game drives your wheel as a MOZA base: a smoother force, with the game's own vibration on top."; break;
+                case Wheel.PresentG29: case Wheel.PresentGPro: case Wheel.PresentRs50: note = "The game's Logitech force, which is coarser than a Fanatec Podium's."; break;
+                default: note = "The game's Thrustmaster force, which is coarser than a Fanatec Podium's. " + Wheel.T300ModeHint; break;
+            }
+            note = "Set for you when you pick your wheel; the drawing shows its buttons as in the game. " + note + " Changes count at the next game start.";
             if (presentNote.Text != note) presentNote.Text = note;
         }
 

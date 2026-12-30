@@ -1485,11 +1485,40 @@ namespace RyGT
             Check(gt7.Devices[0].Name == "PXN wheel", "The picked wheel comes first in the list");
             Check(gt7.Present == 0, "A wheel without a profile of its own is a Fanatec base to the game");
             gt7.Choose("046d:c24f");
-            Check(gt7.Present == 1, "A Logitech is a G29 to the game");
+            Check(gt7.Present == 1, "A G29 is one to the game");
+            // FEAT-RT-189: the exact base where the game knows it
+            foreach (var one in new[] { "0eb7:0006 0", "0eb7:0007 0", "0eb7:0004 5", "0eb7:0001 5", "0eb7:0099 0", "0eb7:0e03 5", "046d:c2ff 1", "044f:b669 2", "044f:b692 2", "346e:0005 0", "0eb7:0005 5", "0eb7:0020 3", "046d:c266 1", "046d:c26e 1", "046d:c268 6",
+                                        "046d:c272 6", "046d:c274 1", "046d:c276 1", "044f:b66d 2", "044f:b677 2", "044f:b684 2", "044f:b6a1 2", "3670:0500 0", "16d0:0d66 0" })
+            {
+                gt7.Choose(one.Substring(0, 9));
+                Check(gt7.Present == int.Parse(one.Substring(10)), "The base for " + one.Substring(0, 9) + ": " + Wheel.PresentNames[gt7.Present]);
+            }
+            Check(Wheel.PresentFor("046d:c276", false, false) == Wheel.PresentG29 && Wheel.PresentFor("0eb7:0020", false, false) == Wheel.PresentPodium &&
+                  Wheel.PresentFor("044f:b677", false, false) == Wheel.PresentPodium && Wheel.PresentFor("044f:b66e", false, false) == Wheel.PresentT300, "GT Sport gets one of its three");
+            gt7.Choose("0eb7:0020");
+            Check(gt7.Vibration == 20, "Picking a GT DD Pro sets its vibration");
+            gt7.Present = Wheel.PresentGtDdExtreme;
+            gt7.Save();
+            Check(new Wheel(folder, GameInfo.GT7).Present == Wheel.PresentGtDdExtreme, "The GT DD Extreme is saved apart from the GT DD Pro");
+            Check(Wheel.PresentIds.Distinct().Count() == Wheel.PresentIds.Length, "No two bases are saved alike");
+            using (var drawing = new WheelDiagram())
+                for (int i = 0; i < Wheel.PresentNames.Length; ++i)
+                {
+                    drawing.Model = i;
+                    var targets = drawing.WheelTargets;
+                    var wanted = new[] { "Triangle", "Circle", "Cross", "Square", "Up", "Down", "Left", "Right", "L1", "R1", "L2", "R2", "L3", "R3", "Options", "TouchLeft",
+                                         "RightStickUp", "RightStickRight", "RightStickDown", "RightStickLeft" };
+                    if (i == Wheel.PresentPodium) wanted = wanted.Concat(new[] { "L4", "R4" }).ToArray();
+                    Check(targets.OrderBy(t => t).SequenceEqual(wanted.OrderBy(t => t)), "Every button once on the drawing of the " + Wheel.PresentNames[i]);
+                }
             gt7.Choose("044f:b66e");
             Check(gt7.Present == 2, "A T300RS is one to the game");
             gt7.Choose("044f:b696");
-            Check(gt7.Present == 0, "Another Thrustmaster is not");
+            Check(gt7.Present == 2, "Another Thrustmaster is the nearest one the game knows");
+            Check(Wheel.PresentFor("346e:0005", true, true) == Wheel.PresentMoza && Wheel.PresentFor("346e:0005", true, false) == Wheel.PresentPodium &&
+                  Wheel.PresentFor("3670:0500", true, true) == Wheel.PresentPodium && Wheel.PresentFor("044f:b696", false, false) == Wheel.PresentPodium,
+                  "Every MOZA is one to 1.73 alone; other makes and GT Sport stay as they were");
+            Check(!Wheel.PresentNamesFor(true, false).Any(n => n.StartsWith("MOZA")) && Wheel.PresentNamesFor(true, false).Length == 11, "GT7 1.71 is offered the eleven bases it knows");
             // FEAT-RT-177: a MOZA is one to GT7 1.73, which alone knows them
             Check(!gt7.MozaOffered, "Without 1.73 there is no MOZA");
             gt7.Choose("346e:0002");
@@ -1508,7 +1537,7 @@ namespace RyGT
             Check(Wheel.PresentNamesFor(true, false).Length == Wheel.PresentMoza && Wheel.PresentNamesFor(true, true).Length == Wheel.PresentIds.Length, "MOZA is offered only where the game has it");
             // FEAT-RT-187
             Check(Wheel.PresentNamesFor(false, false).Length == 3 && Wheel.PresentNames.Length == Wheel.PresentIds.Length, "GT Sport keeps its three models");
-            Check(Wheel.PresentIds[Wheel.PresentGtDdPro] == "0eb7:0e07" && Wheel.PresentIds[Wheel.PresentCslElite] == "0eb7:0e04" && Wheel.PresentIds[Wheel.PresentMoza] == "346e:0004", "Each model has its own ID");
+            Check(Wheel.PresentNames[Wheel.PresentMoza].StartsWith("MOZA") && Wheel.PresentNames[Wheel.PresentTGt] == "Thrustmaster T-GT" && Wheel.PresentIds[Wheel.PresentTGt] == "044f:b684" && Wheel.PresentIds[Wheel.PresentGtDdPro] == "0eb7:0e07" && Wheel.PresentIds[Wheel.PresentCslElite] == "0eb7:0e04" && Wheel.PresentIds[Wheel.PresentMoza] == "346e:0004", "Each model has its own ID");
             gt7.Choose("36e6:4010");
             gt7.Present = Wheel.PresentGtDdPro;
             gt7.Vibration = Wheel.VibrationForModel(gt7.Present);

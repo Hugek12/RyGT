@@ -19,6 +19,15 @@ release here and `Version.cs` disagree.
   the new button "Check game files" compares samples from every file in a few seconds, or on request all of them (SHA-256).
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
+* FEAT-RT-189: picking your wheel sets "Game sees" to exactly that base where GT7 knows it: Fanatec Podium, GT DD Pro and CSL Elite,
+  Logitech G29/G923 and G PRO, Thrustmaster T300RS, and MOZA (GT7 1.73). An RS50 begins as a G29, a T150, a T-GT and a T598 as a
+  T300RS; those, and a GT DD Extreme, can be picked by hand. Another
+  wheel of these makes gets the nearest one (a MOZA R3 the R5 / R16, a T248 the T300RS). All other makes are a Fanatec Podium, as before.
+* FEAT-RT-189: a warning under "Game sees": GT7 has a button page for each wheel, so check your buttons after a change.
+* FEAT-RT-189: a line under "Game sees" says that the choice is experimental and yours to change. The guide: docs/user/WHEEL_MODELS.md.
+* FEAT-RT-189: the wheel drawing is that of the base in "Game sees", with each button where the game's button page has it. Pressed
+  buttons light up blue.
+* FEAT-RT-189: a Fanatec Podium has its second pair of paddles, L4 and R4, on the drawing. Map any two buttons of your wheel to them.
 * FEAT-RT-187: "Game sees" has two more Fanatec models for GT7: the GT DD Pro, with the game's own vibration on top of the force, and
   the CSL Elite. Each has its own name and button page in the game. Picking one sets the Vibration slider (20% for a GT DD Pro); moving the slider now counts while the game runs.
 * FEAT-RT-187: "Fanatec direct drive" in "Game sees" is now called "Fanatec Podium", the name the game itself shows for it. The setting

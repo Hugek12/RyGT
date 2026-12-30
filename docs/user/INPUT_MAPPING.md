@@ -14,7 +14,7 @@ Supported input sources are:
 
 Game-controller bindings are enabled automatically and are not affected by keyboard or mouse overrides in this file.
 
-Supported actions are `Cross`, `Circle`, `Triangle`, `Square`, `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `Options`, `Up`, `Right`, `Down`, `Left`, `LeftStickLeft`, `LeftStickRight`, `LeftStickUp`, `LeftStickDown`, `RightStickLeft`, `RightStickRight`, `RightStickUp`, `RightStickDown`, `TouchLeft`, `TouchRight`, `ToggleMouse`, `ToggleFullscreen`, `Gear1`, `Gear2`, `Gear3`, `Gear4`, `Gear5`, `Gear6`, `Gear7`, `GearR`, and `Handbrake`.
+Supported actions are `Cross`, `Circle`, `Triangle`, `Square`, `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `L4`, `R4` (the second pair of paddles, with "Game sees" on a Fanatec), `Options`, `Up`, `Right`, `Down`, `Left`, `LeftStickLeft`, `LeftStickRight`, `LeftStickUp`, `LeftStickDown`, `RightStickLeft`, `RightStickRight`, `RightStickUp`, `RightStickDown`, `TouchLeft`, `TouchRight`, `ToggleMouse`, `ToggleFullscreen`, `Gear1`, `Gear2`, `Gear3`, `Gear4`, `Gear5`, `Gear6`, `Gear7`, `GearR`, and `Handbrake`.
 
 For example, this changes Cross to F or Space, moves the left stick to IJKL, uses the mouse buttons for Square and R2, and keeps all other built-in bindings:
 
@@ -104,6 +104,8 @@ Handbrake = JOYBUTTON:24@Shifter
 
 ### Picking your wheel, pedals and shifter
 
+Which wheel the game then sees, and why you may want another one: [Which wheel does the game see?](WHEEL_MODELS.md)
+
 RyGT gives force feedback to the wheels it knows. If yours only steers, or the force goes to another device (a shifter with motors, for example), pick your wheel base in the launcher: **Wheel & Pedals > Wheel > My wheel is**. The choice is saved in `<serial>.ryty-wheel.ini` on your PC, for each game, and counts from the next start of the game. It needs a wheel whose Windows driver offers DirectInput force feedback; the launcher says so when it does not.
 
 **Wheel & Pedals > Pedals** and **Wheel & Pedals > Shifter** have the same list. Picked pedals are used alone, whatever else is connected; without a pick RyGT looks on the wheel first and then on other devices. Pedals and shifters need no force feedback. **Detect all** asks for each pedal, or each gear, in turn and saves them in `ryty-input.ini`. A picked shifter or pedal set is not taken for the wheel, and with the wheel picked too it gets no centering spring.
@@ -123,7 +125,7 @@ Optional, beside the game executable, with `Key = Value` lines:
 | `PedalMax` | 65535 | Pedal value reported at full press. |
 | `PedalDeadzone` | 2 | Percent of pedal travel ignored at the released end (0-20), so a noisy pedal rests at 0. |
 | `AngleUnit` | `deg` | Unit of the reported steering angle (`deg` or `rad`). |
-| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec Podium (DD1, DD2), `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite; GT7 1.73 only: `346e:0004` a MOZA. The launcher sets it when you pick your wheel: a Logitech and a T300RS are themselves, every other wheel is a Fanatec base. |
+| `Present` | `0eb7:0e05` | USB vendor:product the wheel is presented as: `0eb7:0e05` a Fanatec Podium (DD1, DD2), `046d:c24f` a Logitech G29, `044f:b66d` a Thrustmaster T300RS; GT7 only: `0eb7:0e07` a Fanatec GT DD Pro and `0eb7:0e07:0c` a GT DD Extreme (the game then sends its vibration too), `0eb7:0e04` a Fanatec CSL Elite, `046d:c269` a Logitech G PRO, `046d:c274` an RS50, `044f:b684` a Thrustmaster T-GT, `044f:b6a1` a T598, `044f:b677` a T150; GT7 1.73 only: `346e:0004` a MOZA (R5 or R16). The launcher sets it when you pick your wheel: a base the game knows is itself, except that an RS50 begins as a G29 and a T150, a T-GT and a T598 as a T300RS; another wheel of a make GT7 knows is the nearest base of that make, and every other make is a Fanatec Podium. |
 | `Capability` | 0 | Steering-wheel capability bits reported to the game. |
 | `FfbGain` | 100 | Force feedback strength in percent (0-200). |
 | `FfbInvert` | 0 | 1 reverses the direction of constant forces. |

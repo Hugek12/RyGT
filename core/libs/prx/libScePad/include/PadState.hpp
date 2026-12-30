@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <exception>
 #include "SceTypes.hpp"
+#include "prx/libScePad/include/T300Protocol.hpp"
 
 struct PadTouchPoint {
     bool active = false;
@@ -203,8 +204,12 @@ struct WheelSettings {
     bool IsPart(unsigned usbVendor, unsigned usbProduct) const {
         return !device.Is(usbVendor, usbProduct) && (pedals.Is(usbVendor, usbProduct) || shifter.Is(usbVendor, usbProduct));
     }
-    // FEAT-RT-031: native T300RS identity presented to the guest's Thrustmaster SDK.
-    bool IsT300() const { return vendor == 0x044f && product == 0xb66d; }
+    // FEAT-RT-189: a third number behind "Present": the Fanatec base model, for a GT DD Extreme (12), which has the GT DD Pro's USB ID.
+    unsigned baseModel = 0;
+    // FEAT-RT-031, FEAT-RT-189: the Thrustmaster wheels GT7 drives as a T300RS (T300Protocol.hpp).
+    bool IsT300() const { return vendor == 0x044f && T300Protocol::ModelOf(product) != 0; }
+    // The USB product the game finds: on a PS4 a T150, a T-GT and a T598 have the T300RS's; the game then asks them for their model.
+    unsigned UsbProduct() const { return IsT300() ? T300Protocol::T300RS : product; }
     bool IsFanatec() const { return vendor == 0x0eb7; }
     // FEAT-RT-187: a GT DD Pro, the Fanatec base GT7 plays its vibration on.
     bool TakesVibration() const { return IsFanatec() && product == 0x0e07; }

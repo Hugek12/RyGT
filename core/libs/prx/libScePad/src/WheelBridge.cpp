@@ -536,13 +536,16 @@ void WheelReport(const std::uint8_t* report, std::size_t length) {
 }
 
 bool WheelFeatureReport(int reportId, std::uint8_t* report, std::size_t length) {
-    if (Wheel().IsT300()) return T300Protocol::Feature(reportId, report, length);
+    if (Wheel().IsT300()) return T300Protocol::Feature(reportId, report, length, Wheel().product);
     if (!Wheel().IsFanatec() || report == nullptr) return false;
     if (reportId == 0x33) {
-        // The rim's extra inputs (analog paddles, dials, encoders), read while driving: all at
-        // rest. Without an answer the SDK's input update fails and the car cannot be driven.
+        // The rim's extra inputs (analog paddles, dials, encoders), read while driving: all at rest but the second pair of
+        // paddles (FEAT-RT-189). Without an answer the SDK's input update fails and the car cannot be driven.
         std::uint8_t extra[64]{};
         extra[0] = 0x33;
+        extra[12] = FanatecPaddles(ReadWheel().buttons);
+        static std::atomic<bool> told{false};
+        if (extra[12] != 0 && !told.exchange(true)) PAD_WHEEL_LOG("Pad: wheel: the second paddles go to the game (%02x)", extra[12]);
         std::memcpy(report, extra, std::min<std::size_t>(length, sizeof(extra)));
         return true;
     }
@@ -558,6 +561,7 @@ bool WheelFeatureReport(int reportId, std::uint8_t* report, std::size_t length) 
     config[6] = 0x01;  // ClubSport pedals (with a clutch)
     config[7] = 0x02;
     config[8] = 0xb0;  // firmware 688
+    config[12] = static_cast<std::uint8_t>(Wheel().baseModel);  // FEAT-RT-189: 12: a GT DD Extreme
     std::memcpy(report, config, std::min<std::size_t>(length, sizeof(config)));
     return true;
 }
@@ -684,6 +688,8 @@ const WheelSettings& Wheel() {
                 if (colon != std::string::npos) {
                     result.vendor = static_cast<unsigned>(std::strtoul(value.substr(0, colon).c_str(), nullptr, 16));
                     result.product = static_cast<unsigned>(std::strtoul(value.substr(colon + 1).c_str(), nullptr, 16));
+                    const auto model = value.find(':', colon + 1);
+                    if (model != std::string::npos) result.baseModel = std::strtoul(value.substr(model + 1).c_str(), nullptr, 16) & 0xff;
                 }
             } else if (key == "device" || key == "pedals" || key == "shifter") {  // FEAT-RT-176; empty: RyGT looks for it itself
                 const auto colon = value.find(':');
@@ -701,7 +707,8 @@ const WheelSettings& Wheel() {
         PAD_WHEEL_LOG("Pad: force feedback: gain %d%%, damping %d%%, detail %d%%, vibration %d%%%s", result.ffbGain, result.ffbDamping,
             result.ffbDetail, result.ffbVibration, result.ffbInvert ? ", reversed" : "");
         APS5_LOG_ERR("Pad: pedal deadzone %d%%", result.pedalDeadzone);
-        APS5_LOG_ERR("Pad: the game sees the wheel as %04x:%04x, vibration %d%%", result.vendor, result.product, result.ffbVibration);
+        APS5_LOG_ERR("Pad: the game sees the wheel as %04x:%04x%s, vibration %d%%", result.vendor, result.product,
+            result.baseModel != 0 ? " (another base model)" : "", result.ffbVibration);
         PAD_WHEEL_LOG("Pad: wheel settings: rotation %d, pedal max %u, angle in %s, present as %04x:%04x, capability 0x%x",
             result.rotation, result.pedalMax, result.angleRadians ? "radians" : "degrees", result.vendor, result.product, result.capability);
         const auto picked = [](const char* what, const WheelSettings::UsbId& id) {
