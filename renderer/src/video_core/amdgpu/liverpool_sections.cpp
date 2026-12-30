@@ -69,6 +69,13 @@ bool SeenPlainDraw(const AmdGpu::Regs& regs); // vk_rasterizer_ahead.cpp
 bool NativeModeRequested();                   // vk_rasterizer_native.cpp
 } // namespace Vulkan
 
+#ifdef RYGT_SLOW_TURNS
+/// For a libkernel with RYGT_RUNTIME_TURNS: the turn it is.
+extern "C" __declspec(dllexport) const std::atomic<u32>* RytySlowStage() {
+    return &AmdGpu::SlowTurns::g_stage;
+}
+#endif
+
 namespace AmdGpu {
 
 /// A draw as the command thread hands it over: a cache line. Assigning swaps, so what lay in a place of a chunk comes back

@@ -17,8 +17,8 @@
 
 namespace AmdGpu::SlowTurns {
 
-enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, DrawsBefore, LookupsBefore, BothBefore, GameUpdate, GameRender, GameBuild, CullAhead, AnswerPoll, UrgentEnds, UrgentStops, Count };
-inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes", "draws as before", "ranges looked up as before", "draws and look-ups as before", "GT7's update more", "GT7's render thread more", "GT7's build more", "culling ahead of the draws", "answers polled for", "an answer ends a shared pass", "and the main recorder stops for it"};
+enum Stage : u32 { None, Commands, Recorder, Helpers, Vulkan, Card, Slowed, SeenBefore = Slowed, JobsBefore, SmallBefore, ShorterPasses, FewerJobs, Further, NextBefore, DrawsBefore, LookupsBefore, BothBefore, GameUpdate, GameRender, GameBuild, CullAhead, AnswerPoll, UrgentEnds, UrgentStops, WakesBefore, Count };
+inline constexpr std::array<const char*, Count> Names{"as it is", "command thread more", "main recorder more", "helpers more", "Vulkan thread more", "card more", "draws recognised as before", "jobs looked up as before", "without the small changes", "shorter passes shared", "128 jobs elsewhere", "768 ahead", "without the last two changes", "draws as before", "ranges looked up as before", "draws and look-ups as before", "GT7's update more", "GT7's render thread more", "GT7's build more", "culling ahead of the draws", "answers polled for", "an answer ends a shared pass", "and the main recorder stops for it", "job wake-ups as before"};
 inline std::atomic<u32> g_stage{};
 inline std::atomic<u64> g_frame{}, g_ticks{}; ///< the picture being decoded; what is asked for, in ticks
 inline std::array<std::atomic<u64>, Count> g_added{};
@@ -34,7 +34,7 @@ inline u32 Asked() {
 constexpr Stage OfRecorder(u32 who) noexcept { return who == 0 ? Recorder : Helpers; }
 /// RYTY_SLOW_ONLY=<stage>: that one alone against the pictures as they are; 6: without PERF-SGT-533 and 534; 7: without 535; 8: without 535, 550 and 551. Numbers that were
 /// never compared: 9: a pass is long from 16 draws, not 32 (24 the last time, not 48); 10: 128 jobs ahead outside of long passes, not 256;
-/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: without FEAT-SGT-095 (with SHADGT_REPEAT_DRAWS=1); 14: without 580; 15: without either. 16 and 17 get work again: GT7's own update and its render thread, in a race with a rate of its own (picture_clock.h); 17 lies before the wait for the card, 18 behind it. 19: SHADGT_VR_FAST_CULL=1; 20: SHADGT_ANSWER_SPIN_US=1000; 21: SHADGT_RECORDERS_TEST=64; 22: 192. Several, "8,9,11": each in its turn.
+/// 11: 768 draws ahead, not 512; 12: without PERF-SGT-553 and 554; 13: without FEAT-SGT-095 (with SHADGT_REPEAT_DRAWS=1); 14: without 580; 15: without either. 16 and 17 get work again: GT7's own update and its render thread, in a race with a rate of its own (picture_clock.h); 17 lies before the wait for the card, 18 behind it. 19: SHADGT_VR_FAST_CULL=1; 20: SHADGT_ANSWER_SPIN_US=1000; 21: SHADGT_RECORDERS_TEST=64; 22: 192. 23: without PERF-RT-186 (a libkernel with RYGT_RUNTIME_TURNS). Several, "8,9,11": each in its turn.
 struct Chosen {
     std::array<u32, 7> of{};
     u32 count = 0;
