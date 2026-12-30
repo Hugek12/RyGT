@@ -17,8 +17,10 @@
 // Both hold inside one command list only, and compare with the draw this recorder recorded last.
 #include "video_core/renderer_vulkan/vk_rasterizer_native_internal.h"
 #include "common/bindless_switch.h"
+#include "ryty_gpu/gt7_pause_backdrop.h"
 #include "ryty_gpu/ryty_vr_focus.h"
 #include "common/buffer_parts.h"
+#include "video_core/renderer_vulkan/corner_in_place.h"
 #include "video_core/renderer_vulkan/vk_bindless_heap.h"
 
 namespace Vulkan {
@@ -223,6 +225,39 @@ void NativeRenderer::CheckKeptPixel(const DrawBindings& b) {
     }
 }
 
+// PERF-SGT-579: GT7's shared passes hold some 2,100 of its 2,600 draws, and all draws of one have its targets. What RecordDraw
+// asks beyond a draw's own bindings and state is the same for each of them, but for the programs and pipelines that it treats
+// in a way of their own: with any other, a draw behind an ordinary one takes the short way whatever its pipeline and state.
+static bool AskOrdinary(const GraphicsPipeline& pipeline) {
+    const auto& key = pipeline.GetGraphicsKey();
+    if (pipeline.LdsEmulation() != 0 || pipeline.UsesSampleTable() || pipeline.UsesSample0Offsets() || pipeline.RasterSamples() == 2 ||
+        key.color_buffers[0].hdr_ui_layer) {
+        return false;
+    }
+    const Shader::Info* const fragment = pipeline.GetStages()[PixelStage];
+    if (!fragment) return true;
+    const u64 hash = fragment->pgm_hash;
+    // Photo mode's box, the smoothing's atlas and the two compositions, the blur behind the pause menu, the mirror's levels, the
+    // temporal anti-aliasing; the pause picture and the race's maps.
+    for (const u32 own : {0xcc4e73c3u, 0x184b619cu, 0xdf75f23bu, 0xb33ec4dfu, 0x3be222a4u, 0x339649b3u, 0x90885c7bu, 0xcfa125ddu}) {
+        if (u32(hash) == own) return false;
+    }
+    return hash != Shader::Gt7Map::Variant && !Gt7PauseBackdrop::IsLibraryShader(hash, Gt7PauseBackdrop::FragmentHash) &&
+           !IsSceneCompositionShader(hash) && !CornerInPlace::Is(hash);
+}
+
+static bool Ordinary(const GraphicsPipeline& pipeline) {
+    u8 known = pipeline.OrdinaryDraws().load(std::memory_order_relaxed);
+    if (known == 0) [[unlikely]] pipeline.OrdinaryDraws().store(known = AskOrdinary(pipeline) ? 1 : 2, std::memory_order_relaxed);
+    return known == 1;
+}
+
+static bool SameSamples(const GraphicsPipeline& a, const GraphicsPipeline& b) {
+    const auto& x = a.GetGraphicsKey();
+    const auto& y = b.GetGraphicsKey();
+    return x.num_samples == y.num_samples && x.depth_samples == y.depth_samples && x.color_samples == y.color_samples;
+}
+
 NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
                                                   const GraphicsPipeline& pipeline,
                                                   const std::shared_ptr<const void>& owner,
@@ -238,8 +273,11 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     };
     static_assert(std::tuple_size_v<decltype(last.registers)> == AmdGpu::RegVersions::Count);
     const auto* const versions = r.liverpool->DrawRegVersions();
-    if (last.pipeline != &pipeline || last.is_indexed != is_indexed || !versions ||
-        last.registers != versions->at) {
+    using Versions = AmdGpu::RegVersions;
+    const bool same = last.pipeline == &pipeline && last.is_indexed == is_indexed && versions && last.registers == versions->at;
+    if (!same && !(ctx.section && !section_part.inside && Native::RepeatDrawsOfAnyState() && last.any_state && versions && // PERF-SGT-579
+                   last.registers[Versions::Targets] == versions->at[Versions::Targets] && Ordinary(pipeline) &&
+                   (last.pipeline == &pipeline || SameSamples(*last.pipeline, pipeline)))) {
         return no(Native::MemoRepeatState);
     }
     const auto in_pass = [&] {
@@ -249,13 +287,12 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     if (!in_pass() || s.fb_held || !s.lds_readers.empty() || s.buffers_written || writebacks_due) {
         return no(Native::MemoRepeatPass);
     }
-    using Versions = AmdGpu::RegVersions;
     const auto& made = s.dynamic.made_from;
-    if (made.viewports != versions->at[Versions::Viewport] ||
-        made.depth_stencil != versions->at[Versions::DepthStencil] ||
-        made.primitive != versions->at[Versions::Primitive] ||
-        made.raster != versions->at[Versions::Raster] || made.blend != versions->at[Versions::Blend] ||
-        s.dynamic.Pending() ||
+    if ((same && (made.viewports != versions->at[Versions::Viewport] ||
+                  made.depth_stencil != versions->at[Versions::DepthStencil] ||
+                  made.primitive != versions->at[Versions::Primitive] ||
+                  made.raster != versions->at[Versions::Raster] || made.blend != versions->at[Versions::Blend] ||
+                  s.dynamic.Pending())) ||
         UiHires::Get().scale != 0.0f || temporal.pending_out || temporal.hud_batch_open ||
         r.FrameDumpActive() || Rasterizer::ExposureLogOn() || Native::GpuCheckpoints::Requested()) {
         return no(Native::MemoRepeatState);
@@ -264,8 +301,9 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     const Targets& targets = ctx.targets_memo.targets;
     if (!ctx.pass_kept || !PassStillKept(targets)) return no(Native::MemoRepeatPass);
     static thread_local u32 checks = 0;
-    if (CheckThis(checks)) return Repeat::Check;
+    if (CheckThis(checks)) return same ? Repeat::Check : Repeat::CheckOther;
 
+    if (!same) pipeline.NoteEyeWords();
     DrawBindings& b = NextBindings();
     StartBindings(pipeline, regs, b, true);
     const u64 bind_start = Native::MemoCountsOn() ? __rdtsc() : 0;
@@ -332,6 +370,16 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
         RingHold(const RingHold&) = delete;
         RingHold& operator=(const RingHold&) = delete;
     } ring_hold{publish_once ? s.cmd.Ring() : nullptr}; // PERF-SGT-516
+    if (!same) {
+        DynamicState* const saved = std::exchange(Rasterizer::t_dynamic_state, &s.dynamic);
+        r.ctx->attachment_feedback_loop = vk::ImageAspectFlags{};
+        {
+            SetupClock clock{ctx.setup_timed, Native::MemoSetupStateTicks};
+            r.UpdateChangedState(&pipeline, is_indexed, false);
+        }
+        s.dynamic.Commit(r.instance, CmdBuf{s.cmd});
+        Rasterizer::t_dynamic_state = saved;
+    }
     {
         SetupClock setup{ctx.setup_timed, Native::MemoSetupVertexTicks};
         if (record) {
@@ -377,7 +425,9 @@ NativeRenderer::Repeat NativeRenderer::RepeatDraw(const AmdGpu::Regs& regs,
     CaptureNativeFsr(pipeline, targets, b);
     NATIVE_DIAGNOSTIC(++stats.draws);
     ++s.commands;
-    ctx.last_draw.plain = true;
+    auto& now = ctx.last_draw;
+    now.plain = true;
+    if (!same) now.is_indexed = is_indexed, now.pipeline = &pipeline, now.registers = versions->at;
     Native::MemoCount(Native::MemoRepeated);
     ChunkFlushCheck();
     Report();

@@ -978,9 +978,17 @@ inline bool RepeatDrawsOn() {
     READ_ONCE(bool, on_once);
     const bool on = on_once([] {
         const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
-        return v && v[0] == '1';
+        return v && (v[0] == '1' || v[0] == '2');
     });
     return on;
+}
+/// PERF-SGT-579 (SHADGT_REPEAT_DRAWS=2): in a shared pass also draws with another pipeline or state than the last one's.
+inline bool RepeatDrawsOfAnyState() {
+    READ_ONCE(bool, on_once);
+    return on_once([] {
+        const char* v = std::getenv("SHADGT_REPEAT_DRAWS");
+        return v && v[0] == '2';
+    });
 }
 /// SHADGT_KEEP_CHECK=<n>: every n-th of either is done in full instead and compared (0: none).
 inline u32 KeepCheckEvery() {

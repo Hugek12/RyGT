@@ -3135,11 +3135,12 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
     }
 #endif
     // FEAT-SGT-095: a draw that changes neither state nor pipeline does only what is its own.
-    bool check_repeat = false;
+    bool check_repeat = false, repeat_other_state = false;
     if (after_plain && !indirect && !world_hud && !quad_list && !use_game_taa && !prepared && !retained_tag) {
         const Repeat repeat = RepeatDraw(regs, *pipeline, pipeline_owner, is_indexed, index_offset);
         if (repeat == Repeat::Done) return;
-        check_repeat = repeat == Repeat::Check;
+        check_repeat = repeat != Repeat::No;
+        repeat_other_state = repeat == Repeat::CheckOther;
     }
     const u64 repeat_list = Ctx().stream.serial, repeat_pass = Ctx().stream.pass_serial;
     bool repeat_state = true;
@@ -6431,7 +6432,7 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
             }
         }
 #endif
-        if (check_repeat) repeat_state = !s.dynamic.Pending(); // FEAT-SGT-095
+        if (check_repeat) repeat_state = !s.dynamic.Pending() || repeat_other_state; // FEAT-SGT-095
         hud_view_state(); // DLSS-GT7-001
         if (scale_composition) {
             auto viewports = s.dynamic.viewports;
@@ -7695,7 +7696,9 @@ void NativeRenderer::RecordDraw(bool is_indexed, u32 index_offset, const Indirec
                                .registers = versions->at,
                                .commands = s.list,
                                .list = s.serial,
-                               .pass = s.pass_serial};
+                               .pass = s.pass_serial,
+                               .any_state = far_shadow == 1 && targets.state.smooth == 0 && targets.state.full_detail == 0 &&
+                                            !(targets.depth && targets.depth->image->Desc().samples > 1)};
         }
         if (check_repeat) {
             Native::MemoCount(Native::MemoRepeatChecked);

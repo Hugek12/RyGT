@@ -1949,7 +1949,7 @@ private:
     void CheckKeptPixel(const DrawBindings& b);
     /// Whether a draw was recorded as a repeat of the last one; Check: it could have been, and is to
     /// be recorded in full and compared.
-    enum class Repeat : u8 { No, Done, Check };
+    enum class Repeat : u8 { No, Done, Check, CheckOther };
     Repeat RepeatDraw(const AmdGpu::Regs& regs, const GraphicsPipeline& pipeline,
                       const std::shared_ptr<const void>& owner, bool is_indexed, u32 index_offset);
     /// The same later in the draw: `targets` are still the noted ones and nothing was written.
@@ -3780,6 +3780,7 @@ private:
             std::array<u64, 6> registers{}; ///< AmdGpu::RegVersions::at
             const Native::Rhi::CommandList* commands = nullptr;
             u64 list = 0, pass = 0;
+            bool any_state = false; ///< PERF-SGT-579: nothing about its pass asks for more than the registers give
         } last_draw;
         std::unique_ptr<VertexRecords> vertex_records; ///< FEAT-SGT-090 (made at the first use)
         bool pass_kept = false;   ///< FEAT-SGT-089: PassIsKept, of the draw being recorded
