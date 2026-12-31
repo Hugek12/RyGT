@@ -28,6 +28,7 @@ std::atomic<bool> g_started{false};
 std::atomic<bool> g_reported{false};
 std::atomic<u32> g_video_used_mb{0}, g_video_budget_mb{0};
 std::atomic<u64> g_video_at_ms{0};
+SkippedJobs g_skipped;
 
 u64 NowMs() {
     return u64(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -53,11 +54,21 @@ Sample Take() {
     sample.video_age_ms = sample.at_ms > video_at ? u32(sample.at_ms - video_at) : 0;
     sample.building = PipelineBuildsRunning();
     sample.waiting = g_waiting_builds.load(std::memory_order_relaxed);
+    sample.skipped = g_skipped.Total();
     return sample;
 }
 
 bool Detailed() {
     return Common::Log::ShouldLog(Common::Log::Class::Render_Vulkan, Common::Log::Level::Info);
+}
+
+/// DIAG-SGT-601: the line on compute jobs left out.
+void WriteSkipped(const Sample& now) {
+    const auto oldest = g_history.Oldest();
+    char last[256], text[448];
+    g_skipped.Describe(now.at_ms, last, sizeof(last));
+    DescribeSkipped(now.skipped, now.skipped - (oldest ? std::min(oldest->skipped, now.skipped) : 0), last, text, sizeof(text));
+    std::fprintf(stderr, "[memory] DIAG-SGT-601: %s\n", text);
 }
 
 void Watch() {
@@ -95,6 +106,14 @@ void NoteVideo(u64 used_bytes, u64 budget_bytes) {
     g_video_at_ms.store(NowMs(), std::memory_order_relaxed);
 }
 
+void NoteSkippedJob(u64 program) {
+    g_skipped.Note(program, NowMs());
+}
+
+void ReportEnd() {
+    if (g_started.load() && !g_reported.load() && Detailed()) WriteSkipped(Take());
+}
+
 void Report(const char* what) {
     if (!g_started.load() || g_reported.exchange(true)) return;
     const Sample now = Take();
@@ -104,6 +123,7 @@ void Report(const char* what) {
     std::fprintf(stderr, "[memory] DIAG-SGT-596: %s: %s; in the last minute at least %u MB RAM free, at most %u builds waiting\n",
                  what, text, worst.at_ms != 0 ? std::min(worst.ram_free_mb, now.ram_free_mb) : now.ram_free_mb,
                  std::max(worst.waiting, now.waiting));
+    WriteSkipped(now);
     if (Detailed()) {
         u64 last = 0;
         for (const u64 age : {0, 1, 2, 3, 5, 10, 20, 30, 45, 60}) {

@@ -17,6 +17,12 @@ void Start();
 /// it could wait for the driver.
 void NoteVideo(u64 used_bytes, u64 budget_bytes);
 
+/// DIAG-SGT-601: a compute job was left out because its shader is not built yet. Later work may use what it would have written.
+void NoteSkippedJob(u64 program);
+
+/// The game ends as it should: at log level Info, one line on the jobs left out.
+void ReportEnd();
+
 /// Writes what is kept, once per game. Allocates nothing and takes no lock: for use while the game crashes.
 void Report(const char* what);
 
