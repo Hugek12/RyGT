@@ -16,6 +16,10 @@ three. Two starts of one version differ by up to 0.4 ms. Comparing by turns (`SH
 same as fixed numbers: a turn's change ends a shared pass, all registers count as changed, a helper comes back with cold
 caches, and the turns of one recorder keep what several need.
 
+**GT Sport: experimental.** One race on the same PC, by turns: 9.69 ms a frame with one recorder, 0.25 ms more with two or
+three. The main recorder works only some 5.4 ms a frame there and the command thread 5.3, so neither sets the pace. What
+does has not been measured yet.
+
 ## The threads
 
 | Thread | Work |

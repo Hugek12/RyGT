@@ -676,6 +676,7 @@ namespace RyGT
                 using (var sport = new LoaderForm(GameKind.GTSport, gts))
                 {
                     Check(sportRenderer(sport).Items.Count == 3 && sportRenderer(sport).SelectedIndex == 1 && !sportSaved().Contains("SHADGT_RECORDERS"), "GT Sport's renderer: the native one, one thread");
+                    Check(onDisplay(sport, "SportRendererHint").Single().Text.Contains("experimental"), "GT Sport's renderer: Multithreaded is called experimental");
                     sportRenderer(sport).SelectedIndex = 2;
                     Check(sportSaved().Contains("env=1|SHADGT_RECORDERS=3"), "GT Sport's renderer: Multithreaded is saved");
                 }
