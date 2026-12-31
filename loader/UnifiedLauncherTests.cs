@@ -1513,6 +1513,34 @@ namespace RyGT
                 }
             gt7.Choose("044f:b66e");
             Check(gt7.Present == 2, "A T300RS is one to the game");
+            // Which wheels' force sliders count while you drive, in GT7: every Fanatec and the MOZA, no Logitech or Thrustmaster.
+            for (int i = 0; i < Wheel.PresentNames.Length; ++i)
+                Check(Wheel.ForceFollows(i, true) == (Wheel.PresentNames[i].StartsWith("Fanatec") || Wheel.PresentNames[i].StartsWith("MOZA")) && !Wheel.ForceFollows(i, false),
+                      "The restart line of the " + Wheel.PresentNames[i]);
+            // FEAT-RT-190: GT7's own button pages
+            var jobs = new Gt7Buttons(folder);
+            Check(jobs.JobOf(Wheel.PresentG29, "Triangle") == "Reverse" && jobs.JobOf(Wheel.PresentG29, "L1") == "Gear Down" && jobs.JobOf(Wheel.PresentG29, "Options") == "Pause Menu" &&
+                  jobs.JobOf(Wheel.PresentT300, "Up") == "MFD Adjustment Up" && jobs.JobOf(Wheel.PresentGtDdPro, "L4") == "Left Indicator", "Without a save: GT7's defaults");
+            Check(jobs.JobOf(Wheel.PresentG29, "L4") == null && jobs.JobOf(Wheel.PresentG29, "Steering") == null, "No job for what is not on the page");
+            Func<Dictionary<int, byte[]>, byte[]> options = pages =>
+            {
+                var bytes = new List<byte>(new byte[0x98]);
+                Action<byte[]> list = pairs => { bytes.Add((byte)(pairs.Length / 2)); bytes.AddRange(pairs); bytes.AddRange(new byte[7]); };
+                for (int place = 0; place < 6 + 7 * 14; ++place)
+                {
+                    byte[] own;
+                    if (place == 1) list(new byte[] { 0x09, 0x06, 0x63, 0x2b });
+                    else if (place == 6) bytes.AddRange(new byte[] { 2, 0, 0, 0, 0, 0, 0, 0 }); // a number, no list
+                    else list(pages.TryGetValue(place, out own) ? own : new byte[0]);
+                }
+                return bytes.ToArray();
+            };
+            var parsed = Gt7Buttons.Parse(options(new Dictionary<int, byte[]> { { 6 + 7 * 2, new byte[] { 0x16, 0x01 } }, { 6 + 7 * 2 + 1, new byte[] { 0x0b, 0x17, 0x63, 0x2b } },
+                                                                               { 6 + 7 * 9 + 2, new byte[] { 0x1e, 0x11, 0x63, 0x2b } } }));
+            Check(parsed.Count == 2 && parsed[2][0x0b] == 0x17 && parsed[9][0x1e] == 0x11, "The changed pages are found by their place");
+            Check(Gt7Buttons.Parse(new byte[1728]).Count == 0 && Gt7Buttons.Parse(null).Count == 0 &&
+                  Gt7Buttons.Parse(options(new Dictionary<int, byte[]> { { 21, new byte[] { 0x63, 0x2b, 0x0b, 0x17 } } })).Count == 0 &&
+                  Gt7Buttons.Parse(options(new Dictionary<int, byte[]>()).Take(500).ToArray()).Count == 0, "Options that look different give nothing");
             gt7.Choose("044f:b696");
             Check(gt7.Present == 2, "Another Thrustmaster is the nearest one the game knows");
             Check(Wheel.PresentFor("346e:0005", true, true) == Wheel.PresentMoza && Wheel.PresentFor("346e:0005", true, false) == Wheel.PresentPodium &&

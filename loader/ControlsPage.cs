@@ -414,7 +414,7 @@ namespace RyGT
         public readonly DarkComboBox First, Second;
         public readonly Label Value;
         public readonly DarkBar Bar;
-        public bool Two, Meter;
+        public bool Two, Meter, Plain; // Plain: only a text
 
         public SlotRow()
         {
@@ -438,9 +438,9 @@ namespace RyGT
             const int label = 86;
             Name_.SetBounds(0, 0, label, Height - 1);
             int x = label, w = Width - label;
-            First.Visible = !Meter;
-            Second.Visible = !Meter && Two;
-            Value.Visible = Meter;
+            First.Visible = !Meter && !Plain;
+            Second.Visible = !Meter && !Plain && Two;
+            Value.Visible = Meter || Plain;
             Bar.Visible = Meter;
             if (Meter)
             {
@@ -448,6 +448,7 @@ namespace RyGT
                 Bar.SetBounds(x + 30, 28, w - 30, 8);
                 return;
             }
+            if (Plain) { Value.SetBounds(x, 0, w, Height - 1); return; }
             int top = (Height - 1 - First.Height) / 2;
             if (Two)
             {
@@ -583,6 +584,32 @@ namespace RyGT
             if (at != null && e.Button == MouseButtons.Left && Picked != null) Picked(at);
         }
 
+        /// What the part does in the game, or null for none.
+        protected virtual string TipOf(string target) { return null; }
+
+        /// FEAT-RT-190: a tip above the part under the mouse and above every pressed one, for as long as that lasts.
+        void PaintTips(Graphics g)
+        {
+            var taken = new List<RectangleF>();
+            foreach (var part in parts.Where(p => Shown(p) && (p.Target == hover || LiveOf(p.Target) >= 0.5f)))
+            {
+                var text = TipOf(part.Target);
+                if (text == null) continue;
+                var b = part.Shape.GetBounds();
+                var at = new PointF(b.X + b.Width / 2, b.Y + b.Height / 2);
+                if (part.Group) at = Turn(at, Pivot, Angle);
+                float w = g.MeasureString(text, ChipFont).Width + 16, h = 24;
+                float x = Math.Max(Frame.Left + 2, Math.Min(Frame.Right - w - 2, at.X - w / 2));
+                var r = new RectangleF(x, at.Y - Math.Min(b.Width, b.Height) / 2 - h - 5, w, h);
+                while (taken.Any(t => t.IntersectsWith(r)) && r.Y > Frame.Top + h) r.Y -= h + 3;
+                taken.Add(r);
+                Dark.FillRounded(g, Color.FromArgb(238, 241, 246), r, 6);
+                using (var brush = new SolidBrush(Color.FromArgb(22, 24, 30)))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(text, ChipFont, brush, new RectangleF(r.X, r.Y + 1, r.Width, r.Height), format);
+            }
+        }
+
         /// The label next to a part, or null for none.
         protected abstract string LabelOf(string target);
         /// How far a part is pressed right now, 0 to 1.
@@ -622,6 +649,7 @@ namespace RyGT
             foreach (var part in parts.Where(p => !p.Group && Shown(p))) PaintPart(g, part);
             PaintOver(g);
             foreach (var part in parts.Where(Shown)) PaintChip(g, part);
+            PaintTips(g);
             turned.Dispose();
             plain.Dispose();
         }
@@ -663,12 +691,17 @@ namespace RyGT
             part.Label = text;
             var size = g.MeasureString(text, ChipFont);
             float w = Math.Max(26, size.Width + 14), h = 22;
-            var r = new RectangleF(part.Chip.X - w / 2, part.Chip.Y - h / 2, w, h);
+            // FEAT-RT-190: the label of a part that turns goes round with it, its text upright; it stays inside the picture.
+            var chip = part.Group ? Turn(part.Chip, Pivot, Angle) : part.Chip;
+            var anchor = part.Group ? Turn(part.Anchor, Pivot, Angle) : part.Anchor;
+            if (part.Group && Angle != 0)
+                chip = new PointF(Math.Max(Frame.Left + w / 2 + 2, Math.Min(Frame.Right - w / 2 - 2, chip.X)), Math.Max(Frame.Top + h / 2 + 2, Math.Min(Frame.Bottom - h / 2 - 2, chip.Y)));
+            var r = new RectangleF(chip.X - w / 2, chip.Y - h / 2, w, h);
             bool on = part.ChipFor == null ? part.Target == Selected : part.ChipFor.Contains(Selected);
             bool over = part.ChipFor == null ? part.Target == hover : part.ChipFor.Contains(hover);
             // The line from the label to the part, starting at the label's nearest edge.
-            var from = new PointF(Math.Max(r.Left, Math.Min(r.Right, part.Anchor.X)), Math.Max(r.Top, Math.Min(r.Bottom, part.Anchor.Y)));
-            using (var line = new Pen(on ? SelectColor : Color.FromArgb(78, 84, 96), 1f)) g.DrawLine(line, from, part.Anchor);
+            var from = new PointF(Math.Max(r.Left, Math.Min(r.Right, anchor.X)), Math.Max(r.Top, Math.Min(r.Bottom, anchor.Y)));
+            using (var line = new Pen(on ? SelectColor : Color.FromArgb(78, 84, 96), 1f)) g.DrawLine(line, from, anchor);
             Color fill = on ? Color.FromArgb(34, 84, 214) : over ? Color.FromArgb(34, 37, 44) : Color.FromArgb(20, 22, 27);
             Color edge = on ? Color.FromArgb(120, 168, 255) : Color.FromArgb(104, 110, 124);
             Dark.FillRounded(g, fill, r, 6);
@@ -1107,6 +1140,8 @@ namespace RyGT
         public float WheelAngle { get { return Angle; } set { if (Math.Abs(value - Angle) > 0.05f) { Angle = value; Invalidate(); } } }
 
         protected override string LabelOf(string target) { return target == "RightStickLeft" ? "Right stick" : Label(target); }
+        public Func<string, string> Job = t => null;
+        protected override string TipOf(string target) { return Job(target); }
         protected override float LiveOf(string target) { return Pedals.Contains(target) || target == "Steering" ? 0 : Live(target); }
         protected override bool Dim(string target) { return !Mapped(target); }
 
@@ -1320,6 +1355,7 @@ namespace RyGT
         readonly Font askFont = Dark.Ui(12f, FontStyle.Bold);
         readonly ToggleRow invert;
         readonly TableLayoutPanel padExtras, keyExtras, wheelExtras, pedalExtras, shifterExtras;
+        readonly Gt7Buttons jobs;   // the Rig page of GT7
         readonly bool rig;          // the Rig page; else Controls (controller and keyboard)
         readonly Control programs;  // the Rig page's last tab, GT7 only
         readonly TriggerMeter l2Meter, r2Meter;
@@ -1366,11 +1402,12 @@ namespace RyGT
             this.openPorts = openPorts;
             bindings = new Bindings(root);
             wheel = new Wheel(root, game);
+            if (rig && game.TitleId == GameInfo.GT7.TitleId) jobs = new Gt7Buttons(root);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Dark.Panel;
 
             title = new Label { Text = rig ? RigTitle : "Controls", UseMnemonic = false, AutoSize = true, Font = Dark.Light(22f), BackColor = Color.Transparent };
-            subtitle = new Label { Text = rig ? "Changes made count at the next game start." : "Changes save at once.", AutoSize = true, ForeColor = Dark.DimText, Tag = "heading", BackColor = Color.Transparent };
+            subtitle = new Label { Text = "Changes save at once.", AutoSize = true, ForeColor = Dark.DimText, Tag = "heading", BackColor = Color.Transparent };
             tabs = !rig ? new Segmented("CONTROLLER", "KEYBOARD")
                  : programs == null ? new Segmented("WHEEL", "PEDALS", "SHIFTER")
                  : new Segmented("WHEEL", "PEDALS", "SHIFTER", "GT7 EXTRAS");
@@ -1490,6 +1527,7 @@ namespace RyGT
             wheelView.Label = target => { var row = EffectiveRow(target); return row == null ? null : Wheel.Short(row); };
             wheelView.Mapped = target => { var row = EffectiveRow(target); return row != null && row.Source != null; };
             wheelView.Live = WheelLive;
+            if (jobs != null) wheelView.Job = target => jobs.JobOf(wheel.Present, target);
             wheelView.Picked += target => Pick(target);
 
             timer = new Timer { Interval = 33 };
@@ -1638,6 +1676,7 @@ namespace RyGT
             pad.Visible = !rig;
             wheelView.Visible = rig && Tab != Programs;
             side.Visible = hint.Visible = pill.Visible = Tab != Programs;
+            subtitle.Visible = !rig; // there the settings themselves say when they count
             if (programs != null) programs.Visible = Tab == Programs;
             if (rig)
             {
@@ -1673,7 +1712,7 @@ namespace RyGT
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); wheel.StopProbe(); if (feelTest != null) feelTest.Stop(); }
+            if (disposing) { timer.Dispose(); tips.Dispose(); wheel.StopProbe(); if (feelTest != null) feelTest.Stop(); }
             base.Dispose(disposing);
         }
 
@@ -1807,6 +1846,8 @@ namespace RyGT
                 slot.Value.Text = row != null ? Wheel.Describe(row) : "";
                 slot.Visible = true;
                 slot.PerformLayout();
+                shownJob = null;
+                ShowJob();
                 // The invert is offered in any row that carries an axis (analog, d-pad or stick).
                 invert.Visible = row != null && row.Source != null && !row.Automatic && row.Source.StartsWith("JOYAXIS");
                 invert.Checked = row != null && row.Invert;
@@ -1844,6 +1885,23 @@ namespace RyGT
             pad.Invalidate();
             wheelView.Invalidate();
             ShowHint();
+        }
+
+        string shownJob;
+        /// FEAT-RT-190: under the mapping, what the button does in GT7 for the wheel in "Game sees".
+        void ShowJob()
+        {
+            if (jobs == null) return;
+            var job = Tab == 2 ? jobs.JobOf(wheel.Present, RigTarget) : null;
+            var text = job ?? "";
+            if (text == shownJob) return;
+            shownJob = text;
+            var slot = slots[1];
+            slot.Name_.Text = "In GT7";
+            slot.Plain = true;
+            slot.Value.Text = text;
+            slot.Visible = job != null;
+            slot.PerformLayout();
         }
 
         void PadSlot(int n, string name, string output, bool axis)
@@ -1905,7 +1963,7 @@ namespace RyGT
             if (error != null) text = error;
             else if (rig)
             {
-                text = wheel.Detecting != null ? wheel.Status + " (" + wheel.SecondsLeft + ")" : wheel.Status.Length > 0 && wheel.Status != "Looking for wheels..." ? wheel.Status : "Click or tap the part again to detect it.";
+                text = wheel.Detecting != null ? wheel.Status + " (" + wheel.SecondsLeft + ")" : wheel.Status.Length > 0 && wheel.Status != "Looking for wheels..." ? wheel.Status : "Click or tap the part again to detect it." + (Tab == 2 ? " " + Restart : "");
             }
             else if (listening == Listen.Pad)
             {
@@ -2145,30 +2203,36 @@ namespace RyGT
         {
             to.Controls.Add(new Heading("Wheel"));
             AddPicker(to, Wheel.Role.Device, "My wheel is");
-            to.Controls.Add(new SettingRow("Rotation", WheelSlider(90, 2880, 10, (char)0xB0 + "", () => wheel.Rotation, v => wheel.Rotation = v)));
-            to.Controls.Add(Note("Degrees, as set in your wheel's software."));
+            to.Controls.Add(Tip(new SettingRow("Rotation", WheelSlider(90, 2880, 10, (char)0xB0 + "", () => wheel.Rotation, v => wheel.Rotation = v)),
+                "Degrees, as set in your wheel's software."));
+            to.Controls.Add(Note(Restart));
             to.Controls.Add(new Heading("Force feedback"));
-            to.Controls.Add(new SettingRow("Strength", WheelSlider(0, 200, 1, "%", () => wheel.Gain, v => wheel.Gain = v)));
-            to.Controls.Add(new SettingRow("Damping", WheelSlider(0, 100, 1, "%", () => wheel.Damping, v => wheel.Damping = v)));
-            to.Controls.Add(new SettingRow("Road detail", WheelSlider(0, 200, 1, "%", () => wheel.Detail, v => wheel.Detail = v)));
+            to.Controls.Add(Tip(new SettingRow("Strength", WheelSlider(0, 200, 1, "%", () => wheel.Gain, v => wheel.Gain = v)),
+                "How strong the force is." + (jobs != null ? " Too weak? Look at GT7's own force settings first: Controller Settings, Steering Force Feedback." : "")));
+            to.Controls.Add(Tip(new SettingRow("Damping", WheelSlider(0, 100, 1, "%", () => wheel.Damping, v => wheel.Damping = v)),
+                "Slows the wheel's own movement. Raise it if the wheel swings to and fro on a straight or while you stand still."));
+            to.Controls.Add(Tip(new SettingRow("Road detail", WheelSlider(0, 200, 1, "%", () => wheel.Detail, v => wheel.Detail = v)),
+                "Extra force for quick changes, such as kerbs and bumps. The steady force stays the same."));
             if (game.TitleId == GameInfo.GT7.TitleId) // FEAT-GT7-450: the renderer plays GT7's force
             {
-                to.Controls.Add(new SettingRow("Smoothing", WheelSlider(0, 100, 1, "%", () => wheel.Smoothing, v => wheel.Smoothing = v)));
-                to.Controls.Add(Note("Joins the steps in the game's force. Higher is smoother but a little later: 50% adds about a hundredth of a second."));
+                to.Controls.Add(Tip(new SettingRow("Smoothing", WheelSlider(0, 100, 1, "%", () => wheel.Smoothing, v => wheel.Smoothing = v)),
+                    "Joins the steps in the game's force. Higher is smoother but a little later: 50% adds about a hundredth of a second. Needs \"Game sees\" on a Fanatec or a MOZA."));
                 // FEAT-RT-177: the MOZA bridge's vibration stream gain; 200% is the tuned default.
                 vibration = WheelSlider(0, Wheel.VibrationMaximum(wheel.Present), 1, "%", () => wheel.Vibration, v => wheel.Vibration = v);
-                to.Controls.Add(new SettingRow("Vibration", vibration));
-                to.Controls.Add(Note("The game's own vibration: the road, the kerbs, the grass. The game sends it with \"Game sees\" on a Fanatec GT DD Pro or a MOZA (GT7 1.73) only. 0 turns it off. Moving it counts at once, also in a race. Set for you with the wheel: 200% for a MOZA, 20% for a GT DD Pro, 0% for any other."));
+                to.Controls.Add(Tip(new SettingRow("Vibration", vibration),
+                    "The game's own vibration: the road, the kerbs, the grass. The game sends it with \"Game sees\" on a Fanatec GT DD Pro, a GT DD Extreme or a MOZA (GT7 1.73) only. 0 turns it off. Set for you with the wheel: 200% for a MOZA, 20% for a GT DD Pro, 0% for any other. It works right away, also in a race."));
                 // FEAT-GT7-1102: worked out from the car's motion (ryty_wheel_feel.h)
-                to.Controls.Add(new SettingRow("Grip feel", WheelSlider(0, 100, 5, "%", () => wheel.Feel, v => wheel.Feel = v)));
-                to.Controls.Add(Note("Lets you feel the limit coming. Rear about to slide: the wheel pulls into the slide. Front out of grip: it goes light. 0% is the game's force alone. Smoothing and Grip feel need \"Game sees\" on a Fanatec wheel; the force sliders then also work during a race."));
+                to.Controls.Add(Tip(new SettingRow("Grip feel", WheelSlider(0, 100, 5, "%", () => wheel.Feel, v => wheel.Feel = v)),
+                    "Lets you feel the limit coming. Rear about to slide: the wheel pulls into the slide. Front out of grip: it goes light. 0% is the game's force alone. Needs \"Game sees\" on a Fanatec or a MOZA."));
                 // FIX-GT7-1107
-                to.Controls.Add(WheelSwitch("Menu spring", () => wheel.MenuSpring, on => wheel.MenuSpring = on));
-                to.Controls.Add(Note("GT7 pulls the wheel to the middle in menus and pauses. Off by default, as a strong direct drive wheel can swing to and fro on it. This too needs \"Game sees\" on a Fanatec wheel; with any other, the game decides."));
+                to.Controls.Add(Tip(WheelSwitch("Menu spring", () => wheel.MenuSpring, on => wheel.MenuSpring = on),
+                    "GT7 pulls the wheel to the middle in menus and pauses. Off by default, as a strong direct drive wheel can swing to and fro on it. Needs \"Game sees\" on a Fanatec; with any other, the game decides."));
             }
-            to.Controls.Add(WheelSwitch("Reverse the force direction", () => wheel.InvertForces, on => wheel.InvertForces = on));
-            to.Controls.Add(WheelSwitch("Fix a force that drops out", () => wheel.RestartForce, on => wheel.RestartForce = on));
-            to.Controls.Add(Note("Only for a wheel whose force stops now and then, such as the Simagic Alpha Mini: starts it again 20 times a second. On other wheels the force can feel rougher with it."));
+            to.Controls.Add(Tip(WheelSwitch("Reverse the force direction", () => wheel.InvertForces, on => wheel.InvertForces = on),
+                "Only if the wheel pushes the wrong way: into the corner instead of back to the middle."));
+            to.Controls.Add(Tip(WheelSwitch("Fix a force that drops out", () => wheel.RestartForce, on => wheel.RestartForce = on),
+                "Only for a wheel whose force stops now and then, such as the Simagic Alpha Mini: starts it again 20 times a second. On other wheels the force can feel rougher with it. " + Restart));
+            to.Controls.Add(forceNote = Note(""));
             to.Controls.Add(new Heading("Compatibility"));
             present = new DarkComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Width = 150, DropDownWidth = 260 };
             bool moza = wheel.MozaOffered;
@@ -2182,15 +2246,14 @@ namespace RyGT
                 ShowVibration();
                 SaveWheel();
             };
-            to.Controls.Add(new SettingRow("Game sees", present));
+            to.Controls.Add(presentRow = new SettingRow("Game sees", present));
+            to.Controls.Add(presentNote);
             if (game.TitleId == GameInfo.GT7.TitleId)
             {
                 var buttons = Note(ButtonsNote);
                 buttons.ForeColor = Dark.AccentText;
                 to.Controls.Add(buttons);
             }
-            to.Controls.Add(presentNote);
-            to.Controls.Add(Note(FeelNote));
             if (wheel.PadIsWheel) // a test switch that takes the game's forces away: only shown to turn it off
             {
                 to.Controls.Add(WheelSwitch("Gamepad stands in for the wheel", () => wheel.PadIsWheel, on => wheel.PadIsWheel = on));
@@ -2201,7 +2264,12 @@ namespace RyGT
         ComboBox present;
         Slider vibration; // GT7 only
         Label presentNote;
-        internal const string ButtonsNote = "Check your buttons in GT7 after a change here: the game keeps a separate button page for each wheel, so the same button can do something else, even reverse. Look at it before you race.";
+        SettingRow presentRow;
+        Label forceNote;
+        string shownTip;
+        internal const string Restart = "Restart the game after a change.";
+        internal const string ButtonsNote = "Check your buttons in GT7 after a change.";
+        const string ButtonsTip = "GT7 keeps a separate button page for each wheel, so the same button can do something else, even reverse. Look at it before you race.";
         internal const string FeelNote = "Experimental: this is our closest match for your wheel, not a rule. Force feedback is personal, so try a few and keep the one that feels best in your hands.";
 
         /// FEAT-RT-187: the slider's end depends on the model.
@@ -2220,10 +2288,11 @@ namespace RyGT
             // The second paddles are on some of the drawings only.
             if (rig && tabs.SelectedIndex == 0 && (RigTarget == "L4" || RigTarget == "R4") && !wheelView.WheelTargets.Contains(RigTarget)) Pick("Steering");
             if (!present.DroppedDown && present.SelectedIndex != wheel.Present) present.SelectedIndex = wheel.Present;
+            ShowJob();
             string note;
             switch (wheel.Present)
             {
-                case Wheel.PresentPodium: note = "The game's finest force. Every make the game does not know, such as Simagic, Simucube or Asetek, gets this one."; break;
+                case Wheel.PresentPodium: note = "The game's finest force. Every other wheel base brand, such as Simagic, Simucube or Asetek, gets this one."; break;
                 case Wheel.PresentGtDdPro: case Wheel.PresentGtDdExtreme:
                     note = "The same fine force as a Fanatec Podium, with the game's own vibration on top (the Vibration slider)."; break;
                 case Wheel.PresentCslElite: note = "The same force as a Fanatec Podium, with the button page of a CSL Elite."; break;
@@ -2231,8 +2300,14 @@ namespace RyGT
                 case Wheel.PresentG29: case Wheel.PresentGPro: case Wheel.PresentRs50: note = "The game's Logitech force, which is coarser than a Fanatec Podium's."; break;
                 default: note = "The game's Thrustmaster force, which is coarser than a Fanatec Podium's. " + Wheel.T300ModeHint; break;
             }
-            note = "Set for you when you pick your wheel; the drawing shows its buttons as in the game. " + note + " Changes count at the next game start.";
+            bool gt7 = jobs != null;
+            var tip = FeelNote + "\n\n" + note + (gt7 ? "\n\n" + ButtonsTip : "");
+            if (tip != shownTip) { shownTip = tip; Tip(presentRow, tip); }
+            note = "Chosen automatically to match your wheel. " + (wheel.Present == Wheel.PresentPodium ?
+                   "Also used for brands " + (gt7 ? "GT7" : "the game") + " doesn't know, such as Simagic, Simucube, Asetek and others. " : "") + Restart;
             if (presentNote.Text != note) presentNote.Text = note;
+            note = Wheel.ForceFollows(wheel.Present, gt7) ? "Restart the game after changing \"Fix a force that drops out\"." : Restart;
+            if (forceNote.Text != note) forceNote.Text = note;
         }
 
         void BuildPedals(TableLayoutPanel to)
@@ -2243,6 +2318,7 @@ namespace RyGT
             to.Controls.Add(Note("Asks for the throttle, the brake and the clutch in turn. Leave out a pedal you don't have: it is passed over after 10 seconds."));
             to.Controls.Add(new SettingRow("Deadzone", WheelSlider(0, 20, 1, "%", () => wheel.PedalDeadzone, v => wheel.PedalDeadzone = v)));
             to.Controls.Add(Note("Raise it if a pedal is not at zero while your foot is off it."));
+            to.Controls.Add(Note(Restart));
         }
 
         void BuildShifter(TableLayoutPanel to)
@@ -2252,6 +2328,30 @@ namespace RyGT
             to.Controls.Add(ActionRow("All gears", "Detect all", delegate { DetectAll(Wheel.Role.Shifter); }));
             to.Controls.Add(Note("Asks for each gear in turn. A gear you don't have is passed over after 10 seconds."));
             to.Controls.Add(Note("A sequential shifter: on the Wheel tab, click a paddle, then Detect, and move the lever. The lever then takes that paddle's place."));
+            to.Controls.Add(Note(Restart));
+        }
+
+        readonly ToolTip tips = new ToolTip { AutoPopDelay = 32000, InitialDelay = 400, ReshowDelay = 100 };
+        static string Wrapped(string text, int width)
+        {
+            var lines = new System.Text.StringBuilder();
+            int column = 0;
+            foreach (var word in text.Split(' '))
+            {
+                if (column > 0) { bool next = column + 1 + word.Length > width; lines.Append(next ? '\n' : ' '); column = next ? 0 : column + 1; }
+                lines.Append(word);
+                column += word.Length;
+            }
+            return lines.ToString();
+        }
+
+        /// A setting's explanation, shown while the mouse is on it.
+        T Tip<T>(T row, string text) where T : Control
+        {
+            text = string.Join("\n\n", text.Split(new[] { "\n\n" }, StringSplitOptions.None).Select(p => Wrapped(p, 64)));
+            tips.SetToolTip(row, text);
+            foreach (Control part in row.Controls) tips.SetToolTip(part, text);
+            return row;
         }
 
         ToggleRow WheelSwitch(string text, Func<bool> get, Action<bool> set)

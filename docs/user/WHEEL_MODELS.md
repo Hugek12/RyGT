@@ -55,7 +55,9 @@ Two things decide what a button does:
 
 In our own game, for example, Triangle flashes the high beams as a Fanatec Podium, but is reverse as a Thrustmaster T300RS. Changes you made on one wheel's page don't come along to the next.
 
-So after each change, open the button page in GT7 and set it the way you want. GT7 remembers it for that wheel. The launcher's drawing puts the buttons where GT7's page has them, so you can compare the two.
+**The launcher shows both.** Click a button on the drawing: "Mapped to" is the button of your wheel, "In GT7" is what it does in the game with the wheel you chose at **Game sees**. Or just hold the mouse on a button, or press it on your wheel: a tip shows its job in GT7. The launcher reads this from GT7's save and never changes it. A few wheels say "See its page in GT7" until you change a button there once.
+
+To change what a button does, open the button page in GT7. GT7 remembers it for that wheel, and the launcher shows it once the game has saved.
 
 ## How they differ in feel
 

@@ -95,6 +95,14 @@ namespace RyGT
                 (LogitechWheels.Contains(product) || LogitechDirectDrive.Contains(product));
         }
 
+        /// FEAT-GT7-1102: with a Fanatec or a MOZA the renderer plays GT7's force and follows the force sliders and switches while you drive
+        /// (Reread in ryty_wheel.cpp), all but "Fix a force that drops out". With another make, libScePad plays it and reads them once,
+        /// at the start. GT Sport: not tried, so it says to restart.
+        internal static bool ForceFollows(int present, bool gt7)
+        {
+            return gt7 && present >= 0 && present < PresentIds.Length && (PresentIds[present].StartsWith("0eb7:") || IsMoza(PresentIds[present]));
+        }
+
         internal static bool IsMoza(string id) { return (id ?? "").StartsWith("346e:"); }
 
         /// A MOZA is one to the game where the game knows them (`moza`: GT7 1.73), a Podium elsewhere. GT Sport gets the make's own of its three.
@@ -142,8 +150,8 @@ namespace RyGT
                 new Row { Action = "R2", Label = "R2" },
                 new Row { Action = "L3", Label = "L3" },
                 new Row { Action = "R3", Label = "R3" },
-                new Row { Action = "L4", Label = "L4 (second left paddle)" },
-                new Row { Action = "R4", Label = "R4 (second right paddle)" },
+                new Row { Action = "L4", Label = "L4 (upper paddle)" },
+                new Row { Action = "R4", Label = "R4 (upper paddle)" },
                 new Row { Action = "RightStickUp", Label = "Right stick up" },
                 new Row { Action = "RightStickRight", Label = "Right stick right" },
                 new Row { Action = "RightStickDown", Label = "Right stick down" },
@@ -1098,6 +1106,139 @@ namespace RyGT
             }
             foreach (var pair in values) if (!written.Contains(pair.Key)) lines.Add(pair.Key + " = " + pair.Value);
             File.WriteAllLines(wheelPath, lines, new UTF8Encoding(false));
+        }
+    }
+
+    /// FEAT-RT-190: what each button does in GT7. The game keeps one button page for each kind of wheel in the record OPTION of
+    /// its save, but only once something on that page was changed; until then it uses its defaults. The save is only read.
+    class Gt7Buttons
+    {
+        // GT7's own numbers of the button pages (KEYASSIGN_DEVICE_*), in the order of Wheel.PresentNames. The GT DD Pro and the
+        // GT DD Extreme share a page. -1: not known (an RS50).
+        static readonly int[] Pages = { 10, 2, 5, 9, 9, 7, 11, -1, 8, 12, 4, 13 };
+
+        // GT7's numbers of the buttons. The paddles of a Thrustmaster have their own.
+        static readonly string[] Actions = { "Up", "Down", "Left", "Right", "Circle", "Cross", "Triangle", "Square", "L1", "R1", "L2", "R2", "L3", "R3", "L4", "R4", "Options",
+                                             "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight" };
+        static readonly byte[] Buttons = { 1, 2, 3, 4, 9, 10, 11, 12, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x63, 0x43, 0x44, 0x45, 0x46 };
+
+        static readonly Dictionary<int, string> Jobs = new Dictionary<int, string>
+        {
+            { 0, "Nothing" }, { 0x06, "Handbrake" }, { 0x07, "Reverse" }, { 0x08, "Nitrous/Overtake" }, { 0x09, "Gear Up" }, { 0x0a, "Gear Down" },
+            { 0x0f, "Look Back" }, { 0x10, "Horn" }, { 0x11, "Left Indicator" }, { 0x12, "Right Indicator" }, { 0x13, "Hazard Lights" },
+            { 0x14, "Flash High Beams" }, { 0x17, "Windscreen Wipers" }, { 0x19, "MFD Selection Left" }, { 0x1b, "MFD Selection Right" },
+            { 0x1c, "MFD Adjustment Up" }, { 0x1d, "MFD Adjustment Down" }, { 0x23, "Change View" }, { 0x26, "Look Left" }, { 0x27, "Look Right" },
+            { 0x28, "Show/Hide Ghost" }, { 0x2b, "Pause Menu" }
+        };
+
+        // The defaults as the pages show them: the job of each of Actions, from Up to Options. GT7 1.71 and 1.73 have the same ones.
+        // What is alike on all: circle handbrake, cross high beams, triangle reverse, square view, L1 and R1 the gears.
+        const string Alike = " 06 14 07 23 0a 09 ";
+        const string Look = "28 0f 26 27", Mfd = "1c 1d 19 1b";
+        static readonly Dictionary<int, string> Defaults = new Dictionary<int, string>
+        {
+            { 2, Look + Alike + "11 12 13 08 -- -- 2b" },   // G29, G923
+            { 11, Look + Alike + "11 12 13 08 -- -- 2b" },  // G PRO
+            { 4, Mfd + Alike + "0f 08 28 13 -- -- 2b" },    // T150
+            { 5, Mfd + Alike + "0f 08 28 13 -- -- 2b" },    // T300RS
+            { 7, Mfd + Alike + "11 12 0f 08 -- -- 2b" },    // CSL Elite
+            { 8, Look + Alike + "11 12 08 13 -- -- 2b" },   // T-GT
+            { 9, Look + Alike + "11 12 08 13 11 12 2b" },   // GT DD Pro, GT DD Extreme
+            { 13, Look + Alike + "11 12 08 13 -- -- 2b" }   // MOZA
+        };
+
+        const byte Pause = 0x2b, OptionsButton = 0x63;
+        const int First = 0x98, Empty = 8, Lists = 7, Controller = 6; // where the lists begin; places for a wheel and for the controllers before them
+
+        readonly string path;
+        DateTime stamp, looked;
+        Dictionary<int, Dictionary<byte, byte>> saved = new Dictionary<int, Dictionary<byte, byte>>();
+
+        public Gt7Buttons(string root) { path = Path.Combine(root, "user", "savedata", GameInfo.GT7.TitleId, "_sd", "gt7offline", "gt7save.bin"); }
+
+        /// The job of a button of ours with this wheel in "Game sees", as GT7 calls it; null: it is not on that wheel's page.
+        public string JobOf(int present, string action)
+        {
+            int page = present >= 0 && present < Pages.Length ? Pages[present] : -1, at = Array.IndexOf(Actions, action), job = -1;
+            if (at < 0) return null;
+            if (!Knows(present)) return "See its page in GT7";
+            Dictionary<byte, byte> own;
+            byte found;
+            string defaults;
+            if (saved.TryGetValue(page, out own))
+            {
+                if (own.TryGetValue(Buttons[at], out found)) job = found;
+                else if (action == "L1" && own.TryGetValue(0x4c, out found)) job = found;
+                else if (action == "R1" && own.TryGetValue(0x4d, out found)) job = found;
+            }
+            else if (Defaults.TryGetValue(page, out defaults))
+            {
+                var jobs = defaults.Split(' ');
+                if (at < jobs.Length && jobs[at] != "--") job = int.Parse(jobs[at], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+            }
+            if (job < 0) return null;
+            string name;
+            return Jobs.TryGetValue(job, out name) ? name : "See its page in GT7";
+        }
+
+        /// Whether the page's jobs are known: from the save, or its defaults.
+        public bool Knows(int present)
+        {
+            int page = present >= 0 && present < Pages.Length ? Pages[present] : -1;
+            LookAgain();
+            return page >= 0 && (saved.ContainsKey(page) || Defaults.ContainsKey(page));
+        }
+
+        // Reads the save again when the game has written it; looks at most once in two seconds.
+        void LookAgain()
+        {
+            var now = DateTime.UtcNow;
+            if (now >= looked && now - looked < TimeSpan.FromSeconds(2)) return;
+            looked = now;
+            try
+            {
+                var written = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+                if (written == stamp) return;
+                saved = written == DateTime.MinValue ? new Dictionary<int, Dictionary<byte, byte>>() : Parse(Gt7SaveLayout.Options(path));
+                stamp = written;
+            }
+            catch (Exception e)
+            {
+                // Being written, or a save this launcher does not know: the defaults, and another look later.
+                if (!(e is IOException || e is InvalidDataException || e is UnauthorizedAccessException || e is System.Security.SecurityException)) throw;
+            }
+        }
+
+        /// The changed pages in the options: by page, each button's job. A list is its length, that many pairs (button, job) and
+        /// seven zeros; an empty one is eight zeros. The controllers have the first places, then every page has seven. The first of a
+        /// page's lists that has the Options button on "pause" is the one for races. Anything unexpected: nothing.
+        internal static Dictionary<int, Dictionary<byte, byte>> Parse(byte[] options)
+        {
+            var pages = new Dictionary<int, Dictionary<byte, byte>>();
+            if (options == null) return pages;
+            int at = First;
+            for (int place = 0; place < Controller + Lists * 14; ++place)
+            {
+                if (at + Empty > options.Length) return new Dictionary<int, Dictionary<byte, byte>>();
+                int pairs = options[at];
+                // A number on its own, no list: some places have one.
+                if (pairs != 0 && options.Skip(at + 1).Take(Empty - 1).All(b => b == 0)) pairs = 0;
+                int end = at + 1 + 2 * pairs;
+                if (end + Empty - 1 > options.Length || options.Skip(end).Take(Empty - 1).Any(b => b != 0)) return new Dictionary<int, Dictionary<byte, byte>>();
+                var list = new Dictionary<byte, byte>();
+                for (int i = 0; i < pairs; ++i)
+                {
+                    if (i > 0 && options[at + 1 + 2 * i] <= options[at - 1 + 2 * i]) return new Dictionary<int, Dictionary<byte, byte>>();
+                    list[options[at + 1 + 2 * i]] = options[at + 2 + 2 * i];
+                }
+                byte job;
+                bool race = list.TryGetValue(OptionsButton, out job) && job == Pause;
+                if (place == 1 && !race) return pages; // the controller's own list is always there: else this is another layout
+                int page = place < Controller ? -1 : (place - Controller) / Lists;
+                if (race && page > 0 && !pages.ContainsKey(page)) pages[page] = list;
+                at = end + Empty - 1;
+            }
+            return pages;
         }
     }
 }

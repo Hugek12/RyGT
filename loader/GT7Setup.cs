@@ -634,6 +634,20 @@ namespace RyGT
             return entries;
         }
 
+        /// The record with GT7's options (FEAT-RT-190: among them the button pages), or null. Only read, also while the game runs.
+        internal static byte[] Options(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var copy = new MemoryStream())
+            {
+                if (stream.Length > MaxBytes) return null;
+                stream.CopyTo(copy);
+                var data = copy.ToArray();
+                var record = Records(data).FirstOrDefault(r => r.Name == "OPTION");
+                return record == null ? null : data.Skip(record.Offset + Header).Take(record.Size - Header).ToArray();
+            }
+        }
+
         internal static string[] MediaHeaders(string path)
         {
             using (var stream = File.OpenRead(path))

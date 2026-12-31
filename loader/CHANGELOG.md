@@ -19,12 +19,18 @@ release here and `Version.cs` disagree.
   the new button "Check game files" compares samples from every file in a few seconds, or on request all of them (SHA-256).
 * FEAT-GT7-1282: GT7's Display page has "Play on": the monitor or the VR headset (`SHADGT_VR`); it was on the Advanced page only.
   With a renderer built without OpenXR the page says that VR is missing. The arrow keys work on it.
+* FEAT-RT-190: less text on "Wheel & Pedals": a setting's explanation shows while the mouse is on it. "Restart the game after a change."
+  stands only where it is needed: with "Game sees" on a Fanatec or a MOZA, GT7 follows the force sliders while you drive.
+* FEAT-RT-190: click a button of the wheel drawing and the card also says what it does in GT7 ("In GT7: Flash High Beams"), for the wheel
+  in "Game sees". It comes from GT7's own save, or is the game's default where you changed nothing. The save is only read.
+* FEAT-RT-190: the same on the drawing itself: hold the mouse on a button, or press it on your wheel, and a tip shows what it does in GT7 for as long as you do.
+* FEAT-RT-190: the labels of the paddles and the steering, with their lines, go round with the drawn wheel.
 * FEAT-RT-189: picking your wheel sets "Game sees" to exactly that base where GT7 knows it: Fanatec Podium, GT DD Pro and CSL Elite,
   Logitech G29/G923 and G PRO, Thrustmaster T300RS, and MOZA (GT7 1.73). An RS50 begins as a G29, a T150, a T-GT and a T598 as a
   T300RS; those, and a GT DD Extreme, can be picked by hand. Another
   wheel of these makes gets the nearest one (a MOZA R3 the R5 / R16, a T248 the T300RS). All other makes are a Fanatec Podium, as before.
 * FEAT-RT-189: a warning under "Game sees": GT7 has a button page for each wheel, so check your buttons after a change.
-* FEAT-RT-189: a line under "Game sees" says that the choice is experimental and yours to change. The guide: docs/user/WHEEL_MODELS.md.
+* FEAT-RT-189: hold the mouse on "Game sees" to read what the choice means: it is experimental and yours to change. The guide: docs/user/WHEEL_MODELS.md.
 * FEAT-RT-189: the wheel drawing is that of the base in "Game sees", with each button where the game's button page has it. Pressed
   buttons light up blue.
 * FEAT-RT-189: a Fanatec Podium has its second pair of paddles, L4 and R4, on the drawing. Map any two buttons of your wheel to them.
