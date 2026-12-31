@@ -227,7 +227,7 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
 
     const char* const stop_names = std::getenv("SHADGT_STOP_NAMES"); // PERF-SGT-483: CmdBuf::StopNamesOn
     if (enable_debug_utils || (stop_names && stop_names[0] == '1') ||
-        AddressLabels::Wanted()) { // DIAG-GT7-300, DIAG-SGT-580: address reports
+        AddressLabels::Wanted()) { // DIAG-GT7-300, DIAG-SGT-586: address reports
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
 #ifdef RYTY_GPU

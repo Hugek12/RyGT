@@ -474,7 +474,7 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VkImage unsafe_image{};
     VmaAllocationInfo alloc_info{};
     const Vulkan::AddressLabels::Scope label{"cache image", image_ci.extent.width, image_ci.extent.height, image_ci.arrayLayers,
-                                             image_ci.mipLevels, u32(image_ci.format)}; // DIAG-SGT-580
+                                             image_ci.mipLevels, u32(image_ci.format)}; // DIAG-SGT-586
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
     if (result != VK_SUCCESS && alloc_ci.pool) {

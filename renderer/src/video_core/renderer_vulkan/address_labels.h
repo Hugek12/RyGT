@@ -9,7 +9,7 @@
 #include "common/types.h"
 #include "video_core/renderer_vulkan/gpu_markers.h"
 
-/// DIAG-SGT-580: what this thread is allocating, kept beside the driver's report of the GPU address it got
+/// DIAG-SGT-586: what this thread is allocating, kept beside the driver's report of the GPU address it got
 /// (VK_EXT_device_address_binding_report), so the address of a page fault can be named.
 namespace Vulkan::AddressLabels {
 
