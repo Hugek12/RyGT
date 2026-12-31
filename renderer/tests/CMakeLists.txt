@@ -605,6 +605,12 @@ target_compile_features(shadps4_stale_pipeline_builds_test PRIVATE cxx_std_23)
 target_link_libraries(shadps4_stale_pipeline_builds_test PRIVATE GTest::gtest_main)
 gtest_discover_tests(shadps4_stale_pipeline_builds_test)
 
+add_executable(shadgt_memory_history_test test_memory_history.cpp) # DIAG-SGT-596
+target_include_directories(shadgt_memory_history_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(shadgt_memory_history_test PRIVATE cxx_std_23)
+target_link_libraries(shadgt_memory_history_test PRIVATE GTest::gtest_main)
+gtest_discover_tests(shadgt_memory_history_test)
+
 # FIX-SGT-481: when a wait for GPU work counts as lost work.
 add_executable(shadgt_present_watchdog_test test_present_watchdog.cpp)
 target_include_directories(shadgt_present_watchdog_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
