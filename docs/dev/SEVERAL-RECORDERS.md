@@ -10,6 +10,12 @@ One recorder is the default everywhere; several are the player's choice. The lau
 cores or fewer: the game already fills those, and players with 6 cores fell from about 50 to 30 fps when one renderer
 thread took a core for itself (FIX-GT7-165). Not measured there with several recorders.
 
+Measured on 30 Dec 2026 with a Ryzen 7 7745HX (8 cores) and an RTX 4070 Laptop, GT7 at SUGO in the rain with 12 cars, one
+drive each with a fixed number: 11.81 ms a frame with `development` before this, 9.67 ms with one recorder, 9.18 ms with
+three. Two starts of one version differ by up to 0.4 ms. Comparing by turns (`SHADGT_RECORDERS=3,1`) is finer but not the
+same as fixed numbers: a turn's change ends a shared pass, all registers count as changed, a helper comes back with cold
+caches, and the turns of one recorder keep what several need.
+
 ## The threads
 
 | Thread | Work |
