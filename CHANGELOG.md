@@ -5,6 +5,7 @@ log and the existing documentation.
 
 ## Unreleased
 
+* FIX-SGT-604: the graphics card no longer draws with another draw's shader. RyGT shares finished parts of shaders and told them apart by a number the driver gives each shader, which it gives again to another one once the first is released. The mix-up could lose the graphics card while shaders were compiled, most of all during the shader preparation and in the dealerships. They are told apart by their code now.
 * DIAG-SGT-601: the crash report also says how many compute jobs were left out because their shader was not built yet, and names the last eight with their time; at log level Info the same line comes at the normal end of a game. In a race such jobs are skipped, and later work may use what they would have written.
 * DIAG-SGT-596: a crash or a lost graphics card now leaves a line in `stderr.log` with the memory in use: the game with the graphics driver, free RAM, video memory and the shaders still waiting to be compiled. At log level Info the minute before is written too. `SHADGT_MEMORY_LOG=0` turns it off.
 * FIX-SGT-585: scrolling quickly through many cars no longer piles up shaders to compile. With low memory AMD's driver crashed over such a pile, or the graphics card was lost. A shader no longer asked for is dropped after 2 seconds instead of 10 (`SHADGT_ASYNC_BUILD_IDLE_S`), 512 wait at most, those on screen first (`SHADGT_BUILD_QUEUE_MAX`), and more than usual are compiled at once only with enough free memory (`SHADGT_COMPILE_EXTRA_RAM_MB`).
