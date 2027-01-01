@@ -442,8 +442,7 @@ void PipelineCache::ReleasePrewarmModules(bool interim) {
     const vk::Device device = instance.GetDevice();
     auto destroy = [device, doomed = std::move(doomed)] {
         for (const auto module : doomed) {
-            ForgetModuleCode(device, module);
-            device.destroyShaderModule(module);
+            DestroyModule(device, module); // FIX-SGT-609
         }
     };
     // The GPU never uses a module; the wait only keeps it behind pipelines that wait themselves. The game
@@ -553,8 +552,7 @@ void PipelineCache::ReleaseIdleStoredModules() {
     scheduler.DeferOperation([device, doomed = std::move(doomed)]() mutable {
         PipelineRetirementWorker().Enqueue([device, doomed = std::move(doomed)] {
             for (const auto module : doomed) {
-                ForgetModuleCode(device, module);
-                device.destroyShaderModule(module);
+                DestroyModule(device, module); // FIX-SGT-609
             }
         });
     });
